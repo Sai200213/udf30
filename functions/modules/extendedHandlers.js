@@ -413,7 +413,7 @@ exports.promoteEmployeeServer = secureOnCall({ timeoutSeconds: 60 }, async (requ
 
     const currentDesignation = empData.designation || empData.profileData?.designation || 'Staff';
     const applicantName = empData.applicantName || empData.employeeName || 'Employee';
-    const cleanEffectiveDate = effectiveDate || new Date().toISOString().split('T')[0];
+    const cleanEffectiveDate = effectiveDate || new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
     const year = new Date().getFullYear();
     const randCode = Math.random().toString(36).substring(2, 7).toUpperCase();
     const cleanRefNo = (referenceNo && referenceNo.trim()) ? referenceNo.trim() : `UDF/PRM/${year}/${randCode}`;
@@ -2571,7 +2571,7 @@ exports.createDisciplinaryActionServer = secureOnCall(async (request) => {
     const cleanEmpId = String(employeeId || '').trim();
     const cleanActionType = String(actionType || '').trim();
     const cleanDesc = String(description || '').trim();
-    const cleanDate = String(date || '').trim() || new Date().toISOString().split('T')[0];
+    const cleanDate = String(date || '').trim() || new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
     if (!cleanEmpId || !cleanActionType || !cleanDesc) {
         throw new functions.https.HttpsError('invalid-argument', 'employeeId, actionType, and description are required.');
     }

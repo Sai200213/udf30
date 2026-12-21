@@ -858,7 +858,8 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
             // FRONT DOOR GUARD: Immediately check if this Google user already has a completed submission
             try {
               const { checkIfSubmissionCompleted } = await import('../src/services/employeeService');
-              const subCheck = await checkIfSubmissionCompleted(savedDraftId || undefined, user.uid, user.email);
+              const activeDraftId = savedDraftIdRef.current || savedDraftId;
+            const subCheck = await checkIfSubmissionCompleted(activeDraftId || undefined, user.uid, user.email);
               if (subCheck.isSubmitted && !cancelled) {
                 await clearOnboardingSession();
                 setFormData({});
@@ -1032,7 +1033,8 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
           // FRONT DOOR GUARD: Immediately check if this Google user has already submitted an application
           try {
             const { checkIfSubmissionCompleted } = await import('../src/services/employeeService');
-            const subCheck = await checkIfSubmissionCompleted(savedDraftId || undefined, user.uid, user.email);
+            const activeDraftId = savedDraftIdRef.current || savedDraftId;
+            const subCheck = await checkIfSubmissionCompleted(activeDraftId || undefined, user.uid, user.email);
             if (subCheck.isSubmitted) {
               await clearOnboardingSession();
               setFormData({});
@@ -1059,11 +1061,12 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
             }
             return;
           }
-          if (switchedFromGuest && prevAnonIdToken && savedDraftId) {
+          const activeDraftIdForClaim = savedDraftIdRef.current || savedDraftId;
+          if (switchedFromGuest && prevAnonIdToken && activeDraftIdForClaim) {
             // Transfer ownership of the active Guest draft to the verified Google account before saving/previewing
             try {
               const { claimGuestDraftForGoogle } = await import('../src/services/employeeService');
-              await claimGuestDraftForGoogle(savedDraftId, prevAnonIdToken);
+              await claimGuestDraftForGoogle(activeDraftIdForClaim, prevAnonIdToken);
             } catch (claimErr) {
               console.warn('[Google Auth] Could not transfer guest draft ownership:', claimErr);
             }
@@ -2047,25 +2050,32 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
   }, [isFieldVisible]);
 
   const handleInputChange = useCallback((fieldId: string, value: any) => {
-    setFormData(prev => {
-      const newData = { ...prev, [fieldId]: value };
+    const allFieldsForChange = activeSections.flatMap(s => s.fields || []);
+    const changedField = allFieldsForChange.find(f => f.id === fieldId);
+    const isSiteChanged = fieldId === SITE_FIELD_ID || Boolean(changedField && isSiteField(changedField));
+
+    const applyFieldUpdate = (base: Record<string, any>) => {
+      const next = { ...base, [fieldId]: value };
       // If Site changed, clear Sub-Unit and Designation (since they are site-dependent)
-      const allFields = activeSections.flatMap(s => s.fields || []);
-      const changedField = allFields.find(f => f.id === fieldId);
-      if (fieldId === SITE_FIELD_ID || (changedField && isSiteField(changedField))) {
-        delete newData[SUBUNIT_FIELD_ID];
-        delete newData[DESIGNATION_FIELD_ID];
-        allFields.forEach(f => {
+      if (isSiteChanged) {
+        delete next[SUBUNIT_FIELD_ID];
+        delete next[DESIGNATION_FIELD_ID];
+        allFieldsForChange.forEach(f => {
           if (isDesignationField(f) || isSubunitField(f)) {
-            delete newData[f.id];
+            delete next[f.id];
           }
         });
       }
+      return next;
+    };
+
+    // Sync ref immediately (including clearing dependent fields on Site change) so consecutive ticks never drop/stale data
+    formDataRef.current = applyFieldUpdate(formDataRef.current);
+    setFormData(prev => {
+      const newData = applyFieldUpdate(prev);
       formDataRef.current = newData;
       return newData;
     });
-    // Sync ref immediately too so consecutive uploads in the same tick never drop a field
-    formDataRef.current = { ...formDataRef.current, [fieldId]: value };
 
     // Helper to safely extract storage path string
     const getStoragePath = (val: any): string | null => {
@@ -2163,7 +2173,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
         return newErrors;
       });
     }
-  }, [activeSections, validateSingleField, SITE_FIELD_ID, SUBUNIT_FIELD_ID, isSiteField, isDesignationField, isSubunitField, onSaveDraft, syncDraftMilestone]);
+  }, [activeSections, validateSingleField, SITE_FIELD_ID, SUBUNIT_FIELD_ID, DESIGNATION_FIELD_ID, isSiteField, isDesignationField, isSubunitField, syncDraftMilestone]);
 
   const validateStepFields = useCallback((stepIndex: number): { isValid: boolean; errors: Record<string, string> } => {
     const errors: Record<string, string> = {};

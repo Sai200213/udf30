@@ -180,6 +180,10 @@
           "function": "getDraftSubmissionSecure"
         },
         {
+          "source": "/api/claimGuestDraftForGoogleServer",
+          "function": "claimGuestDraftForGoogleServer"
+        },
+        {
           "source": "/api/hashCandidatePasswordServer",
           "function": "hashCandidatePasswordServer"
         },
@@ -556,6 +560,10 @@
           "function": "getDraftSubmissionSecure"
         },
         {
+          "source": "/api/claimGuestDraftForGoogleServer",
+          "function": "claimGuestDraftForGoogleServer"
+        },
+        {
           "source": "/api/hashCandidatePasswordServer",
           "function": "hashCandidatePasswordServer"
         },
@@ -930,6 +938,10 @@
         {
           "source": "/api/getDraftSubmissionSecure",
           "function": "getDraftSubmissionSecure"
+        },
+        {
+          "source": "/api/claimGuestDraftForGoogleServer",
+          "function": "claimGuestDraftForGoogleServer"
         },
         {
           "source": "/api/hashCandidatePasswordServer",

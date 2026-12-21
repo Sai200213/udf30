@@ -165,13 +165,32 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                 setAttendanceRecords([]);
                 return;
             }
-            const siteIds = (!hasAttendanceScopeAll && allowedSiteIds && allowedSiteIds.length > 0) ? allowedSiteIds.slice(0, 30) : null;
-            const q = siteIds
-                ? query(collection(db, 'attendance'), where('siteId', 'in', siteIds), orderBy('date', 'desc'), limit(200))
-                : query(collection(db, 'attendance'), orderBy('date', 'desc'), limit(200));
-            const snap = await getDocs(q);
-            const list = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-            setAttendanceRecords(list);
+            if (!hasAttendanceScopeAll && allowedSiteIds && allowedSiteIds.length > 0) {
+                const chunks: string[][] = [];
+                for (let i = 0; i < allowedSiteIds.length; i += 30) {
+                    chunks.push(allowedSiteIds.slice(i, i + 30));
+                }
+                const snaps = await Promise.all(
+                    chunks.map(chunk =>
+                        getDocs(query(collection(db, 'attendance'), where('siteId', 'in', chunk), orderBy('date', 'desc'), limit(200)))
+                    )
+                );
+                const seen = new Set<string>();
+                const merged: any[] = [];
+                snaps.forEach(snap => snap.docs.forEach(d => {
+                    if (!seen.has(d.id)) {
+                        seen.add(d.id);
+                        merged.push({ id: d.id, ...d.data() });
+                    }
+                }));
+                merged.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+                setAttendanceRecords(merged.slice(0, 200));
+            } else {
+                const q = query(collection(db, 'attendance'), orderBy('date', 'desc'), limit(200));
+                const snap = await getDocs(q);
+                const list = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                setAttendanceRecords(list);
+            }
         } catch (err) {
             console.error("Failed to load attendance logs:", err);
         }

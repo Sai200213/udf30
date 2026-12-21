@@ -44,11 +44,6 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
 
   const config = workflowConfigs.find(c => c.moduleId === 'RESIGNATIONS');
 
-  const hasManagePerm = isSuperAdmin || 
-    (!userRole?.isDisabled && (
-      Boolean(userRole?.permissions?.includes(Permission.MANAGE_RESIGNATIONS)) ||
-      Boolean(userRole?.permissions?.includes(Permission.RESIGNATIONS_APPROVE))
-    ));
   const hasPermission = (p: Permission) => {
     if (isSuperAdmin) return true;
     if (userRole?.isDisabled) return false;
@@ -58,6 +53,10 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
     }
     return Boolean(userRole?.permissions?.includes(p));
   };
+
+  const hasManagePerm = isSuperAdmin || 
+    hasPermission(Permission.MANAGE_RESIGNATIONS) ||
+    hasPermission(Permission.RESIGNATIONS_APPROVE);
 
   const canReview = (req: ResignationRequest) => {
     if (isSuperAdmin) return true; // Override for super admin

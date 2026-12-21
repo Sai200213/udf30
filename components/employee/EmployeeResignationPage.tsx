@@ -40,7 +40,7 @@ const EmployeeResignationPage: React.FC<EmployeeResignationPageProps> = ({
     );
   }, [existingRequests]);
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
   // Helper to find Unit
   const unitValue = useMemo(() => {
@@ -63,9 +63,9 @@ const EmployeeResignationPage: React.FC<EmployeeResignationPageProps> = ({
     const dateVal = e.target.value;
     setResignationDate(dateVal);
     if (dateVal) {
-      const rDate = new Date(dateVal);
+      const rDate = new Date(`${dateVal}T00:00:00+05:30`);
       rDate.setDate(rDate.getDate() + 30); // 30 Days Notice
-      setCalculatedRelievingDate(rDate.toISOString().split('T')[0]);
+      setCalculatedRelievingDate(rDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }));
       setIsNoticeModalOpen(true);
     }
   };

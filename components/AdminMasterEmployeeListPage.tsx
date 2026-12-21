@@ -148,6 +148,8 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
     }
   }, [managementTarget, isManagementModalOpen]);
   const [newIdValue, setNewIdValue] = useState('');
+  const [isUpdatingEmployeeId, setIsUpdatingEmployeeId] = useState(false);
+  const [isApprovingProfile, setIsApprovingProfile] = useState(false);
   const [newJoiningDateValue, setNewJoiningDateValue] = useState('');
   const [updateOriginalJoinDate, setUpdateOriginalJoinDate] = useState(true);
   const [isUpdatingJoiningDate, setIsUpdatingJoiningDate] = useState(false);
@@ -1477,16 +1479,22 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                         <label className="text-[10px] font-black text-amber-600 uppercase tracking-widest mb-2 block">Correct Employee Number</label>
                         <div className="flex gap-2">
                           <Input value={newIdValue} onChange={e => setNewIdValue(e.target.value)} placeholder="e.g. HY123456" className="font-mono font-bold flex-1" />
-                          <Button variant="primary" className="bg-amber-600 hover:bg-amber-700" onClick={async () => {
+                          <Button variant="primary" className="bg-amber-600 hover:bg-amber-700 disabled:opacity-50" disabled={isUpdatingEmployeeId || !newIdValue.trim()} onClick={async () => {
+                            if (isUpdatingEmployeeId) return;
                             const normalizedId = newIdValue.trim().toUpperCase();
                             if (normalizedId && onUpdateId) {
-                              const succeeded = await onUpdateId(managementTarget.id, managementTarget.employeeId || '', normalizedId);
-                              if (succeeded !== false) {
-                                setPaginatedData(prev => prev.map(emp => emp.id === managementTarget.id ? { ...emp, employeeId: normalizedId } : emp));
-                                setIsManagementModalOpen(false);
+                              setIsUpdatingEmployeeId(true);
+                              try {
+                                const succeeded = await onUpdateId(managementTarget.id, managementTarget.employeeId || '', normalizedId);
+                                if (succeeded !== false) {
+                                  setPaginatedData(prev => prev.map(emp => emp.id === managementTarget.id ? { ...emp, employeeId: normalizedId } : emp));
+                                  setIsManagementModalOpen(false);
+                                }
+                              } finally {
+                                setIsUpdatingEmployeeId(false);
                               }
                             }
-                          }}>Update</Button>
+                          }}>{isUpdatingEmployeeId ? 'Updating...' : 'Update'}</Button>
                         </div>
                       </div>
                     )}
@@ -1624,7 +1632,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                     <div className="grid grid-cols-2 gap-3 pt-4 border-t border-gray-50">
                       {viewMode === 'RECYCLE_BIN' ? (
                         <>
-                          {(isSuperAdmin || userRole?.permissions.includes(Permission.EMPLOYEES_ACTION_RESTORE)) && (
+                          {(isSuperAdmin || hasPermission(Permission.EMPLOYEES_ACTION_RESTORE)) && (
                             <Button variant="secondary" className="w-full bg-green-50 text-green-700 font-bold" onClick={async () => {
                               const targetId = managementTarget.employeeId || managementTarget.id;
                               if (onRestore && targetId) {
@@ -1634,7 +1642,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                               }
                             }}><RotateCcw size={16} className="mr-2" /> Restore</Button>
                           )}
-                          {(isSuperAdmin || userRole?.permissions.includes(Permission.DELETE_EMPLOYEE)) && (
+                          {(isSuperAdmin || hasPermission(Permission.DELETE_EMPLOYEE)) && (
                             <Button variant="danger" className="w-full font-bold" onClick={async () => {
                               setIsManagementModalOpen(false);
                               if (onDelete) await onDelete(managementTarget.id);
@@ -1650,7 +1658,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                             </p>
                             <p className="text-xs text-gray-500">Reason: {(managementTarget as any).relievingReason || 'N/A'}</p>
                           </div>
-                          {(isSuperAdmin || userRole?.permissions.includes(Permission.EMPLOYEES_ACTION_REJOIN)) && (
+                          {(isSuperAdmin || hasPermission(Permission.EMPLOYEES_ACTION_REJOIN)) && (
                             <Button variant="secondary" className="w-full bg-green-600 text-white font-bold" onClick={() => {
                               // Initialize rejoin modal state and open it
                               setRejoinDate(new Date().toISOString().split('T')[0]);
@@ -1741,19 +1749,26 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                               {viewMode === 'PENDING' ? (
                                 <>
                                   {(managementTarget as any).profileStatus === 'waiting_for_admin' ? (
-                                    (isSuperAdmin || userRole?.permissions.includes(Permission.EMPLOYEES_EDIT_PROFILE)) && (
+                                    (isSuperAdmin || hasPermission(Permission.EMPLOYEES_EDIT_PROFILE)) && (
                                       <Button
                                         variant="primary"
-                                        className="w-full bg-green-600 hover:bg-green-700 font-bold"
+                                        disabled={isApprovingProfile}
+                                        className="w-full bg-green-600 hover:bg-green-700 font-bold disabled:opacity-50"
                                         onClick={async () => {
+                                          if (isApprovingProfile) return;
                                           if (confirm("Approve this profile and activate the employee?") && onApproveProfile && managementTarget.employeeId) {
-                                            await onApproveProfile(managementTarget.employeeId);
-                                            setPaginatedData(prev => prev.map(emp => emp.id === managementTarget.id ? { ...emp, needsProfileCompletion: false, profileStatus: 'approved' } : emp));
-                                            setIsManagementModalOpen(false);
+                                            setIsApprovingProfile(true);
+                                            try {
+                                              await onApproveProfile(managementTarget.employeeId);
+                                              setPaginatedData(prev => prev.map(emp => emp.id === managementTarget.id ? { ...emp, needsProfileCompletion: false, profileStatus: 'approved' } : emp));
+                                              setIsManagementModalOpen(false);
+                                            } finally {
+                                              setIsApprovingProfile(false);
+                                            }
                                           }
                                         }}
                                       >
-                                        <ShieldCheck size={16} className="mr-2" /> Approve Profile Completion
+                                        <ShieldCheck size={16} className="mr-2" /> {isApprovingProfile ? 'Approving...' : 'Approve Profile Completion'}
                                       </Button>
                                     )
                                   ) : (
@@ -1820,7 +1835,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                               )}
                             </div>
                           )}
-                          {(isSuperAdmin || userRole?.permissions.includes(Permission.DELETE_EMPLOYEE)) && (
+                          {(isSuperAdmin || hasPermission(Permission.DELETE_EMPLOYEE)) && (
                             <Button variant="danger" className="w-full font-bold" onClick={async () => {
                               const isPending = viewMode === 'PENDING';
                               if (isPending) {

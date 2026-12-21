@@ -130,6 +130,8 @@ export const subscribeToDrafts = (onUpdate: (drafts: DraftSubmission[]) => void,
             ...doc.data()
         })) as DraftSubmission[];
         onUpdate(drafts);
+    }, (error) => {
+        console.warn('[subscribeToDrafts] Snapshot listener warning:', error?.message || error);
     });
 };
 
@@ -237,13 +239,20 @@ export const claimGuestDraftForGoogle = async (draftId: string, anonIdToken: str
 
 const hasActiveSubmissionForGoogleUser = async (uid?: string, email?: string | null): Promise<boolean> => {
     const subsRef = collection(db, SUBMISSIONS_COLLECTION);
-    const checks: Promise<any>[] = [];
+    const checks: Promise<{ docs: any[] }>[] = [];
+    const safeQuery = (q: any) => getDocs(q).catch(() => ({ docs: [] as any[] }));
     if (uid) {
-        checks.push(getDocs(query(subsRef, where('linkedUid', '==', uid), limit(3))));
-        checks.push(getDocs(query(subsRef, where('ownerUid', '==', uid), limit(3))));
-        checks.push(getDocs(query(subsRef, where('uid', '==', uid), limit(3))));
-    } else if (email) {
-        checks.push(getDocs(query(subsRef, where('linkedGoogleEmail', '==', email), limit(3))));
+        checks.push(safeQuery(query(subsRef, where('linkedUid', '==', uid), limit(3))));
+        checks.push(safeQuery(query(subsRef, where('ownerUid', '==', uid), limit(3))));
+        checks.push(safeQuery(query(subsRef, where('uid', '==', uid), limit(3))));
+    }
+    const cleanEmail = typeof email === 'string' ? email.trim() : '';
+    if (cleanEmail) {
+        checks.push(safeQuery(query(subsRef, where('linkedGoogleEmail', '==', cleanEmail), limit(3))));
+        const lowerEmail = cleanEmail.toLowerCase();
+        if (lowerEmail !== cleanEmail) {
+            checks.push(safeQuery(query(subsRef, where('linkedGoogleEmail', '==', lowerEmail), limit(3))));
+        }
     }
     if (checks.length === 0) return false;
     const snaps = await Promise.all(checks);
@@ -1404,10 +1413,12 @@ export const getPaginatedEmployees = async (
         constraints.push(orderBy("deletedAt", "desc"));
     }
 
-    // Apply site scoping filter if restricted
+    // Apply site scoping filter if restricted (Firestore supports up to 30 values per array-contains-any/in query)
     // Note: If a specific site filter is already active and valid, we don't need array-contains-any
-    if (isRestrictedSites && !hasSiteFilter) {
-        constraints.push(where("assignedSiteIds", "array-contains-any", (allowedSiteIds as string[]).slice(0, 10)));
+    const restrictedSiteList = (isRestrictedSites && !hasSiteFilter) ? (allowedSiteIds as string[]) : [];
+    const needsMultiChunkSites = restrictedSiteList.length > 30;
+    if (isRestrictedSites && !hasSiteFilter && !needsMultiChunkSites) {
+        constraints.push(where("assignedSiteIds", "array-contains-any", restrictedSiteList));
     }
 
     // Apply Search or Filter
@@ -1473,7 +1484,52 @@ export const getPaginatedEmployees = async (
 
     let snapshot: any;
     try {
-        snapshot = await getDocs(q);
+        if (needsMultiChunkSites) {
+            const siteChunks: string[][] = [];
+            for (let i = 0; i < restrictedSiteList.length; i += 30) {
+                siteChunks.push(restrictedSiteList.slice(i, i + 30));
+            }
+            const chunkSnaps = await Promise.all(
+                siteChunks.map(chunk => {
+                    const chunkConstraints = [...constraints, where("assignedSiteIds", "array-contains-any", chunk)];
+                    if (searchTerm && searchTerm.trim() !== '') {
+                        const term = searchTerm.trim();
+                        const searchPath = getFieldPath(searchField);
+                        return getDocs(query(
+                            collection(db, EMPLOYEES_COLLECTION),
+                            where(searchPath, ">=", term),
+                            where(searchPath, "<=", term + '\uf8ff'),
+                            ...chunkConstraints,
+                            limit(pageSize)
+                        ));
+                    } else if (filterField && filterValue !== undefined && filterValue !== 'ALL') {
+                        const fieldPath = getFieldPath(filterField);
+                        return getDocs(query(
+                            collection(db, EMPLOYEES_COLLECTION),
+                            where(fieldPath, "==", filterValue),
+                            ...chunkConstraints,
+                            limit(pageSize)
+                        ));
+                    }
+                    return getDocs(query(
+                        collection(db, EMPLOYEES_COLLECTION),
+                        ...chunkConstraints,
+                        limit(pageSize)
+                    ));
+                })
+            );
+            const seen = new Set<string>();
+            const mergedDocs: any[] = [];
+            chunkSnaps.forEach(s => s.docs.forEach(d => {
+                if (!seen.has(d.id)) {
+                    seen.add(d.id);
+                    mergedDocs.push(d);
+                }
+            }));
+            snapshot = { docs: mergedDocs };
+        } else {
+            snapshot = await getDocs(q);
+        }
     } catch (err: any) {
         // Fallback when Firestore rejects complex compound constraint, keeping allowedSiteIds enforced in-query (UDF-AUD-207)
         log.warn("getPaginatedEmployees Firestore compound query error, falling back safely:", err.message);
@@ -1484,8 +1540,8 @@ export const getPaginatedEmployees = async (
 
         if (allowedSiteIds && allowedSiteIds !== 'ALL' && Array.isArray(allowedSiteIds) && allowedSiteIds.length > 0) {
             const chunks: string[][] = [];
-            for (let i = 0; i < allowedSiteIds.length; i += 10) {
-                chunks.push(allowedSiteIds.slice(i, i + 10));
+            for (let i = 0; i < allowedSiteIds.length; i += 30) {
+                chunks.push(allowedSiteIds.slice(i, i + 30));
             }
             const chunkSnaps = await Promise.all(
                 chunks.map(chunk => {
@@ -2315,6 +2371,8 @@ export const subscribeToEmployeeById = (uid: string, callback: (employee: Firest
         } else {
             callback(null);
         }
+    }, (error) => {
+        console.warn('[subscribeToEmployeeById] Snapshot listener warning:', error?.message || error);
     });
     return unsubscribe;
 };

@@ -243,15 +243,16 @@ export const googleLinkForOnboarding = async (): Promise<{ user: any; wasLinked:
             return { user: result.user, wasLinked: true };
         } catch (linkError: any) {
             if (linkError?.code === 'auth/credential-already-in-use') {
+                // Capture the Guest session ID token before switching accounts on either branch
+                const prevAnonIdToken = await currentUser.getIdToken().catch(() => undefined);
                 // Reuse the credential from the first popup instead of opening a blocked second popup
                 const credential = GoogleAuthProvider.credentialFromError(linkError);
                 if (credential) {
-                    const prevAnonIdToken = await currentUser.getIdToken().catch(() => undefined);
                     const result = await signInWithCredential(auth, credential);
                     return { user: result.user, wasLinked: false, prevAnonIdToken };
                 }
                 const result = await signInWithPopup(auth, provider);
-                return { user: result.user, wasLinked: false };
+                return { user: result.user, wasLinked: false, prevAnonIdToken };
             }
             throw linkError;
         }

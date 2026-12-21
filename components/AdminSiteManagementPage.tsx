@@ -28,12 +28,14 @@ interface AdminSiteManagementPageProps {
 import { getSiteHeadcounts, getPaginatedEmployees } from '../src/services/employeeService';
 import { saveAllSites, updateSiteDetails } from '../src/services/siteService';
 import { useData } from '../src/contexts/DataContext';
+import { useAuth } from '../src/context/AuthContext';
 import { defaultFormSections } from '../src/constants/defaults';
 import { moveToRecycleBin, restoreFromRecycleBin } from '../src/services/recycleBinService';
 import { showUndoToast } from '../src/utils/undoToast';
 
 const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites, setSites, submittedForms, staffUsers, roles, onNotify, userRole, isSuperAdmin, portalConfig, setPortalConfig, allowedSiteIds, logAction }) => {
   const { sections } = useData();
+  const { user: authUser } = useAuth();
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isViewModalOpen, setIsViewModalOpen] = useState(false);
@@ -67,16 +69,24 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
   const [viewType, setViewType] = useState<'cards' | 'hierarchy'>('cards');
   const [showSubUnitsForSite, setShowSubUnitsForSite] = useState<string | null>(null);
 
-  // Full management vs basic info editing (UDF-AUD-50, 128, 478)
+  // Full management vs basic info editing (UDF-AUD-50, 128, 478, 514)
+  const hasPermission = (p: Permission | string) => {
+    if (isSuperAdmin) return true;
+    if (userRole?.isDisabled) return false;
+    const overrides = (authUser as any)?.permissionOverrides;
+    if (overrides && overrides[p] !== undefined) {
+      return Boolean(overrides[p]);
+    }
+    return Boolean((userRole?.permissions as any)?.includes(p));
+  };
+
   const hasManagePerm = Boolean(isSuperAdmin) ||
-    (!userRole?.isDisabled && (
-      Boolean(userRole?.permissions?.includes(Permission.SITES_MANAGE)) ||
-      Boolean(userRole?.permissions?.includes(Permission.MANAGE_SITES)) ||
-      Boolean((userRole?.permissions as any)?.includes('MANAGE_ALL_SITES'))
-    ));
+    hasPermission(Permission.SITES_MANAGE) ||
+    hasPermission(Permission.MANAGE_SITES) ||
+    hasPermission('MANAGE_ALL_SITES');
 
   const hasEditInfoPerm = hasManagePerm ||
-    (!userRole?.isDisabled && Boolean(userRole?.permissions?.includes(Permission.SITES_EDIT_INFO)));
+    hasPermission(Permission.SITES_EDIT_INFO);
 
   // Fetch headcounts strictly for visible/authorized sites so site-scoped staff never query unmanaged sites (no 403s)
   React.useEffect(() => {
@@ -103,7 +113,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
   React.useEffect(() => {
     const fetchEmployeesMap = async () => {
       if (!viewingSite || !isViewModalOpen) return;
-      const canScopeAll = Boolean(isSuperAdmin) || hasManagePerm || Boolean(userRole?.permissions?.includes(Permission.EMPLOYEES_VIEW_SCOPE_ALL));
+      const canScopeAll = Boolean(isSuperAdmin) || hasManagePerm || hasPermission(Permission.EMPLOYEES_VIEW_SCOPE_ALL);
       if (!canScopeAll && (!Array.isArray(allowedSiteIds) || !allowedSiteIds.includes(viewingSite.id))) {
         setSiteEmployees([]);
         return;
@@ -323,7 +333,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
         recycleBinId: binId,
         onUndo: async () => {
           try {
-            await restoreFromRecycleBin(binId);
+            // Note: showUndoToast already restored the recycle bin entry before invoking onUndo
             setPortalConfig(prev => ({
               ...prev,
               designations: [...(prev.designations || []).filter(x => x !== name), name]

@@ -748,11 +748,11 @@ exports.deleteStaffUser = secureOnCall(async (request) => {
     if (!callerDoc.exists) {
         callerDoc = await admin.firestore().collection('users').doc(request.auth.uid).get();
     }
-    if (!callerDoc.exists || callerDoc.data().roleId !== 'role-super-admin' || callerDoc.data().isDisabled === true || callerDoc.data().isActive === false) {
+    if (!callerDoc.exists || !SUPER_ADMIN_ROLE_IDS.has(callerDoc.data().roleId) || callerDoc.data().isDisabled === true || callerDoc.data().isActive === false) {
         throw new functions.https.HttpsError('permission-denied', 'Only active SuperAdmins can delete Staff accounts.');
     }
 
-    const { uid } = request.data;
+    const { uid } = request.data || {};
 
     if (!uid) {
         throw new functions.https.HttpsError('invalid-argument', 'Missing required uid field');
@@ -767,7 +767,7 @@ exports.deleteStaffUser = secureOnCall(async (request) => {
         if (!targetDoc.exists) {
             targetDoc = await admin.firestore().collection('users').doc(uid).get();
         }
-        if (targetDoc.exists && targetDoc.data().roleId === 'role-super-admin') {
+        if (targetDoc.exists && SUPER_ADMIN_ROLE_IDS.has(targetDoc.data().roleId)) {
             throw new functions.https.HttpsError('permission-denied', 'Cannot delete other SuperAdmin accounts.');
         }
 
@@ -1073,7 +1073,7 @@ async function clearClaimDailyAttempts(db, employeeId) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 exports.employeeGoogleLogin = secureOnCall(async (request) => {
-    const { idToken } = request.data;
+    const { idToken } = request.data || {};
     if (!idToken) throw new functions.https.HttpsError('invalid-argument', 'Missing Google idToken');
 
     const db = admin.firestore();
@@ -1265,7 +1265,7 @@ exports.employeeGoogleLogin = secureOnCall(async (request) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 exports.employeeLogin = secureOnCall(async (request) => {
-    let { employeeId, password } = request.data;
+    let { employeeId, password } = request.data || {};
 
     // Normalize Employee ID to uppercase for case-insensitive lookup
     if (employeeId) {
@@ -1670,7 +1670,7 @@ exports.changeEmployeePassword = secureOnCall(async (request) => {
         throw new functions.https.HttpsError('unauthenticated', 'Must be authenticated');
     }
 
-    let { employeeId, currentPassword, newPassword } = request.data;
+    let { employeeId, currentPassword, newPassword } = request.data || {};
 
     // Normalize Employee ID to uppercase for case-insensitive lookup
     if (employeeId) {
@@ -2165,7 +2165,7 @@ exports.setupEmployeePassword = secureOnCall(async (request) => {
         throw new functions.https.HttpsError('unauthenticated', 'Must be authenticated');
     }
 
-    const { employeeId, newPassword } = request.data;
+    const { employeeId, newPassword } = request.data || {};
     if (!employeeId || !newPassword) {
         throw new functions.https.HttpsError('invalid-argument', 'Missing required fields');
     }
@@ -3096,7 +3096,7 @@ exports.moveStorageFolder = secureOnCall(async (request) => {
         throw new functions.https.HttpsError('permission-denied', 'Account is disabled.');
     }
 
-    const { sourcePath, destinationPath } = request.data;
+    const { sourcePath, destinationPath } = request.data || {};
     if (!sourcePath || !destinationPath) {
         throw new functions.https.HttpsError('invalid-argument', 'sourcePath and destinationPath are required.');
     }
@@ -3898,86 +3898,97 @@ exports.processNoticePeriodExitsCron = onSchedule({
 
         let processedCount = 0;
         for (const doc of snap.docs) {
-            const data = doc.data();
-            const relievingDate = data.pendingRelievingDate || data.relievingDate;
-            if (!relievingDate) continue;
+            try {
+                const data = doc.data() || {};
+                const relievingDate = data.pendingRelievingDate || data.relievingDate;
+                if (!relievingDate) continue;
 
-            const relDateStr = relievingDate.split('T')[0];
-            if (relDateStr <= todayStr) {
-                console.log(`[CRON: processNoticePeriodExitsCron] Notice period completed for ${data.applicantName || doc.id} (Relieving Date: ${relDateStr}). Relieving...`);
+                const rawRelStr = typeof relievingDate?.toDate === 'function'
+                    ? relievingDate.toDate().toISOString()
+                    : String(relievingDate);
+                const relDateStr = rawRelStr.split('T')[0];
+                if (relDateStr <= todayStr) {
+                    console.log(`[CRON: processNoticePeriodExitsCron] Notice period completed for ${data.applicantName || doc.id} (Relieving Date: ${relDateStr}). Relieving...`);
 
-                const batch = db.batch();
-                batch.update(doc.ref, {
-                    isActive: false,
-                    status: 'Relieved',
-                    isRelieved: true,
-                    assignedSiteIds: [],
-                    activeAssignments: [],
-                    resignationStatus: 'Relieved',
-                    relievingDate: relDateStr,
-                    relievingReason: data.relievingReason || 'Notice Period Completed',
-                    relievingRemarks: 'Automated midnight exit upon notice period completion',
-                    relievedAt: admin.firestore.FieldValue.serverTimestamp()
-                });
-
-                // Sync to onboarding_submissions
-                const subSnap = await resolveSubmissionDocAdmin(db, data.employeeId, doc.id);
-                if (subSnap && subSnap.exists) {
-                    batch.update(subSnap.ref, {
+                    const batch = db.batch();
+                    batch.update(doc.ref, {
                         isActive: false,
                         status: 'Relieved',
                         isRelieved: true,
                         assignedSiteIds: [],
                         activeAssignments: [],
+                        resignationStatus: 'Relieved',
                         relievingDate: relDateStr,
                         relievingReason: data.relievingReason || 'Notice Period Completed',
-                        relievingRemarks: 'Automated midnight exit upon notice period completion'
+                        relievingRemarks: 'Automated midnight exit upon notice period completion',
+                        relievedAt: admin.firestore.FieldValue.serverTimestamp()
                     });
-                }
 
-                // Sync corresponding resignation record to isProcessed: true
-                try {
-                    const resSnap = await db.collection('resignations')
-                        .where('employeeId', 'in', [data.employeeId, doc.id])
-                        .where('status', '==', 'Approved')
-                        .where('isProcessed', '==', false)
-                        .get();
-                    resSnap.forEach(rDoc => {
-                        batch.update(rDoc.ref, {
-                            isProcessed: true,
-                            updatedAt: admin.firestore.FieldValue.serverTimestamp()
+                    // Sync to onboarding_submissions
+                    const subSnap = await resolveSubmissionDocAdmin(db, data.employeeId, doc.id);
+                    if (subSnap && subSnap.exists) {
+                        batch.update(subSnap.ref, {
+                            isActive: false,
+                            status: 'Relieved',
+                            isRelieved: true,
+                            assignedSiteIds: [],
+                            activeAssignments: [],
+                            relievingDate: relDateStr,
+                            relievingReason: data.relievingReason || 'Notice Period Completed',
+                            relievingRemarks: 'Automated midnight exit upon notice period completion'
                         });
-                    });
-                } catch (resErr) {
-                    console.warn(`[CRON: processNoticePeriodExitsCron] Could not mark resignation processed:`, resErr.message);
-                }
-
-                // Disable Firebase Auth account
-                const linkedUid = data.linkedUid || data.uid;
-                if (linkedUid && linkedUid !== 'none' && linkedUid.length > 5) {
-                    try {
-                        await admin.auth().updateUser(linkedUid, { disabled: true });
-                    } catch (authErr) {
-                        console.warn(`[CRON: processNoticePeriodExitsCron] Could not disable auth for ${linkedUid}:`, authErr.message);
                     }
+
+                    // Sync corresponding resignation record to isProcessed: true
+                    try {
+                        const lookupIds = [data.employeeId, doc.id].filter(Boolean);
+                        if (lookupIds.length > 0) {
+                            const resSnap = await db.collection('resignations')
+                                .where('employeeId', 'in', lookupIds)
+                                .where('status', '==', 'Approved')
+                                .where('isProcessed', '==', false)
+                                .get();
+                            resSnap.forEach(rDoc => {
+                                batch.update(rDoc.ref, {
+                                    isProcessed: true,
+                                    updatedAt: admin.firestore.FieldValue.serverTimestamp()
+                                });
+                            });
+                        }
+                    } catch (resErr) {
+                        console.warn(`[CRON: processNoticePeriodExitsCron] Could not mark resignation processed:`, resErr.message);
+                    }
+
+                    // Disable Firebase Auth account and revoke active refresh tokens immediately
+                    const linkedUid = data.linkedUid || data.uid;
+                    if (linkedUid && linkedUid !== 'none' && linkedUid.length > 5) {
+                        try {
+                            await admin.auth().updateUser(linkedUid, { disabled: true });
+                            await admin.auth().revokeRefreshTokens(linkedUid);
+                        } catch (authErr) {
+                            console.warn(`[CRON: processNoticePeriodExitsCron] Could not disable auth for ${linkedUid}:`, authErr.message);
+                        }
+                    }
+
+                    // Append audit log
+                    const auditRef = db.collection('audit_logs').doc();
+                    batch.set(auditRef, {
+                        action: 'RESIGNATION_NOTICE_EXIT',
+                        actionType: 'STATUS_CHANGE',
+                        module: 'RESIGNATIONS',
+                        targetModule: 'RESIGNATIONS',
+                        targetId: doc.id,
+                        actorId: 'system_cron',
+                        actorName: 'System (processNoticePeriodExitsCron)',
+                        details: `Notice period completed on ${relDateStr}. Auto-relieved employee ${data.applicantName || data.employeeId} (${doc.id}).`,
+                        timestamp: admin.firestore.FieldValue.serverTimestamp()
+                    });
+
+                    await batch.commit();
+                    processedCount++;
                 }
-
-                // Append audit log
-                const auditRef = db.collection('audit_logs').doc();
-                batch.set(auditRef, {
-                    action: 'RESIGNATION_NOTICE_EXIT',
-                    actionType: 'STATUS_CHANGE',
-                    module: 'RESIGNATIONS',
-                    targetModule: 'RESIGNATIONS',
-                    targetId: doc.id,
-                    actorId: 'system_cron',
-                    actorName: 'System (processNoticePeriodExitsCron)',
-                    details: `Notice period completed on ${relDateStr}. Auto-relieved employee ${data.applicantName || data.employeeId} (${doc.id}).`,
-                    timestamp: admin.firestore.FieldValue.serverTimestamp()
-                });
-
-                await batch.commit();
-                processedCount++;
+            } catch (empErr) {
+                console.error(`[CRON: processNoticePeriodExitsCron] Failed processing employee ${doc.id}:`, empErr);
             }
         }
 
@@ -5557,6 +5568,10 @@ exports.getCorrectionChallenge = secureOnCall(async (request) => {
 
     const cleanToken = token.trim();
     const db = admin.firestore();
+    const rl = await checkDistributedRateLimit(db, `corr_challenge_${resolveClientIp(request)}`, 20, 60 * 1000);
+    if (!rl.allowed) {
+        throw new functions.https.HttpsError('resource-exhausted', 'Too many requests. Please wait a minute and try again.');
+    }
     const docSnap = await db.collection('correction_requests').doc(cleanToken).get();
 
     if (!docSnap.exists) {
@@ -8754,13 +8769,13 @@ exports.getDraftSubmissionSecure = secureOnCall(async (request) => {
     }
 
     const draftData = docSnap.data() || {};
+    const isStaff = request.auth.token?.isAdmin === true || request.auth.token?.isSuperAdmin === true;
     if (draftData.isGoogleDraft && draftData.ownerUid && draftData.ownerUid !== request.auth.uid) {
-        const isStaff = request.auth.token?.isAdmin === true || request.auth.token?.isSuperAdmin === true;
         if (!isStaff) {
             throw new functions.https.HttpsError('permission-denied', 'This Google draft belongs to a different account.');
         }
     }
-    if (!draftData.isGoogleDraft && draftData.activeSessionUid !== request.auth.uid) {
+    if (!draftData.isGoogleDraft && !isStaff && draftData.activeSessionUid !== request.auth.uid) {
         await docSnap.ref.set({
             activeSessionUid: request.auth.uid,
             lastResumedAt: new Date().toISOString()
@@ -8803,6 +8818,15 @@ exports.claimGuestDraftForGoogleServer = secureOnCall(async (request) => {
     }
 
     const db = admin.firestore();
+    await assertPortalWritable(db, false);
+    const clientIp = resolveClientIp(request);
+    const [uidRl, ipRl] = await Promise.all([
+        checkDistributedRateLimit(db, `claim_draft_uid_${request.auth.uid}`, 15, 60 * 1000),
+        checkDistributedRateLimit(db, `claim_draft_ip_${clientIp}`, 15, 60 * 1000)
+    ]);
+    if (!uidRl.allowed || !ipRl.allowed) {
+        throw new functions.https.HttpsError('resource-exhausted', 'Too many draft claim attempts. Please wait a minute.');
+    }
     const cleanDraftId = draftId.trim();
     const draftRef = db.collection('draft_submissions').doc(cleanDraftId);
     const draftSnap = await draftRef.get();
@@ -8817,7 +8841,7 @@ exports.claimGuestDraftForGoogleServer = secureOnCall(async (request) => {
         throw new functions.https.HttpsError('permission-denied', 'This Guest draft does not belong to the previous session.');
     }
 
-    const verifiedEmail = (token.email_verified === true && token.email) ? token.email.toLowerCase().trim() : (token.email || null);
+    const verifiedEmail = token.email ? String(token.email).toLowerCase().trim() : null;
     await draftRef.set({
         ownerUid: request.auth.uid,
         activeSessionUid: request.auth.uid,
@@ -8972,26 +8996,35 @@ exports.permanentDeleteEmployeeServer = secureOnCall({ timeoutSeconds: 300, memo
         { name: 'recycle_bin', field: 'originalId' }
     ];
 
+    const commitDeletesInChunks = async (docRefs, label) => {
+        const CHUNK_SIZE = 450;
+        let deleted = 0;
+        for (let i = 0; i < docRefs.length; i += CHUNK_SIZE) {
+            const slice = docRefs.slice(i, i + CHUNK_SIZE);
+            const batch = db.batch();
+            slice.forEach((ref) => batch.delete(ref));
+            try {
+                await batch.commit();
+                deleted += slice.length;
+            } catch (chunkErr) {
+                console.error(`[permanentDeleteEmployeeServer] Failed batch delete in ${label} (${slice.length} docs):`, chunkErr);
+            }
+        }
+        return deleted;
+    };
+
     for (const target of collectionsToClean) {
         if (target.directId) {
-            const batch = db.batch();
-            let count = 0;
-            for (const id of idList) {
-                batch.delete(db.collection(target.name).doc(id));
-                count++;
-            }
-            if (count > 0) {
-                await batch.commit().catch(() => { });
-                totalDeleted += count;
+            const refs = idList.map(id => db.collection(target.name).doc(id));
+            if (refs.length > 0) {
+                totalDeleted += await commitDeletesInChunks(refs, target.name);
             }
         } else {
             for (const id of idList) {
                 const qSnap = await db.collection(target.name).where(target.field, '==', id).get();
                 if (!qSnap.empty) {
-                    const batch = db.batch();
-                    qSnap.docs.forEach(docSnap => batch.delete(docSnap.ref));
-                    await batch.commit().catch(() => { });
-                    totalDeleted += qSnap.size;
+                    const refs = qSnap.docs.map(docSnap => docSnap.ref);
+                    totalDeleted += await commitDeletesInChunks(refs, `${target.name}.${target.field}`);
                 }
             }
         }

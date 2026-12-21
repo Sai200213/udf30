@@ -58,6 +58,9 @@ const ProfileClaimPage: React.FC = () => {
                         setConfig(null);
                     }
                     setConfigLoading(false);
+                }, (err) => {
+                    console.warn('[ProfileClaimPage] Config listener warning:', err?.message || err);
+                    setConfigLoading(false);
                 });
             })
         );

@@ -3289,8 +3289,11 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                       <Button
                         variant="secondary"
                         size="sm"
-                        className="bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-xs shadow-sm"
+                        disabled={isFormSyncing}
+                        className="bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-xs shadow-sm disabled:opacity-50"
                         onClick={async () => {
+                          if (isFormSyncing) return;
+                          setIsFormSyncing(true);
                           try {
                             const { syncSubmissionToGoogleForm } = await import('../src/services/employeeService');
                             const res = await syncSubmissionToGoogleForm(sub.id);
@@ -3302,16 +3305,25 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                             }
                           } catch (e: any) {
                             setDetailsModalNotice({ type: 'error', message: `Error: ${e.message}` });
+                          } finally {
+                            setIsFormSyncing(false);
                           }
                         }}
                       >
-                        <RotateCcw size={12} className="mr-1.5" /> {(sub as any).googleFormSyncStatus === 'synced' ? 'Re-Sync Form' : 'Sync to Form'}
+                        {isFormSyncing ? (
+                          <span className="flex items-center"><Loader2 size={12} className="mr-1.5 animate-spin" /> Syncing...</span>
+                        ) : (
+                          <><RotateCcw size={12} className="mr-1.5" /> {(sub as any).googleFormSyncStatus === 'synced' ? 'Re-Sync Form' : 'Sync to Form'}</>
+                        )}
                       </Button>
                       <Button
                         variant="secondary"
                         size="sm"
-                        className="bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-xs shadow-sm"
+                        disabled={isDriveSyncing}
+                        className="bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-xs shadow-sm disabled:opacity-50"
                         onClick={async () => {
+                          if (isDriveSyncing) return;
+                          setIsDriveSyncing(true);
                           try {
                             const { syncDriveFolder } = await import('../src/services/employeeService');
                             const syncRes = await syncDriveFolder(sub.id);
@@ -3329,10 +3341,16 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                             } : null);
                           } catch (e: any) {
                             setDetailsModalNotice({ type: 'error', message: `Drive Backup Error: ${e.message}` });
+                          } finally {
+                            setIsDriveSyncing(false);
                           }
                         }}
                       >
-                        <UploadCloud size={12} className="mr-1.5" /> {(sub as any).driveBackupStatus === 'completed' ? 'Re-Sync Drive' : 'Backup to Drive'}
+                        {isDriveSyncing ? (
+                          <span className="flex items-center"><Loader2 size={12} className="mr-1.5 animate-spin" /> Uploading...</span>
+                        ) : (
+                          <><UploadCloud size={12} className="mr-1.5" /> {(sub as any).driveBackupStatus === 'completed' ? 'Re-Sync Drive' : 'Backup to Drive'}</>
+                        )}
                       </Button>
                     </div>
                   </div>

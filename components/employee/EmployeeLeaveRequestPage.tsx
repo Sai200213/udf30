@@ -41,7 +41,7 @@ const EmployeeLeaveRequestPage: React.FC<EmployeeLeaveRequestPageProps> = ({
     }
   }, [leavePolicy, leaveType]);
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
   // Get current balance for this employee
   const currentBalance = useMemo(() =>

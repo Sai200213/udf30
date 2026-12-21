@@ -3,6 +3,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import ProfileAvatar from '../ProfileAvatar';
 import { SubmittedFormData, FormField, FieldType, FormSection, PortalConfig, Permission } from '../../types';
 import { useData } from '../../src/contexts/DataContext';
+import { useAuth } from '../../src/context/AuthContext';
 
 // Import employee-specific field components for read-only display
 import EmployeeTextField from '../employeeFormFields/EmployeeTextField';
@@ -36,6 +37,16 @@ const EmployeeProfileView: React.FC<EmployeeProfileViewProps> = ({
   adminName
 }) => {
   const { sites: contextSites, userRole, isSuperAdmin } = useData();
+  const { user: authUser } = useAuth();
+  const hasPermission = (p: Permission) => {
+    if (isSuperAdmin) return true;
+    if (userRole?.isDisabled) return false;
+    const overrides = (authUser as any)?.permissionOverrides;
+    if (overrides && overrides[p] !== undefined) {
+      return Boolean(overrides[p]);
+    }
+    return Boolean(userRole?.permissions?.includes(p));
+  };
   const sites = propSites || contextSites; // Fallback to context if prop is missing
 
   const pendingFieldsList: string[] = (employeeData as any)?.pendingProfileFields || [];
@@ -295,7 +306,7 @@ const EmployeeProfileView: React.FC<EmployeeProfileViewProps> = ({
               userName={employeeData.applicantName || employeeData.employeeId || 'Employee'}
               currentPhotoURL={employeeData.profilePhotoURL}
               size={120}
-              editable={isSuperAdmin || Boolean(userRole?.permissions?.includes(Permission.EMPLOYEES_EDIT_PROFILE))}
+              editable={isSuperAdmin || hasPermission(Permission.EMPLOYEES_EDIT_PROFILE)}
               collection="employees"
             />
           </div>
@@ -353,7 +364,7 @@ const EmployeeProfileView: React.FC<EmployeeProfileViewProps> = ({
                     </React.Fragment>
                   );
                 })}
-              {isAdmin && (isSuperAdmin || userRole?.permissions?.includes(Permission.EMPLOYEES_REQUEST_CORRECTION) || userRole?.permissions?.includes(Permission.SUBMISSIONS_CREATE_CORRECTION_LINK)) && (
+              {isAdmin && (isSuperAdmin || hasPermission(Permission.EMPLOYEES_REQUEST_CORRECTION) || hasPermission(Permission.SUBMISSIONS_CREATE_CORRECTION_LINK)) && (
                 <Button
                   variant="secondary"
                   size="sm"
