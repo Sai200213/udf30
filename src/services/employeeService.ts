@@ -1013,6 +1013,9 @@ export const submitEmployeeForm = async (
         const siteName = (formData as any).siteName || null;
         const siteId = (formData as any).siteId || null;
 
+        const activeSubmitUser = auth.currentUser || await ensureAuthenticated().catch(() => null);
+        const submitterUid = activeSubmitUser?.uid || null;
+
         const submission: any = {
             status: 'Pending Review',
             currentLevel: 1,
@@ -1029,7 +1032,8 @@ export const submitEmployeeForm = async (
             googleFormSyncStatus: 'pending',
             googleFormSyncedAt: null,
             legacyImportId: legacyImportId || null,
-            linkedUid: linkedUid || (auth.currentUser && !auth.currentUser.isAnonymous ? auth.currentUser.uid : null),
+            ownerUid: submitterUid,
+            linkedUid: linkedUid || (activeSubmitUser && !activeSubmitUser.isAnonymous ? activeSubmitUser.uid : null),
             authProvider: authProvider,
             inviteId: referralInviteId,
             referralJoinedRecorded: !!referralInviteId,

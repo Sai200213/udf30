@@ -203,15 +203,12 @@ async function resolveStaffAuthz(db, uid, token = {}, options = {}) {
         throw new functions.https.HttpsError('permission-denied', 'Anonymous sessions are not authorized for this action.');
     }
 
-    // COST-05: Lookup modern staff_accounts first; only read legacy collections on miss.
+    // Lookup modern staff_accounts first; fallback to users on miss.
     const saSnap = await db.collection('staff_accounts').doc(uid).get();
     let staffDoc = saSnap.exists ? saSnap.data() : null;
     if (!staffDoc) {
-        const [stSnap, uSnap] = await Promise.all([
-            db.collection('staff').doc(uid).get(),
-            db.collection('users').doc(uid).get()
-        ]);
-        staffDoc = stSnap.exists ? stSnap.data() : (uSnap.exists ? uSnap.data() : null);
+        const uSnap = await db.collection('users').doc(uid).get();
+        staffDoc = uSnap.exists ? uSnap.data() : null;
     }
     const docDisabled = Boolean(staffDoc && (staffDoc.isDisabled === true || staffDoc.isActive === false));
     if (token.isDisabled === true || docDisabled) {
@@ -462,18 +459,18 @@ exports.checkGlobalUniqueness = secureOnCall(async (request) => {
     if (!request.auth || (request.auth.token && (request.auth.token.firebase?.sign_in_provider === 'anonymous' || request.auth.token.provider_id === 'anonymous'))) {
         throw new functions.https.HttpsError('unauthenticated', 'Verification rejected: Non-anonymous authentication required.');
     }
-    if (!checkLookupRateLimit(request.auth.uid)) {
+    const db = admin.firestore();
+    const uniqRl = await checkDistributedRateLimit(db, `uniq_${request.auth.uid}`, 20, 60 * 1000);
+    if (!uniqRl.allowed) {
         throw new functions.https.HttpsError('resource-exhausted', 'Too many uniqueness check requests.');
     }
 
-    const { email, uid, options = {} } = request.data;
+    const { email, uid, options = {} } = request.data || {};
     const { excludeAdmin = false } = options;
 
     if (!email && !uid) {
         throw new functions.https.HttpsError('invalid-argument', 'Email or UID is required.');
     }
-
-    const db = admin.firestore();
 
     try {
         const checks = [];
@@ -481,7 +478,6 @@ exports.checkGlobalUniqueness = secureOnCall(async (request) => {
         if (email) {
             const normalizedEmail = email.toLowerCase().trim();
             checks.push(
-                { type: 'staff', query: db.collection('staff').where('email', '==', normalizedEmail).get() },
                 { type: 'staff_accounts', query: db.collection('staff_accounts').where('email', '==', normalizedEmail).get() },
                 { type: 'employees', query: db.collection('employees').where('profileData.personalDetails.email', '==', normalizedEmail).get() },
                 { type: 'employees', query: db.collection('employees').where('email', '==', normalizedEmail).get() },
@@ -498,7 +494,6 @@ exports.checkGlobalUniqueness = secureOnCall(async (request) => {
         if (uid) {
             checks.push(
                 { type: 'staff_accounts_doc', query: db.collection('staff_accounts').doc(uid).get() },
-                { type: 'staff_doc', query: db.collection('staff').doc(uid).get() },
                 { type: 'employees', query: db.collection('employees').where('uid', '==', uid).get() },
                 { type: 'employees', query: db.collection('employees').where('linkedUid', '==', uid).get() },
                 { type: 'onboarding_submissions', query: db.collection('onboarding_submissions').where('uid', '==', uid).get() },
@@ -527,7 +522,7 @@ exports.checkGlobalUniqueness = secureOnCall(async (request) => {
 
             if (snap.empty) continue;
 
-            if (type === 'users' || type === 'staff' || type === 'staff_accounts') {
+            if (type === 'users' || type === 'staff_accounts') {
                 conflict = true;
                 break;
             } else if (type === 'employees') {
@@ -570,7 +565,6 @@ async function resolveExistingAuthEmailConflict(db, normalizedEmail) {
         recycleSnap,
         userDoc,
         staffDoc,
-        legacyStaffDoc,
         empDoc,
         empUidSnap,
         empLinkedSnap,
@@ -583,7 +577,6 @@ async function resolveExistingAuthEmailConflict(db, normalizedEmail) {
         db.collection('recycle_bin').where('originalId', '==', uid).limit(1).get(),
         db.collection('users').doc(uid).get(),
         db.collection('staff_accounts').doc(uid).get(),
-        db.collection('staff').doc(uid).get(),
         db.collection('employees').doc(uid).get(),
         db.collection('employees').where('uid', '==', uid).limit(1).get(),
         db.collection('employees').where('linkedUid', '==', uid).limit(1).get(),
@@ -604,7 +597,6 @@ async function resolveExistingAuthEmailConflict(db, normalizedEmail) {
     const hasLinkedRecord =
         userDoc.exists ||
         staffDoc.exists ||
-        legacyStaffDoc.exists ||
         empDoc.exists ||
         !empUidSnap.empty ||
         !empLinkedSnap.empty ||
@@ -667,28 +659,25 @@ exports.createStaffUser = secureOnCall(async (request) => {
     try {
         // SYSTEMIC FIX: Check email AND username/usernameLower collisions BEFORE creating auth user (UDF-AUD-245)
         const [
-            userSnap, staffSnapCurrent, legacyStaffSnap, empSnap, empLinkedSnap, empNestedSnap,
-            saUserLower, saUserExact, stUserLower, stUserExact, uUserLower, uUserExact
+            userSnap, staffSnapCurrent, empSnap, empLinkedSnap, empNestedSnap,
+            saUserLower, saUserExact, uUserLower, uUserExact
         ] = await Promise.all([
             db.collection('users').where('email', '==', normalizedEmail).limit(1).get(),
             db.collection('staff_accounts').where('email', '==', normalizedEmail).limit(1).get(),
-            db.collection('staff').where('email', '==', normalizedEmail).limit(1).get(),
             db.collection('employees').where('email', '==', normalizedEmail).limit(1).get(),
             db.collection('employees').where('linkedGoogleEmail', '==', normalizedEmail).limit(1).get(),
             db.collection('employees').where('profileData.personalDetails.email', '==', normalizedEmail).limit(1).get(),
             db.collection('staff_accounts').where('usernameLower', '==', lowerUsername).limit(1).get(),
             db.collection('staff_accounts').where('username', 'in', [cleanUsername, lowerUsername]).limit(1).get(),
-            db.collection('staff').where('usernameLower', '==', lowerUsername).limit(1).get(),
-            db.collection('staff').where('username', 'in', [cleanUsername, lowerUsername]).limit(1).get(),
             db.collection('users').where('usernameLower', '==', lowerUsername).limit(1).get(),
             db.collection('users').where('username', 'in', [cleanUsername, lowerUsername]).limit(1).get(),
         ]);
 
-        if (!userSnap.empty || !staffSnapCurrent.empty || !legacyStaffSnap.empty || !empSnap.empty || !empLinkedSnap.empty || !empNestedSnap.empty) {
+        if (!userSnap.empty || !staffSnapCurrent.empty || !empSnap.empty || !empLinkedSnap.empty || !empNestedSnap.empty) {
             throw new functions.https.HttpsError('already-exists', 'Email is already registered as Admin, Staff, or Employee.');
         }
 
-        if (!saUserLower.empty || !saUserExact.empty || !stUserLower.empty || !stUserExact.empty || !uUserLower.empty || !uUserExact.empty) {
+        if (!saUserLower.empty || !saUserExact.empty || !uUserLower.empty || !uUserExact.empty) {
             throw new functions.https.HttpsError('already-exists', `Username "${cleanUsername}" is already taken.`);
         }
 
@@ -780,8 +769,10 @@ exports.deleteStaffUser = secureOnCall(async (request) => {
             }
         }
 
-        await admin.firestore().collection('staff_accounts').doc(uid).delete().catch(() => { });
-        await admin.firestore().collection('users').doc(uid).delete().catch(() => { });
+        const db = admin.firestore();
+        await assertPortalWritable(db, true);
+        await db.collection('staff_accounts').doc(uid).delete().catch(() => { });
+        await db.collection('users').doc(uid).delete().catch(() => { });
         return { success: true, message: 'User deleted successfully' };
     } catch (error) {
         if (error instanceof functions.https.HttpsError) throw error;
@@ -819,6 +810,8 @@ exports.setStaffUserStatus = secureOnCall(async (request) => {
     if (targetDoc && SUPER_ADMIN_ROLE_IDS.has(targetDoc.roleId)) {
         throw new functions.https.HttpsError('permission-denied', 'Cannot modify another SuperAdmin account status.');
     }
+
+    await assertPortalWritable(db, callerAuthz.isSuperAdmin);
 
     try {
         // 1. Update Firebase Auth status
@@ -872,17 +865,16 @@ exports.resetStaffUserPassword = secureOnCall(async (request) => {
     if (uid === request.auth.uid) {
         throw new functions.https.HttpsError('permission-denied', 'Cannot reset your own SuperAdmin password via this endpoint.');
     }
-    const [targetStaffSnap, targetLegacyStaffSnap, targetUserSnap] = await Promise.all([
+    const [targetStaffSnap, targetUserSnap] = await Promise.all([
         db.collection('staff_accounts').doc(uid).get(),
-        db.collection('staff').doc(uid).get(),
         db.collection('users').doc(uid).get()
     ]);
-    const targetDoc = targetStaffSnap.exists
-        ? targetStaffSnap.data()
-        : (targetLegacyStaffSnap.exists ? targetLegacyStaffSnap.data() : (targetUserSnap.exists ? targetUserSnap.data() : null));
+    const targetDoc = targetStaffSnap.exists ? targetStaffSnap.data() : (targetUserSnap.exists ? targetUserSnap.data() : null);
     if (targetDoc && SUPER_ADMIN_ROLE_IDS.has(targetDoc.roleId)) {
         throw new functions.https.HttpsError('permission-denied', 'Cannot reset another SuperAdmin account password.');
     }
+
+    await assertPortalWritable(db, callerAuthz.isSuperAdmin);
 
     try {
         // Update Firebase Auth password and revoke refresh tokens
@@ -895,7 +887,6 @@ exports.resetStaffUserPassword = secureOnCall(async (request) => {
             passwordResetAt: admin.firestore.FieldValue.serverTimestamp(),
         };
         if (targetStaffSnap.exists) resetBatch.update(targetStaffSnap.ref, resetFlags);
-        if (targetLegacyStaffSnap.exists) resetBatch.update(targetLegacyStaffSnap.ref, resetFlags);
         if (targetUserSnap.exists) resetBatch.update(targetUserSnap.ref, resetFlags);
         await resetBatch.commit();
 
@@ -938,9 +929,8 @@ exports.completeOwnStaffPasswordChange = secureOnCall(async (request) => {
         await admin.auth().updateUser(uid, { password: newPassword });
         await admin.auth().revokeRefreshTokens(uid);
 
-        const [saSnap, stSnap, uSnap] = await Promise.all([
+        const [saSnap, uSnap] = await Promise.all([
             db.collection('staff_accounts').doc(uid).get(),
-            db.collection('staff').doc(uid).get(),
             db.collection('users').doc(uid).get(),
         ]);
 
@@ -950,7 +940,6 @@ exports.completeOwnStaffPasswordChange = secureOnCall(async (request) => {
             passwordChangedAt: admin.firestore.FieldValue.serverTimestamp(),
         };
         if (saSnap.exists) batch.update(saSnap.ref, clearFlags);
-        if (stSnap.exists) batch.update(stSnap.ref, clearFlags);
         if (uSnap.exists) batch.update(uSnap.ref, clearFlags);
 
         const auditRef = db.collection('audit_logs').doc();
@@ -1909,10 +1898,8 @@ exports.linkEmployeeGoogleAccount = secureOnCall(async (request) => {
         // Enforce Global Uniqueness for the Google Account
         const staffDocs = await Promise.all([
             db.collection('users').doc(googleUid).get(),
-            db.collection('staff').doc(googleUid).get(),
             db.collection('staff_accounts').doc(googleUid).get(),
             db.collection('users').where('email', '==', normalizedGoogleEmail).get(),
-            db.collection('staff').where('email', '==', normalizedGoogleEmail).get(),
             db.collection('staff_accounts').where('email', '==', normalizedGoogleEmail).get()
         ]);
 
@@ -1987,6 +1974,7 @@ exports.verifyEmployeePassword = secureOnCall(async (request) => {
 
     try {
         const db = admin.firestore();
+        await assertPortalWritable(db, false);
         const callerUid = request.auth.uid;
         const rateKey = `emp_auth_${employeeId}`;
 
@@ -2175,7 +2163,12 @@ exports.setupEmployeePassword = secureOnCall(async (request) => {
 
     try {
         const db = admin.firestore();
+        await assertPortalWritable(db, false);
         const callerUid = request.auth.uid;
+        const rl = await checkDistributedRateLimit(db, `setup_pwd_${callerUid}`, 10, 60 * 1000);
+        if (!rl.allowed) {
+            throw new functions.https.HttpsError('resource-exhausted', 'Too many password setup attempts. Please wait a minute.');
+        }
 
         // Find the employee record and verify ownership
         let docRef = null;
@@ -2235,6 +2228,9 @@ exports.setupEmployeePassword = secureOnCall(async (request) => {
         }
         if (!verifiedEmployeeId && docRef.id !== callerUid && ownData.portalId !== inputId) {
             throw new functions.https.HttpsError('permission-denied', 'Cannot set password: account verification incomplete.');
+        }
+        if (ownData.passwordHash && ownData.isDefaultPassword !== true) {
+            throw new functions.https.HttpsError('failed-precondition', 'Password already configured. Use changeEmployeePassword instead.');
         }
 
         // Hash with bcrypt (secure, salted, slow)
@@ -3810,9 +3806,8 @@ exports.autoDeleteRecycleBin = onSchedule({
                             await bucket.deleteFiles({ prefix: `onboarding/${origId}/`, force: true }).catch(() => { });
                         }
                     } else if (iType === 'STAFF' && origId) {
-                        const [saSnap, stSnap, uSnap] = await Promise.all([
+                        const [saSnap, uSnap] = await Promise.all([
                             db.collection('staff_accounts').doc(origId).get(),
-                            db.collection('staff').doc(origId).get(),
                             db.collection('users').doc(origId).get()
                         ]);
                         const roleVal = innerData.roleId || saSnap.data()?.roleId || '';
@@ -3820,7 +3815,6 @@ exports.autoDeleteRecycleBin = onSchedule({
                             await admin.auth().deleteUser(origId).catch(() => { });
                         }
                         if (saSnap.exists) await saSnap.ref.delete().catch(() => { });
-                        if (stSnap.exists) await stSnap.ref.delete().catch(() => { });
                         if (uSnap.exists) await uSnap.ref.delete().catch(() => { });
                     } else if (iType === 'VACANCY' && origId) {
                         await db.collection('vacancies').doc(origId).delete().catch(() => { });
@@ -4073,7 +4067,13 @@ exports.claimEmployeeProfile = secureOnCall(async (request) => {
             return null;
         };
 
-        // 3. Find the legacy import record BEFORE incrementing rate-limit attempts (UDF-AUD-192)
+        // 3. Enforce IP rate limit BEFORE querying legacy_employee_imports to prevent ID enumeration (UDF-F10)
+        const claimIp = resolveClientIp(request);
+        const claimRl = await checkDistributedRateLimit(db, `claim_ip_${claimIp}`, 10, 60 * 1000);
+        if (!claimRl.allowed) {
+            throw new functions.https.HttpsError('resource-exhausted', 'Too many claim attempts from this network. Please wait a minute.');
+        }
+
         const normalizedEmpId = trimmedId.toUpperCase();
         let legacySnap = await db.collection('legacy_employee_imports')
             .where('employeeId', '==', normalizedEmpId)
@@ -4167,11 +4167,18 @@ exports.claimEmployeeProfile = secureOnCall(async (request) => {
         const submissionId = existingSubSnap.empty ? null : existingSubSnap.docs[0].id;
         const tokenUid = submissionId || normalizedEmpId;
 
-        await legacyDoc.ref.update({
-            claimInitiatedAt: new Date().toISOString(),
-            claimSessionUid: tokenUid,
-            claimedByUid: currentUid || '',
-            linkedEmail: currentEmail || ''
+        await db.runTransaction(async (tx) => {
+            const freshSnap = await tx.get(legacyDoc.ref);
+            const freshData = freshSnap.exists ? (freshSnap.data() || {}) : {};
+            if (freshData.claimed === true && freshData.claimedByUid && freshData.claimedByUid !== currentUid) {
+                throw new functions.https.HttpsError('already-exists', 'This profile has already been claimed by another account. Please contact HR.');
+            }
+            tx.update(legacyDoc.ref, {
+                claimInitiatedAt: new Date().toISOString(),
+                claimSessionUid: tokenUid,
+                claimedByUid: currentUid || '',
+                linkedEmail: currentEmail || ''
+            });
         });
 
         console.log(`[LEGACY] Profile ${trimmedId} identity verified for UID ${currentUid}`);
@@ -4413,7 +4420,7 @@ exports.resolveUsernameToEmail = secureOnCall(async (request) => {
         let foundEmail = null;
 
         if (portalType === 'management') {
-            for (const colName of ['staff_accounts', 'staff', 'users']) {
+            for (const colName of ['staff_accounts', 'users']) {
                 if (foundEmail) break;
                 let snap = await db.collection(colName).where('usernameLower', '==', lowerUsername).limit(1).get();
                 if (snap.empty) {
@@ -4429,7 +4436,7 @@ exports.resolveUsernameToEmail = secureOnCall(async (request) => {
 
             // Paginated legacy scan without 100-doc silent ceiling (UDF-AUD-243)
             if (!foundEmail) {
-                for (const colName of ['staff_accounts', 'staff', 'users']) {
+                for (const colName of ['staff_accounts', 'users']) {
                     if (foundEmail) break;
                     let lastDoc = null;
                     for (let page = 0; page < 10; page++) {
@@ -5001,12 +5008,11 @@ const computeAndApplyUserClaims = async (uid, resolvedDocId = null, explicitDoc 
     let finalDocId = resolvedDocId || uid;
 
     if (!doc) {
-        const [staffAccSnap, userSnap, legacyStaffSnap] = await Promise.all([
+        const [staffAccSnap, userSnap] = await Promise.all([
             db.collection('staff_accounts').doc(uid).get(),
-            db.collection('users').doc(uid).get(),
-            db.collection('staff').doc(uid).get()
+            db.collection('users').doc(uid).get()
         ]);
-        const staffDoc = staffAccSnap.exists ? staffAccSnap.data() : (legacyStaffSnap.exists ? legacyStaffSnap.data() : null);
+        const staffDoc = staffAccSnap.exists ? staffAccSnap.data() : null;
         userDoc = userSnap.exists ? userSnap.data() : null;
         doc = staffDoc || userDoc;
 
@@ -5014,7 +5020,7 @@ const computeAndApplyUserClaims = async (uid, resolvedDocId = null, explicitDoc 
             const authUser = await admin.auth().getUser(uid).catch(() => null);
             const email = authUser && authUser.email ? authUser.email.trim() : '';
             if (email) {
-                for (const colName of ['staff_accounts', 'users', 'staff']) {
+                for (const colName of ['staff_accounts', 'users']) {
                     const qSnap = await db.collection(colName).where('email', '==', email).limit(1).get();
                     if (!qSnap.empty) {
                         finalDocId = qSnap.docs[0].id;
@@ -5264,9 +5270,8 @@ exports.onRoleWritten = onDocumentWritten("roles/{roleId}", async (event) => {
     console.log(`[TRIGGER: onRoleWritten] Role ${roleId} changed, recomputing claims for affected staff...`);
 
     try {
-        const [staffAccSnap, legacyStaffSnap, usersSnap] = await Promise.all([
+        const [staffAccSnap, usersSnap] = await Promise.all([
             db.collection('staff_accounts').where('roleId', '==', roleId).get(),
-            db.collection('staff').where('roleId', '==', roleId).get(),
             db.collection('users').where('roleId', '==', roleId).get()
         ]);
 
@@ -5294,7 +5299,6 @@ exports.onRoleWritten = onDocumentWritten("roles/{roleId}", async (event) => {
         };
 
         for (const d of staffAccSnap.docs) await handleStaffDoc(d);
-        for (const d of legacyStaffSnap.docs) await handleStaffDoc(d);
         for (const d of usersSnap.docs) await handleStaffDoc(d);
 
         await Promise.all(updates);
@@ -5447,10 +5451,6 @@ exports.onUserAccountWritten = onDocumentWritten("users/{staffId}", async (event
     return handleStaffOrUserWritten(event, "users");
 });
 
-exports.onLegacyStaffWritten = onDocumentWritten("staff/{staffId}", async (event) => {
-    return handleStaffOrUserWritten(event, "staff");
-});
-
 exports.onPortalConfigWritten = onDocumentWritten("settings/portal_config", async () => {
     invalidateServerCache('doc:settings/portal_config');
 });
@@ -5506,7 +5506,7 @@ exports.onSettingsSitesWritten = onDocumentWritten("settings/sites", async (even
 
     // Resolve supId across doc ID, username, usernameLower, and employeeId across staff_accounts, users, and staff (UDF-AUD-180)
     const resolveSupervisorStaffDoc = async (supId) => {
-        const collections = ['staff_accounts', 'users', 'staff'];
+        const collections = ['staff_accounts', 'users'];
         for (const col of collections) {
             const directSnap = await db.collection(col).doc(supId).get();
             if (directSnap.exists) return directSnap;
@@ -7856,8 +7856,13 @@ exports.logClientAuditEvent = secureOnCall(async (request) => {
     const token = request.auth.token || {};
     const db = admin.firestore();
 
-    // SEC-12 / UDF-AUD-10: Live Firestore authorization & role validation (excludes guards/BGV vendors/viewers/disabled)
+    // SEC-12 / UDF-AUD-10 / UDF-F17: Live Firestore authorization, writable check, and distributed rate limit
     const authz = await resolveStaffAuthz(db, uid, token);
+    await assertPortalWritable(db, authz.isSuperAdmin);
+    const auditRl = await checkDistributedRateLimit(db, `audit_log_${uid}`, 30, 60 * 1000);
+    if (!auditRl.allowed) {
+        throw new functions.https.HttpsError('resource-exhausted', 'Too many audit log events. Please slow down.');
+    }
     const actorName = authz.name || 'Staff';
     const actorRole = authz.roleId || (authz.isSuperAdmin ? 'SuperAdmin' : 'Staff');
 
@@ -7967,12 +7972,17 @@ exports.completeTrainingQuizServer = secureOnCall(async (request) => {
     const rulesData = rulesSnap.exists ? rulesSnap.data() : {};
     const quizPoints = rulesData.quizPoints ?? 5;
 
-    // 3. Verify answer if question defined
+    // 3. Verify answer from server-only safety_quiz_answers first (UDF-F13), fallback to legacy safety_quizzes field
     let correctAnswer = null;
     if (questionId && questionId !== 'default') {
-        const quizDoc = await db.collection('safety_quizzes').doc(questionId).get();
-        if (quizDoc.exists) {
-            correctAnswer = quizDoc.data().correctAnswer;
+        const answerDoc = await db.collection('safety_quiz_answers').doc(questionId).get();
+        if (answerDoc.exists && answerDoc.data().correctAnswer) {
+            correctAnswer = answerDoc.data().correctAnswer;
+        } else {
+            const quizDoc = await db.collection('safety_quizzes').doc(questionId).get();
+            if (quizDoc.exists && quizDoc.data().correctAnswer) {
+                correctAnswer = quizDoc.data().correctAnswer;
+            }
         }
     }
     if (!correctAnswer && rulesData.dailyQuiz && rulesData.dailyQuiz.correctAnswer) {
@@ -7992,6 +8002,7 @@ exports.completeTrainingQuizServer = secureOnCall(async (request) => {
         return {
             success: true,
             isCorrect: false,
+            correctAnswer,
             pointsEarned: 0,
             message: 'Incorrect answer. Better luck tomorrow!'
         };
@@ -8038,6 +8049,7 @@ exports.completeTrainingQuizServer = secureOnCall(async (request) => {
     return {
         success: true,
         isCorrect: true,
+        correctAnswer,
         pointsEarned: quizPoints
     };
 });
@@ -8731,36 +8743,46 @@ exports.getDraftSubmissionSecure = secureOnCall(async (request) => {
     }
 
     const cleanId = draftId.trim();
+    if (!cleanId || cleanId.includes('/') || cleanId.includes('..')) {
+        throw new functions.https.HttpsError('invalid-argument', 'Invalid draft ID format.');
+    }
     let docSnap = await db.collection('draft_submissions').doc(cleanId).get();
     if (!docSnap.exists && cleanId.toUpperCase() !== cleanId) {
         docSnap = await db.collection('draft_submissions').doc(cleanId.toUpperCase()).get();
     }
 
     if (!docSnap.exists) {
-        const previousAttempts = (blockSnap.exists ? (blockSnap.data().failedAttempts || 0) : 0);
-        const failedAttempts = previousAttempts + 1;
-
-        if (failedAttempts >= 5) {
-            await blockRef.set({
+        // Transactional counter increment prevents concurrent requests from bypassing the 5-attempt lockout (UDF-F11)
+        const outcome = await db.runTransaction(async (tx) => {
+            const freshBlock = await tx.get(blockRef);
+            const prev = freshBlock.exists ? Number(freshBlock.data().failedAttempts || 0) : 0;
+            const next = prev + 1;
+            if (next >= 5) {
+                tx.set(blockRef, {
+                    clientIp,
+                    failedAttempts: next,
+                    blockedUntil: now + ONE_DAY_MS,
+                    lastAttemptAt: admin.firestore.FieldValue.serverTimestamp(),
+                    reason: 'Brute-force draft guessing'
+                });
+                return { banned: true, count: next };
+            }
+            tx.set(blockRef, {
                 clientIp,
-                failedAttempts,
-                blockedUntil: now + ONE_DAY_MS,
-                lastAttemptAt: admin.firestore.FieldValue.serverTimestamp(),
-                reason: 'Brute-force draft guessing'
-            });
-            console.warn(`[SECURITY] IP ${clientIp} BANNED for 24 hours after ${failedAttempts} failed draft lookups.`);
+                failedAttempts: next,
+                lastAttemptAt: admin.firestore.FieldValue.serverTimestamp()
+            }, { merge: true });
+            return { banned: false, count: next };
+        });
+
+        if (outcome.banned) {
+            console.warn(`[SECURITY] IP ${clientIp} BANNED for 24 hours after ${outcome.count} failed draft lookups.`);
             throw new functions.https.HttpsError(
                 'resource-exhausted',
                 'Too many invalid attempts. Your IP address has been blocked for 24 hours.'
             );
-        } else {
-            await blockRef.set({
-                clientIp,
-                failedAttempts,
-                lastAttemptAt: admin.firestore.FieldValue.serverTimestamp()
-            }, { merge: true });
-            throw new functions.https.HttpsError('not-found', `Draft not found. (Attempt ${failedAttempts} of 5)`);
         }
+        throw new functions.https.HttpsError('not-found', `Draft not found. (Attempt ${outcome.count} of 5)`);
     }
 
     // Success - clear any previous failed attempt counter
@@ -8769,7 +8791,19 @@ exports.getDraftSubmissionSecure = secureOnCall(async (request) => {
     }
 
     const draftData = docSnap.data() || {};
-    const isStaff = request.auth.token?.isAdmin === true || request.auth.token?.isSuperAdmin === true;
+    let isStaff = false;
+    const isAnonCaller = request.auth.token?.firebase?.sign_in_provider === 'anonymous' || request.auth.token?.provider_id === 'anonymous';
+    if (!isAnonCaller) {
+        try {
+            const staffAuthz = await resolveStaffAuthz(db, request.auth.uid, request.auth.token || {}, { allowEmployee: true });
+            isStaff = Boolean(staffAuthz?.isAdmin || staffAuthz?.isSuperAdmin);
+        } catch (authzErr) {
+            if (request.auth.token?.isAdmin === true || request.auth.token?.isSuperAdmin === true) {
+                throw new functions.https.HttpsError('permission-denied', 'Staff session is no longer active.');
+            }
+            isStaff = false;
+        }
+    }
     if (draftData.isGoogleDraft && draftData.ownerUid && draftData.ownerUid !== request.auth.uid) {
         if (!isStaff) {
             throw new functions.https.HttpsError('permission-denied', 'This Google draft belongs to a different account.');
@@ -8880,13 +8914,20 @@ exports.permanentDeleteEmployeeServer = secureOnCall({ timeoutSeconds: 300, memo
         throw new functions.https.HttpsError('invalid-argument', 'employeeId is required.');
     }
 
-    // Authorization: SuperAdmin or DELETE_EMPLOYEE / DELETE_SUBMISSION / SUBMISSIONS_APPROVE (UDF-AUD-39)
+    // Authorization: Deep Purge strictly requires DELETE_EMPLOYEE (or SuperAdmin) + fresh 5-min re-auth; standard delete accepts DELETE_EMPLOYEE or DELETE_SUBMISSION (UDF-F03)
+    const isDeepPurge = deep !== false;
     const hasDeletePerm = isSuperAdmin ||
-        permissions.includes('DELETE_EMPLOYEE') ||
-        permissions.includes('DELETE_SUBMISSION') ||
-        permissions.includes('SUBMISSIONS_APPROVE');
+        (isDeepPurge
+            ? permissions.includes('DELETE_EMPLOYEE')
+            : (permissions.includes('DELETE_EMPLOYEE') || permissions.includes('DELETE_SUBMISSION')));
     if (!hasDeletePerm) {
         throw new functions.https.HttpsError('permission-denied', 'Missing permission to permanently delete employee or submission records.');
+    }
+    if (isDeepPurge) {
+        const authTimeSec = Number(token.auth_time || 0);
+        if (!authTimeSec || (Math.floor(Date.now() / 1000) - authTimeSec) > 300) {
+            throw new functions.https.HttpsError('failed-precondition', 'Recent re-authentication (within 5 minutes) is required for permanent Deep Purge.');
+        }
     }
 
     // Resolve employee document
@@ -9184,6 +9225,10 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
     const binItem = binSnap.data() || {};
     const { itemType, originalId, data, metadata } = binItem;
     const normalizedType = String(itemType || '').toUpperCase();
+    const cleanOriginalId = String(originalId || '').trim();
+    if (!cleanOriginalId || cleanOriginalId.includes('/') || cleanOriginalId.includes('..')) {
+        throw new functions.https.HttpsError('invalid-argument', 'Invalid recycle bin target identifier.');
+    }
 
     // SEC-07: Restoring STAFF or ROLE documents is strictly SuperAdmin only
     if (['STAFF', 'ROLE', 'USER', 'WORKFLOW'].includes(normalizedType) && !isSuperAdmin) {
@@ -9224,16 +9269,18 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
     switch (String(itemType || '').toUpperCase()) {
         case 'SITE': {
             const sitesRef = db.collection('settings').doc('sites');
-            const sitesSnap = await sitesRef.get();
-            let existingSites = sitesSnap.exists ? (sitesSnap.data().sites || []) : [];
-            const filtered = existingSites.filter(s => s && s.id !== originalId);
-            const restoredSite = {
-                ...(data || {}),
-                id: originalId,
-                isActive: true,
-                restoredAt: nowIso
-            };
-            await sitesRef.set({ sites: [...filtered, restoredSite] }, { merge: true });
+            await db.runTransaction(async (tx) => {
+                const sitesSnap = await tx.get(sitesRef);
+                const existingSites = sitesSnap.exists ? (sitesSnap.data().sites || []) : [];
+                const filtered = existingSites.filter(s => s && s.id !== cleanOriginalId);
+                const restoredSite = {
+                    ...(data || {}),
+                    id: cleanOriginalId,
+                    isActive: true,
+                    restoredAt: nowIso
+                };
+                tx.set(sitesRef, { sites: [...filtered, restoredSite] }, { merge: true });
+            });
             invalidateServerCache('doc:settings/sites');
 
             // Restore linked vacancies if present (preserve Closed status so closed positions do not reopen)

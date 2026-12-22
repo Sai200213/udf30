@@ -4,10 +4,22 @@
  * Uses direct JWT parsing to bypass API key restrictions.
  */
 
-var ROOT_FOLDER_ID = "1XuFLT5v5s1ZSdugKr1XzT0AdYkL-QgBX";
-var FIREBASE_API_KEY = "AIzaSyCG5XXyHGQbJvITqCs08elQQsWz5J8Mw7w";
-var FORM_ID = "1nO3SB-0g_RLJOpwj1qsReMoe37-b3kVEkYEVP6rmunc";
+var _scriptProps = PropertiesService.getScriptProperties();
+var ROOT_FOLDER_ID = _scriptProps.getProperty('ROOT_FOLDER_ID') || '';
+var FIREBASE_API_KEY = _scriptProps.getProperty('FIREBASE_API_KEY') || '';
+var FORM_ID = _scriptProps.getProperty('FORM_ID') || '';
 var PROJECT_ID = "hr-portal-unique-delta";
+
+function constantTimeEqual(a, b) {
+  var sa = String(a || '');
+  var sb = String(b || '');
+  if (sa.length !== sb.length) return false;
+  var diff = 0;
+  for (var i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
+}
 
 var FOLDERS = {
     PENDING: 'Pending Employees',
@@ -97,8 +109,8 @@ function verifyFirebaseToken(idToken) {
   }
   
   // Allow server-side Cloud Function calls (server-to-server secure channel)
-  const scriptSecret = PropertiesService.getScriptProperties().getProperty('APPS_SCRIPT_SERVER_SECRET');
-  if (scriptSecret && scriptSecret.length >= 32 && idToken === scriptSecret) {
+  var scriptSecret = _scriptProps.getProperty('APPS_SCRIPT_SERVER_SECRET');
+  if (scriptSecret && scriptSecret.length >= 32 && constantTimeEqual(idToken, scriptSecret)) {
     return { isValid: true, uid: "cloud_function_server", isSuperAdmin: true };
   }
 
@@ -315,6 +327,9 @@ function handleUpload(data) {
   
   var targetFolder = getOrCreateFolder(employeeFolder, subFolderName);
   var base64Data = data.base64.split(',')[1] || data.base64;
+  if (base64Data.length > 14 * 1024 * 1024) {
+    return reply({ success: false, error: "File exceeds 10MB limit" });
+  }
   var decoded = Utilities.base64Decode(base64Data);
   var safeFilename = sanitizeDriveSegment(data.filename || "document") || "document";
   var blob = Utilities.newBlob(decoded, "application/octet-stream", safeFilename);
@@ -472,10 +487,19 @@ function getOrCreateFolder(parent, name) {
 
 // --- DELETION HELPERS ---
 
+var PROTECTED_BUCKET_NAMES = [FOLDERS.PENDING, FOLDERS.ACTIVE, FOLDERS.RELIEVED, FOLDERS.RECYCLE_BIN, FOLDERS.BLOCKED];
+function isProtectedBucket(name) {
+  var n = String(name || '').trim().toLowerCase();
+  return PROTECTED_BUCKET_NAMES.some(function(b) { return String(b || '').toLowerCase() === n; });
+}
+
 function moveFolderAction(name, id, targetParentName, specificFolderName) {
   try {
     var root = DriveApp.getFolderById(ROOT_FOLDER_ID);
     var searchName = specificFolderName || (id + " - " + name);
+    if (isProtectedBucket(searchName)) {
+      return reply({ success: false, error: "Forbidden: Cannot move protected root bucket" });
+    }
     var folder = findFolderInsideRoot(searchName);
     if (folder) {
       var targetParent = getOrCreateFolder(root, targetParentName);
@@ -489,6 +513,9 @@ function moveFolderAction(name, id, targetParentName, specificFolderName) {
 function permanentDeleteAction(name, id, specificFolderName) {
   try {
     var searchName = specificFolderName || (id + " - " + name);
+    if (isProtectedBucket(searchName)) {
+      return reply({ success: false, error: "Forbidden: Cannot delete protected root bucket" });
+    }
     var folder = findFolderInsideRoot(searchName);
     if (folder) {
       var folderId = folder.getId();

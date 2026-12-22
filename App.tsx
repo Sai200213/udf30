@@ -1769,46 +1769,53 @@ const App: React.FC = () => {
     }
   }, [submittedForms]);
 
+  const requireGoogleReauth = useCallback(async (): Promise<boolean> => {
+    setIsAuthenticating(true);
+    try {
+      const { auth } = await import('./src/firebase/config');
+      const { GoogleAuthProvider, reauthenticateWithPopup } = await import('firebase/auth');
+
+      if (!auth.currentUser && !authUser) {
+        throw new Error("You must be signed in with your administrator account to authorize Deep Purge.");
+      }
+      if (!auth.currentUser) {
+        throw new Error("Active Firebase Auth session missing. Please log in again.");
+      }
+
+      // Capture current admin active email BEFORE launching popup (UDF-AUD-63)
+      const activeEmail = (auth.currentUser?.email || authUser?.email || '').toLowerCase().trim();
+
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+
+      // Re-authenticate active user directly without replacing global auth.currentUser
+      const result = await reauthenticateWithPopup(auth.currentUser, provider);
+      const signedInEmail = (result.user.email || '').toLowerCase().trim();
+
+      if (signedInEmail && activeEmail && signedInEmail !== activeEmail) {
+        throw new Error(`Account mismatch: Re-authentication used "${signedInEmail}", but current admin session is logged in as "${activeEmail}".`);
+      }
+      // Force-refresh ID token so server-side auth_time check sees the fresh Google re-authentication immediately (UDF-F03)
+      await result.user.getIdToken(true);
+      return true;
+    } catch (authErr: any) {
+      if (authErr.code === 'auth/popup-closed-by-user' || authErr.code === 'auth/cancelled-popup-request') {
+        return false; // User voluntarily cancelled Google re-auth
+      }
+      alert(`Google Re-Authentication Failed: ${authErr.message || 'Authorization is required for Deep Purge.'}`);
+      return false;
+    } finally {
+      setIsAuthenticating(false);
+    }
+  }, [authUser]);
+
   const handleConfirmDeletion = async (deep: boolean) => {
     if (!deletionSummary) return;
 
     if (deep) {
       // Dual Authentication: Require Google Re-Authentication for permanent Deep Purge
-      setIsAuthenticating(true);
-      try {
-        const { auth } = await import('./src/firebase/config');
-        const { GoogleAuthProvider, reauthenticateWithPopup } = await import('firebase/auth');
-
-        if (!auth.currentUser && !authUser) {
-          throw new Error("You must be signed in with your administrator account to authorize Deep Purge.");
-        }
-        if (!auth.currentUser) {
-          throw new Error("Active Firebase Auth session missing. Please log in again.");
-        }
-
-        // Capture current admin active email BEFORE launching popup (UDF-AUD-63)
-        const activeEmail = (auth.currentUser?.email || authUser?.email || '').toLowerCase().trim();
-
-        const provider = new GoogleAuthProvider();
-        provider.setCustomParameters({ prompt: 'select_account' });
-
-        // Re-authenticate active user directly without replacing global auth.currentUser
-        const result = await reauthenticateWithPopup(auth.currentUser, provider);
-        const signedInEmail = (result.user.email || '').toLowerCase().trim();
-
-        if (signedInEmail && activeEmail && signedInEmail !== activeEmail) {
-          throw new Error(`Account mismatch: Re-authentication used "${signedInEmail}", but current admin session is logged in as "${activeEmail}".`);
-        }
-      } catch (authErr: any) {
-        setIsAuthenticating(false);
-        if (authErr.code === 'auth/popup-closed-by-user' || authErr.code === 'auth/cancelled-popup-request') {
-          return; // User voluntarily cancelled Google re-auth
-        }
-        alert(`Google Re-Authentication Failed: ${authErr.message || 'Authorization is required for Deep Purge.'}`);
-        return;
-      } finally {
-        setIsAuthenticating(false);
-      }
+      const authorized = await requireGoogleReauth();
+      if (!authorized) return;
     }
 
     setIsDeleting(true);
@@ -1865,19 +1872,18 @@ const App: React.FC = () => {
       }
 
       if (empIds.length > 0) {
-        // Find existing submissions for these employees to keep them in sync
-        const subIdPromises = empIds.map(id => findSubmissionIdByEmployeeId(id));
-        const resolvedSubIds = (await Promise.all(subIdPromises)).filter(Boolean) as string[];
+        // Find existing submissions for these employees to keep them in sync, AND still soft-delete orphan/legacy employees (UDF-F07)
+        const pairs = await Promise.all(empIds.map(async id => ({ id, subId: await findSubmissionIdByEmployeeId(id) })));
+        const resolvedSubIds = pairs.map(p => p.subId).filter(Boolean) as string[];
+        const orphanEmpIds = pairs.filter(p => !p.subId).map(p => p.id);
 
         if (resolvedSubIds.length > 0) {
           const res = await bulkSoftDeleteSubmissions(resolvedSubIds);
           totalSuccess += res.success;
-        } else {
-          // If no submissions found, just soft delete employee records
-          for (const id of empIds) {
-            await softDeleteEmployee(id);
-            totalSuccess++;
-          }
+        }
+        for (const id of orphanEmpIds) {
+          await softDeleteEmployee(id);
+          totalSuccess++;
         }
       }
 
@@ -1892,6 +1898,9 @@ const App: React.FC = () => {
 
   const handleBulkDeleteSubmissions = useCallback(async (ids: string[]) => {
     try {
+      const authorized = await requireGoogleReauth();
+      if (!authorized) return;
+
       let totalSuccess = 0;
       const idsToRemove = new Set<string>(ids);
 
@@ -1909,13 +1918,14 @@ const App: React.FC = () => {
 
       setSubmittedForms(prev => prev.filter(s => !idsToRemove.has(s.id) && !(s.employeeId && idsToRemove.has(s.employeeId))));
       setEmployees(prev => prev.filter(e => !idsToRemove.has(e.id) && !(e.employeeId && idsToRemove.has(e.employeeId))));
+      window.dispatchEvent(new CustomEvent('udf:record-deleted', { detail: { id: ids[0], allIds: Array.from(idsToRemove) } }));
       logSystemAction('DELETE', 'EMPLOYEES', `Bulk permanently deleted ${totalSuccess} records.`);
       sendNotification(authUser?.id || 'admin', `Bulk permanent deletion successful (${totalSuccess} items).`, 'success');
       refreshGlobalStats();
     } catch (error: any) {
       alert(error.message);
     }
-  }, [logSystemAction, authUser, sendNotification, refreshGlobalStats, setSubmittedForms, setEmployees]);
+  }, [requireGoogleReauth, logSystemAction, authUser, sendNotification, refreshGlobalStats, setSubmittedForms, setEmployees]);
 
   const handleRevertWorkflowRequest = useCallback(async (moduleId: 'LEAVES' | 'ACCOUNT_UPDATES' | 'RESIGNATIONS', requestId: string, level: number) => {
     try {

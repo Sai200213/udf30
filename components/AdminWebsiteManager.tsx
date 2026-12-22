@@ -4,7 +4,7 @@ import { getBlogPosts, createBlogPost, updateBlogPost, deleteBlogPost, BlogPost 
 import { uploadFile } from '../src/services/storageService';
 import { Edit, Trash, Plus, Globe, Settings, PlusCircle, Save, BookOpen, MapPin, Shield, CheckCircle, Info, ClipboardCheck, HelpCircle, Trophy, UserCheck, MessageSquare, Gift, ShoppingBag, Sparkles, Activity, Database, UploadCloud, Sliders, Lock, Unlock, RefreshCw } from 'lucide-react';
 import { db } from '../src/firebase/config';
-import { collection, getDocs, getDoc, doc, query, orderBy, where, updateDoc, setDoc, deleteDoc, addDoc, limit } from 'firebase/firestore';
+import { collection, getDocs, getDoc, doc, query, orderBy, where, updateDoc, setDoc, deleteDoc, deleteField, addDoc, limit } from 'firebase/firestore';
 import { sanitizeHtml } from '../src/utils/sanitizeHtml';
 import { Permission } from '../types';
 import { useAuth } from '../src/context/AuthContext';
@@ -198,8 +198,19 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
 
     const loadQuizzes = async () => {
         try {
-            const snap = await getDocs(query(collection(db, 'safety_quizzes'), orderBy('createdAt', 'desc')));
-            const list = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+            const [snap, answersSnap] = await Promise.all([
+                getDocs(query(collection(db, 'safety_quizzes'), orderBy('createdAt', 'desc'))),
+                getDocs(collection(db, 'safety_quiz_answers')).catch(() => ({ docs: [] as any[] }))
+            ]);
+            const answerMap: Record<string, string> = {};
+            answersSnap.docs.forEach((d: any) => {
+                const ans = d.data()?.correctAnswer;
+                if (ans) answerMap[d.id] = ans;
+            });
+            const list = snap.docs.map(d => {
+                const data = d.data() as any;
+                return { id: d.id, ...data, correctAnswer: answerMap[d.id] || data.correctAnswer || 'B' };
+            });
             setQuizzes(list);
         } catch (err) {
             console.error("Failed to load safety quizzes:", err);
@@ -234,22 +245,29 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
         }
         setSaving(true);
         try {
-            const payload = {
+            const publicPayload: any = {
                 question: quizQuestionText.trim(),
                 optionA: optionA.trim(),
                 optionB: optionB.trim(),
                 optionC: optionC.trim(),
-                correctAnswer,
                 explanation: quizExplanation.trim(),
                 createdAt: new Date().toISOString()
             };
 
             if (editingQuiz) {
                 const ref = doc(db, 'safety_quizzes', editingQuiz.id);
-                await updateDoc(ref, payload);
+                await updateDoc(ref, { ...publicPayload, correctAnswer: deleteField() });
+                await setDoc(doc(db, 'safety_quiz_answers', editingQuiz.id), {
+                    correctAnswer,
+                    updatedAt: new Date().toISOString()
+                }, { merge: true });
                 await logSystemAction('UPDATE', 'SYSTEM', `Updated safety quiz question ${editingQuiz.id}`).catch(() => {});
             } else {
-                const added = await addDoc(collection(db, 'safety_quizzes'), payload);
+                const added = await addDoc(collection(db, 'safety_quizzes'), publicPayload);
+                await setDoc(doc(db, 'safety_quiz_answers', added.id), {
+                    correctAnswer,
+                    updatedAt: new Date().toISOString()
+                }, { merge: true });
                 await logSystemAction('CREATE', 'SYSTEM', `Created safety quiz question ${added.id}`).catch(() => {});
             }
 
@@ -273,6 +291,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
         if (!window.confirm("Are you sure you want to delete this safety quiz question?")) return;
         try {
             await deleteDoc(doc(db, 'safety_quizzes', id));
+            await deleteDoc(doc(db, 'safety_quiz_answers', id)).catch(() => {});
             await logSystemAction('DELETE', 'SYSTEM', `Deleted safety quiz question ${id}`).catch(() => {});
             setMessage('Quiz question deleted successfully.');
             await loadQuizzes();

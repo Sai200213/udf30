@@ -1323,7 +1323,51 @@ exports.sendNotificationServer = secureOnCall({ timeoutSeconds: 30 }, async (req
     const isAdmin = authz.isActiveStaff;
     await assertPortalWritable(db, isSuperAdmin);
 
+    // UDF-F12: Rate limit, payload caps, and safe link validation
+    const notifRl = await checkDistributedRateLimit(db, `notif_${uid}`, 20, 60 * 1000);
+    if (!notifRl.allowed) {
+        throw new functions.https.HttpsError('resource-exhausted', 'Too many notifications sent. Please wait a minute.');
+    }
+
+    const safeMessage = message.trim().slice(0, 1000);
+    let safeLink = null;
+    if (link !== undefined && link !== null && String(link).trim() !== '') {
+        const rawLink = String(link).trim();
+        if (rawLink.startsWith('/') && !rawLink.startsWith('//')) {
+            safeLink = rawLink.slice(0, 500);
+        } else {
+            try {
+                const parsed = new URL(rawLink);
+                const host = parsed.hostname.toLowerCase();
+                if (parsed.protocol === 'https:' && (host === 'udfonline.in' || host.endsWith('.udfonline.in'))) {
+                    safeLink = rawLink.slice(0, 500);
+                } else {
+                    throw new functions.https.HttpsError('invalid-argument', 'Notification link must point to udfonline.in or a relative path.');
+                }
+            } catch (urlErr) {
+                if (urlErr instanceof functions.https.HttpsError) throw urlErr;
+                throw new functions.https.HttpsError('invalid-argument', 'Invalid notification link URL.');
+            }
+        }
+    }
+    let safeMetadata = null;
+    if (metadata && typeof metadata === 'object') {
+        try {
+            const serialized = JSON.stringify(metadata);
+            if (serialized.length > 4000) {
+                throw new functions.https.HttpsError('invalid-argument', 'Notification metadata exceeds maximum allowed size.');
+            }
+            safeMetadata = metadata;
+        } catch (metaErr) {
+            if (metaErr instanceof functions.https.HttpsError) throw metaErr;
+            throw new functions.https.HttpsError('invalid-argument', 'Invalid notification metadata.');
+        }
+    }
+
     const trimmedTarget = targetUserId.trim();
+    if (trimmedTarget.includes('/')) {
+        throw new functions.https.HttpsError('invalid-argument', 'Invalid targetUserId format.');
+    }
 
     // 1. Check broadcast permissions (UDF-AUD-11 / UDF-AUD-238)
     const isBroadcast = trimmedTarget.startsWith('ROLE:') || trimmedTarget === 'all_admins' || trimmedTarget === 'admin';
@@ -1357,10 +1401,13 @@ exports.sendNotificationServer = secureOnCall({ timeoutSeconds: 30 }, async (req
             }
         }
     }
-    // Document collision / overwrite protection (UDF-AUD-108)
+    // Document collision / overwrite protection (UDF-AUD-108 / UDF-F12)
     let notifId = db.collection('notifications').doc().id;
     if (typeof clientProvidedId === 'string' && clientProvidedId.trim()) {
         const candidateId = clientProvidedId.trim();
+        if (candidateId.includes('/') || candidateId.includes('..')) {
+            throw new functions.https.HttpsError('invalid-argument', 'Invalid notification ID format.');
+        }
         const existingSnap = await db.collection('notifications').doc(candidateId).get();
         if (!existingSnap.exists) {
             notifId = candidateId;
@@ -1370,10 +1417,10 @@ exports.sendNotificationServer = secureOnCall({ timeoutSeconds: 30 }, async (req
     const notifDoc = {
         id: notifId,
         targetUserId: trimmedTarget,
-        message: message.trim(),
+        message: safeMessage,
         type: type || 'info',
-        link: link || null,
-        metadata: metadata || null,
+        link: safeLink,
+        metadata: safeMetadata,
         read: false,
         readBy: [],
         senderId: uid,

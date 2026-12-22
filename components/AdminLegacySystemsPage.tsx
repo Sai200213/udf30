@@ -138,9 +138,14 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
     const handleToggleEnabled = async () => {
         const updated = { ...config, enabled: !config.enabled };
         setIsSaving(true);
-        await updateLegacyClaimConfig(updated);
-        logAction('UPDATE', 'SYSTEM', `Legacy Profile Claim ${updated.enabled ? 'enabled' : 'disabled'}`);
-        setIsSaving(false);
+        try {
+            await updateLegacyClaimConfig(updated);
+            logAction('UPDATE', 'SYSTEM', `Legacy Profile Claim ${updated.enabled ? 'enabled' : 'disabled'}`);
+        } catch (err: any) {
+            alert(`Failed to update Legacy Profile Claim status: ${err?.message || 'Unknown error'}`);
+        } finally {
+            setIsSaving(false);
+        }
     };
 
     const handleMetricToggle = async (metric: LegacyVerificationMetric) => {
@@ -156,9 +161,14 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
 
         const updated = { ...config, verificationMetrics: newMetrics };
         setIsSaving(true);
-        await updateLegacyClaimConfig(updated);
-        logAction('UPDATE', 'SYSTEM', `Legacy verification metrics updated: ${newMetrics.join(', ')}`);
-        setIsSaving(false);
+        try {
+            await updateLegacyClaimConfig(updated);
+            logAction('UPDATE', 'SYSTEM', `Legacy verification metrics updated: ${newMetrics.join(', ')}`);
+        } catch (err: any) {
+            alert(`Failed to update verification metrics: ${err?.message || 'Unknown error'}`);
+        } finally {
+            setIsSaving(false);
+        }
     };
 
     // --- Upload Handlers ---
@@ -616,6 +626,8 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
                                                                         bankAccountNumber: imp.bankAccountNumber || '',
                                                                         dateOfBirth: imp.dateOfBirth || '',
                                                                         designation: imp.designation || '',
+                                                                        fatherName: imp.fatherName || '',
+                                                                        location: imp.location || '',
                                                                     });
                                                                 }}
                                                                 className="p-1.5 text-amber-500 hover:text-amber-700 hover:bg-amber-50 rounded-lg transition-colors"

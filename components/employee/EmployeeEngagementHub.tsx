@@ -4,7 +4,7 @@ import { Flame, HelpCircle, Clock, MessageSquareCode, ClipboardCheck, AlertCircl
 import { getUserStreak, updateOrCreateStreak, submitComplaint, UserStreak, getLocalDateString } from '../../src/services/engagementService';
 import { db, functions } from '../../src/firebase/config';
 import { httpsCallable } from 'firebase/functions';
-import { collection, getDocs, query, orderBy, doc, getDoc, setDoc } from 'firebase/firestore';
+import { collection, getDocs, query, orderBy, doc, getDoc } from 'firebase/firestore';
 import AttendanceCalendar from './AttendanceCalendar';
 
 interface EmployeeEngagementHubProps {
@@ -25,6 +25,7 @@ const EmployeeEngagementHub: React.FC<EmployeeEngagementHubProps> = ({ authUser,
     // Quiz state
     const [quizAnswer, setQuizAnswer] = useState<string | null>(null);
     const [quizSubmitted, setQuizSubmitted] = useState(false);
+    const [quizResult, setQuizResult] = useState<{ isCorrect: boolean; correctAnswer?: string } | null>(null);
     const [quizzes, setQuizzes] = useState<any[]>([]);
     const [activeQuiz, setActiveQuiz] = useState<any | null>(null);
     
@@ -92,33 +93,15 @@ const EmployeeEngagementHub: React.FC<EmployeeEngagementHubProps> = ({ authUser,
         if (!quizAnswer || quizSubmitted || !userId) return;
         setQuizSubmitted(true);
         const today = getLocalDateString();
-        const isCorrect = quizAnswer === currentQuizObj.correctAnswer;
-
-        let awardedPoints = 10;
-        try {
-            const rulesRef = doc(db, 'settings', 'gamification_rules');
-            const rulesSnap = await getDoc(rulesRef);
-            if (rulesSnap.exists()) {
-                awardedPoints = rulesSnap.data().quizPoints ?? 10;
-            }
-        } catch (e) {
-            console.error("Failed to fetch gamification rules:", e);
-        }
 
         try {
-            // SEC-17: Route quiz completion and points strictly through secure server function
-            const completeQuizFn = httpsCallable<{ selectedAnswer: string; questionId?: string; targetUserId?: string }, { success: boolean; pointsEarned?: number; isCorrect?: boolean }>(functions, 'completeTrainingQuizServer');
+            // SEC-17 / UDF-F13 / UDF-F14: Route quiz grading and points strictly through secure server function
+            const completeQuizFn = httpsCallable<{ selectedAnswer: string; questionId?: string; targetUserId?: string }, { success: boolean; pointsEarned?: number; isCorrect?: boolean; correctAnswer?: string }>(functions, 'completeTrainingQuizServer');
             const res = await completeQuizFn({ selectedAnswer: quizAnswer, questionId: currentQuizObj?.id, targetUserId: userId });
-            const awarded = res.data?.pointsEarned ?? (isCorrect ? awardedPoints : 0);
-
-            const docRef = doc(db, 'user_engagement', userId);
-            const updated = {
-                lastQuizDate: today,
-                lastQuizOption: quizAnswer,
-                lastQuizCorrect: isCorrect
-            };
-            await setDoc(docRef, updated, { merge: true });
-            setStreak(prev => ({ ...(prev || {}), ...updated, points: ((prev as any)?.points || 0) + awarded } as any));
+            const isCorrect = Boolean(res.data?.isCorrect);
+            const awarded = res.data?.pointsEarned ?? 0;
+            setQuizResult({ isCorrect, correctAnswer: res.data?.correctAnswer });
+            setStreak(prev => ({ ...(prev || {}), lastQuizDate: today, lastQuizOption: quizAnswer, lastQuizCorrect: isCorrect, points: ((prev as any)?.points || 0) + awarded } as any));
         } catch (err) {
             console.error("Failed to complete quiz via server:", err);
         }
@@ -333,7 +316,7 @@ const EmployeeEngagementHub: React.FC<EmployeeEngagementHubProps> = ({ authUser,
                                 <div className="space-y-2">
                                     {quizOptions.map(opt => {
                                         const isSelected = quizAnswer === opt.id;
-                                        const isCorrect = opt.id === currentQuiz.correctAnswer;
+                                        const isCorrect = quizResult?.correctAnswer ? opt.id === quizResult.correctAnswer : (quizResult?.isCorrect === true && isSelected);
                                         let btnStyle = "bg-white border-slate-200 hover:bg-slate-50 text-slate-700";
                                         if (quizSubmitted) {
                                             if (isCorrect) {
@@ -365,10 +348,12 @@ const EmployeeEngagementHub: React.FC<EmployeeEngagementHubProps> = ({ authUser,
                                 <div className="mt-4">
                                     {quizSubmitted ? (
                                         <div className="text-[10px] font-bold p-3 rounded-xl bg-slate-50 text-slate-700 leading-relaxed border border-slate-150">
-                                            {quizAnswer === currentQuiz.correctAnswer ? (
+                                            {quizResult?.isCorrect ? (
                                                 <span className="text-emerald-700">✓ Correct!</span>
-                                            ) : (
+                                            ) : quizResult ? (
                                                 <span className="text-red-700">✗ Incorrect.</span>
+                                            ) : (
+                                                <span className="text-blue-700">Submitted.</span>
                                             )}{' '}
                                             {currentQuiz.explanation || 'Always follow standard operating procedures and contact your site supervisor immediately.'}
                                         </div>

@@ -62,7 +62,8 @@ const BlogDashboardPage: React.FC = () => {
         ]
     });
 
-    // Dynamic Quiz Question state
+    // Dynamic Quiz Question state (correctAnswer is verified server-side only after submission)
+    const [quizResult, setQuizResult] = useState<{ isCorrect: boolean; correctAnswer?: string } | null>(null);
     const [quizQuestion, setQuizQuestion] = useState({
         id: 'default',
         question: "When patrolling a site at night, what is the first action to take if a security seal is found broken on a server room door?",
@@ -71,7 +72,6 @@ const BlogDashboardPage: React.FC = () => {
             { id: 'B', text: 'Do not enter, secure the perimeter, and notify the Supervisor immediately.' },
             { id: 'C', text: 'Leave it as is and check it on the next patrol round.' }
         ],
-        correctAnswer: 'B',
         explanation: 'Always secure the door perimeter and contact the Supervisor immediately. Never enter a potentially breached server room alone for your own safety.'
     });
 
@@ -118,7 +118,6 @@ const BlogDashboardPage: React.FC = () => {
                         { id: 'B', text: activeQuiz.optionB },
                         { id: 'C', text: activeQuiz.optionC }
                     ],
-                    correctAnswer: activeQuiz.correctAnswer,
                     explanation: activeQuiz.explanation || 'Please prioritize site security and check supervisor commands.'
                 });
             }
@@ -172,13 +171,12 @@ const BlogDashboardPage: React.FC = () => {
         return Math.max(0, Math.round(diffTime / (1000 * 60 * 60 * 24)));
     }, []);
 
-    // Handle safety quiz submission
+    // Handle safety quiz submission (graded strictly server-side via completeTrainingQuizServer)
     const handleQuizSubmit = async () => {
         if (!quizAnswer) return;
         setQuizSubmitted(true);
 
-        const isCorrect = quizAnswer === quizQuestion.correctAnswer;
-        if (isCorrect && userId && streak) {
+        if (userId) {
             try {
                 const completeQuizFn = httpsCallable<any, any>(functions, 'completeTrainingQuizServer');
                 const res = await completeQuizFn({
@@ -187,7 +185,9 @@ const BlogDashboardPage: React.FC = () => {
                     targetUserId: userId,
                     quizDate: getLocalDateString()
                 });
-                if (res.data?.isCorrect) {
+                const isCorrect = Boolean(res.data?.isCorrect);
+                setQuizResult({ isCorrect, correctAnswer: res.data?.correctAnswer });
+                if (isCorrect) {
                     const earned = res.data.pointsEarned ?? gamificationRules.quizPoints;
                     setPoints(prev => prev + earned);
                     setQuizAwarded(true);
@@ -383,7 +383,7 @@ const BlogDashboardPage: React.FC = () => {
                                     <div className="space-y-2">
                                         {quizQuestion.options.map(opt => {
                                             const isSelected = quizAnswer === opt.id;
-                                            const isCorrect = opt.id === quizQuestion.correctAnswer;
+                                            const isCorrect = quizResult?.correctAnswer ? opt.id === quizResult.correctAnswer : (quizResult?.isCorrect === true && isSelected);
                                             let btnStyle = "bg-white border-slate-200 hover:bg-slate-50 text-slate-700";
                                             if (quizSubmitted) {
                                                 if (isCorrect) {
@@ -415,10 +415,12 @@ const BlogDashboardPage: React.FC = () => {
                                     <div className="mt-4">
                                         {quizSubmitted ? (
                                             <div className="text-[10px] font-bold p-3.5 rounded-xl bg-slate-50 text-slate-700 leading-relaxed border border-slate-150">
-                                                {quizAnswer === quizQuestion.correctAnswer ? (
+                                                {quizResult?.isCorrect ? (
                                                     <span className="text-emerald-700">✓ Correct! (+{gamificationRules.quizPoints} Points Added)</span>
-                                                ) : (
+                                                ) : quizResult ? (
                                                     <span className="text-red-700">✗ Incorrect.</span>
+                                                ) : (
+                                                    <span className="text-blue-700">Submitted.</span>
                                                 )}{' '}
                                                 {quizQuestion.explanation}
                                             </div>
