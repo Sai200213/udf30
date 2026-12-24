@@ -80,8 +80,9 @@ const LegacyClaimModal: React.FC<LegacyClaimModalProps> = ({ isOpen, onClose, on
           try {
             await signInWithCustomToken(auth, result.token);
             console.log("[LegacyClaimModal] Successfully authenticated with custom token");
-          } catch (tokenErr) {
-            console.warn("[LegacyClaimModal] Custom token login failed, continuing with current session:", tokenErr);
+          } catch (tokenErr: any) {
+            console.error("[LegacyClaimModal] Custom token login failed:", tokenErr);
+            throw new Error(tokenErr?.message || 'Could not establish verified session. Please try again.');
           } finally {
             unlockSession();
           }

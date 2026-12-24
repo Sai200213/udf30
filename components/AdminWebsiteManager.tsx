@@ -4,7 +4,7 @@ import { getBlogPosts, createBlogPost, updateBlogPost, deleteBlogPost, BlogPost 
 import { uploadFile } from '../src/services/storageService';
 import { Edit, Trash, Plus, Globe, Settings, PlusCircle, Save, BookOpen, MapPin, Shield, CheckCircle, Info, ClipboardCheck, HelpCircle, Trophy, UserCheck, MessageSquare, Gift, ShoppingBag, Sparkles, Activity, Database, UploadCloud, Sliders, Lock, Unlock, RefreshCw } from 'lucide-react';
 import { db } from '../src/firebase/config';
-import { collection, getDocs, getDoc, doc, query, orderBy, where, updateDoc, setDoc, deleteDoc, deleteField, addDoc, limit } from 'firebase/firestore';
+import { collection, getDocs, getDoc, doc, query, orderBy, where, updateDoc, setDoc, deleteDoc, deleteField, addDoc, limit, writeBatch } from 'firebase/firestore';
 import { sanitizeHtml } from '../src/utils/sanitizeHtml';
 import { Permission } from '../types';
 import { useAuth } from '../src/context/AuthContext';
@@ -245,30 +245,32 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
         }
         setSaving(true);
         try {
+            const nowIso = new Date().toISOString();
             const publicPayload: any = {
                 question: quizQuestionText.trim(),
                 optionA: optionA.trim(),
                 optionB: optionB.trim(),
                 optionC: optionC.trim(),
                 explanation: quizExplanation.trim(),
-                createdAt: new Date().toISOString()
+                updatedAt: nowIso
             };
 
+            // #591: Commit quiz and answer key atomically in one writeBatch; preserve createdAt on edit
+            const batch = writeBatch(db);
             if (editingQuiz) {
-                const ref = doc(db, 'safety_quizzes', editingQuiz.id);
-                await updateDoc(ref, { ...publicPayload, correctAnswer: deleteField() });
-                await setDoc(doc(db, 'safety_quiz_answers', editingQuiz.id), {
-                    correctAnswer,
-                    updatedAt: new Date().toISOString()
-                }, { merge: true });
+                const quizRef = doc(db, 'safety_quizzes', editingQuiz.id);
+                const ansRef = doc(db, 'safety_quiz_answers', editingQuiz.id);
+                batch.update(quizRef, { ...publicPayload, correctAnswer: deleteField() });
+                batch.set(ansRef, { correctAnswer, updatedAt: nowIso }, { merge: true });
+                await batch.commit();
                 await logSystemAction('UPDATE', 'SYSTEM', `Updated safety quiz question ${editingQuiz.id}`).catch(() => {});
             } else {
-                const added = await addDoc(collection(db, 'safety_quizzes'), publicPayload);
-                await setDoc(doc(db, 'safety_quiz_answers', added.id), {
-                    correctAnswer,
-                    updatedAt: new Date().toISOString()
-                }, { merge: true });
-                await logSystemAction('CREATE', 'SYSTEM', `Created safety quiz question ${added.id}`).catch(() => {});
+                const quizRef = doc(collection(db, 'safety_quizzes'));
+                const ansRef = doc(db, 'safety_quiz_answers', quizRef.id);
+                batch.set(quizRef, { ...publicPayload, createdAt: nowIso });
+                batch.set(ansRef, { correctAnswer, updatedAt: nowIso }, { merge: true });
+                await batch.commit();
+                await logSystemAction('CREATE', 'SYSTEM', `Created safety quiz question ${quizRef.id}`).catch(() => {});
             }
 
             setMessage('Quiz question saved successfully!');
@@ -307,15 +309,36 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
             setMessage('Permission denied: System Management permission required.');
             return;
         }
+        // #567: Validate finite non-negative integer points & reward costs, and save with { merge: true }
+        const attPts = Number(attendancePoints);
+        const qzPts = Number(quizPoints);
+        const stPts = Number(streakPoints);
+        if (
+            !Number.isInteger(attPts) || attPts < 0 ||
+            !Number.isInteger(qzPts) || qzPts < 0 ||
+            !Number.isInteger(stPts) || stPts < 0
+        ) {
+            setMessage('Point values must be whole numbers of 0 or higher.');
+            return;
+        }
+        const invalidReward = rulesRewards.find(r => {
+            const c = Number(r.cost);
+            return !Number.isInteger(c) || c < 0;
+        });
+        if (invalidReward) {
+            setMessage(`Invalid cost for reward "${invalidReward.name || invalidReward.id}". Use a whole number >= 0.`);
+            return;
+        }
+
         setSaving(true);
         try {
             const rulesRef = doc(db, 'settings', 'gamification_rules');
             await setDoc(rulesRef, {
-                attendancePoints: Number(attendancePoints),
-                quizPoints: Number(quizPoints),
-                streakPoints: Number(streakPoints),
-                rewards: rulesRewards
-            });
+                attendancePoints: attPts,
+                quizPoints: qzPts,
+                streakPoints: stPts,
+                rewards: rulesRewards.map(r => ({ ...r, cost: Number(r.cost) }))
+            }, { merge: true });
             await logSystemAction('UPDATE', 'SETTINGS', 'Updated gamification points rules and rewards catalog').catch(() => {});
             setMessage('Rules and rewards config saved successfully!');
             setTimeout(() => setMessage(''), 3000);
@@ -807,7 +830,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                     >
                                         <Trash size={14} />
                                     </button>
-                                    <div className="grid grid-cols-3 gap-3">
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                                         <div className="col-span-2">
                                             <label className="block text-[9px] font-bold text-slate-500 uppercase tracking-wider mb-0.5">Service Title</label>
                                             <input

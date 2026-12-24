@@ -498,24 +498,31 @@ export const getEmployeeStatsCounts = async (allowedSiteIds?: string[]) => {
     }
     try {
         const empColl = collection(db, EMPLOYEES_COLLECTION);
-        let qTotal = query(empColl, where("isActive", "==", true));
-        let qGoogle = query(empColl, where("isActive", "==", true), where("authProvider", "==", "google"));
-        let qManual = query(empColl, where("isActive", "==", true), where("authProvider", "==", "manual"));
-        let qPending = query(empColl, where("isActive", "==", true), where("needsProfileCompletion", "==", true));
 
+        // #497: Chunk allowedSiteIds in slices of 30 instead of truncating at 10
         if (allowedSiteIds && allowedSiteIds.length > 0) {
-            const chunks = allowedSiteIds.slice(0, 10);
-            qTotal = query(empColl, where("isActive", "==", true), where("currentSiteId", "in", chunks));
-            qGoogle = query(empColl, where("isActive", "==", true), where("authProvider", "==", "google"), where("currentSiteId", "in", chunks));
-            qManual = query(empColl, where("isActive", "==", true), where("authProvider", "==", "manual"), where("currentSiteId", "in", chunks));
-            qPending = query(empColl, where("isActive", "==", true), where("needsProfileCompletion", "==", true), where("currentSiteId", "in", chunks));
+            let total = 0, googleAuth = 0, manualAuth = 0, pending = 0;
+            const chunks = chunkArray(allowedSiteIds, 30);
+            for (const chunk of chunks) {
+                const [totalSnap, googleSnap, manualSnap, pendingSnap] = await Promise.all([
+                    getCountFromServer(query(empColl, where("isActive", "==", true), where("currentSiteId", "in", chunk))),
+                    getCountFromServer(query(empColl, where("isActive", "==", true), where("authProvider", "==", "google"), where("currentSiteId", "in", chunk))),
+                    getCountFromServer(query(empColl, where("isActive", "==", true), where("authProvider", "==", "manual"), where("currentSiteId", "in", chunk))),
+                    getCountFromServer(query(empColl, where("isActive", "==", true), where("needsProfileCompletion", "==", true), where("currentSiteId", "in", chunk)))
+                ]);
+                total += totalSnap.data().count;
+                googleAuth += googleSnap.data().count;
+                manualAuth += manualSnap.data().count;
+                pending += pendingSnap.data().count;
+            }
+            return { total, googleAuth, manualAuth, pending };
         }
 
         const [totalSnap, googleSnap, manualSnap, pendingSnap] = await Promise.all([
-            getCountFromServer(qTotal),
-            getCountFromServer(qGoogle),
-            getCountFromServer(qManual),
-            getCountFromServer(qPending)
+            getCountFromServer(query(empColl, where("isActive", "==", true))),
+            getCountFromServer(query(empColl, where("isActive", "==", true), where("authProvider", "==", "google"))),
+            getCountFromServer(query(empColl, where("isActive", "==", true), where("authProvider", "==", "manual"))),
+            getCountFromServer(query(empColl, where("isActive", "==", true), where("needsProfileCompletion", "==", true)))
         ]);
 
         return {
@@ -1076,10 +1083,10 @@ export const submitEmployeeForm = async (
         const docRef = doc(db, SUBMISSIONS_COLLECTION, submissionId);
         await setDoc(docRef, submission);
 
-        // Increment referral joined count via server callable
+        // Increment referral joined count via server callable (bound to verified submissionId — #496)
         if (referralInviteId) {
             try {
-                await incrementReferralJoined(referralInviteId);
+                await incrementReferralJoined(referralInviteId, submissionId);
                 log.log(`[SUBMIT] Successfully recorded joined count for referral invite ${referralInviteId}`);
             } catch (inviteUpdateErr) {
                 console.warn('[SUBMIT] Non-fatal error recording referral joined count:', inviteUpdateErr);
@@ -2263,18 +2270,32 @@ export const subscribeToSubmissions = (callback: (submissions: OnboardingSubmiss
     if (status) {
         q = query(collection(db, SUBMISSIONS_COLLECTION), where("status", "==", status), orderBy("timestamp", "desc"), limit(500));
     }
-    // Filter by allowed sites if provided (non-super-admin with assigned sites)
+    // Filter by allowed sites if provided (non-super-admin with assigned sites) — preserve status filter & newest-first sort (#587)
     if (siteIds && siteIds.length > 0) {
-        const chunks = chunkArray(siteIds, 10);
-        let allResults: OnboardingSubmission[] = [];
+        const chunks = chunkArray(siteIds, 30);
+        const chunkResults = new Map<string, OnboardingSubmission[]>();
         const unsubs: (() => void)[] = [];
-        chunks.forEach(chunk => {
-            const chunkQuery = query(collection(db, SUBMISSIONS_COLLECTION), where("siteId", "in", chunk), limit(500));
+        chunks.forEach((chunk, idx) => {
+            const key = String(idx);
+            const constraints: any[] = [];
+            if (status) constraints.push(where("status", "==", status));
+            constraints.push(where("siteId", "in", chunk));
+            constraints.push(orderBy("timestamp", "desc"));
+            constraints.push(limit(500));
+            const chunkQuery = query(collection(db, SUBMISSIONS_COLLECTION), ...constraints);
             const unsub = onSnapshot(chunkQuery, (snap) => {
                 const chunkData = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as OnboardingSubmission));
-                // Merge results from all chunks
-                allResults = [...allResults.filter(r => !chunk.includes(r.siteId || '')), ...chunkData];
-                callback(allResults);
+                chunkResults.set(key, chunkData);
+                const merged: OnboardingSubmission[] = [];
+                const seen = new Set<string>();
+                chunkResults.forEach(list => list.forEach(item => {
+                    if (!seen.has(item.id)) {
+                        seen.add(item.id);
+                        merged.push(item);
+                    }
+                }));
+                merged.sort((a, b) => String((b as any).timestamp || '').localeCompare(String((a as any).timestamp || '')));
+                callback(merged);
             }, (error) => console.error("Error subscribing to submissions by site:", error));
             unsubs.push(unsub);
         });
@@ -4109,13 +4130,14 @@ export const discardFormDraft = async (draftId: string) => {
 };
 
 export const bulkSoftDeleteSubmissions = async (ids: string[]) => {
-    const batch = writeBatch(db);
     const results = { success: 0, errors: [] as string[] };
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+    if (uniqueIds.length === 0) return results;
 
     // 1. Fetch all submission data in chunks (Firestore 'in' limit is 30)
     const chunks: string[][] = [];
-    for (let i = 0; i < ids.length; i += 30) {
-        chunks.push(ids.slice(i, i + 30));
+    for (let i = 0; i < uniqueIds.length; i += 30) {
+        chunks.push(uniqueIds.slice(i, i + 30));
     }
 
     const submissions: OnboardingSubmission[] = [];
@@ -4144,34 +4166,56 @@ export const bulkSoftDeleteSubmissions = async (ids: string[]) => {
         }
     }
 
-    // 2. Process each submission
-    for (const sub of submissions) {
-        try {
-            const subRef = doc(db, SUBMISSIONS_COLLECTION, sub.id);
-            batch.update(subRef, {
-                deletedAt: new Date().toISOString(),
-                status: 'Deleted'
-            });
+    // 2. Commit in safe chunks of 200 submissions (<= 400 writes per Firestore batch — #578)
+    const nowIso = new Date().toISOString();
+    const BATCH_SUBMISSION_LIMIT = 200;
+    const disabledEmpIds: string[] = [];
 
-            // 3. If an associated employee record exists (either by sub.employeeId or sub.id), soft-delete it too
-            const matchedEmpDocId = (sub.employeeId && existingEmployeeIds.has(sub.employeeId))
-                ? sub.employeeId
-                : (existingEmployeeIds.has(sub.id) ? sub.id : null);
+    for (let i = 0; i < submissions.length; i += BATCH_SUBMISSION_LIMIT) {
+        const slice = submissions.slice(i, i + BATCH_SUBMISSION_LIMIT);
+        const batch = writeBatch(db);
+        let chunkSuccess = 0;
 
-            if (matchedEmpDocId) {
-                const empRef = doc(db, EMPLOYEES_COLLECTION, matchedEmpDocId);
-                batch.update(empRef, {
-                    deletedAt: new Date().toISOString(),
-                    isActive: false
+        for (const sub of slice) {
+            try {
+                const subRef = doc(db, SUBMISSIONS_COLLECTION, sub.id);
+                batch.update(subRef, {
+                    deletedAt: nowIso,
+                    status: 'Deleted'
                 });
+
+                const matchedEmpDocId = (sub.employeeId && existingEmployeeIds.has(sub.employeeId))
+                    ? sub.employeeId
+                    : (existingEmployeeIds.has(sub.id) ? sub.id : null);
+
+                if (matchedEmpDocId) {
+                    const empRef = doc(db, EMPLOYEES_COLLECTION, matchedEmpDocId);
+                    batch.update(empRef, {
+                        deletedAt: nowIso,
+                        isActive: false
+                    });
+                    disabledEmpIds.push(matchedEmpDocId);
+                }
+                chunkSuccess++;
+            } catch (err: any) {
+                results.errors.push(`${sub.id}: ${err.message} `);
             }
-            results.success++;
-        } catch (err: any) {
-            results.errors.push(`${sub.id}: ${err.message} `);
+        }
+
+        if (chunkSuccess > 0) {
+            await batch.commit();
+            results.success += chunkSuccess;
         }
     }
 
-    await batch.commit();
+    if (results.success > 0) {
+        await logSystemAction(
+            'DELETE',
+            'EMPLOYEES',
+            `Bulk soft-deleted ${results.success} submission(s) (${disabledEmpIds.length} linked employee record(s) deactivated).`
+        ).catch(() => {});
+    }
+
     return results;
 };
 
@@ -5186,99 +5230,33 @@ export const claimLegacyProfile = async (employeeId: string, verificationData: R
 const CORRECTION_REQUESTS_COLLECTION = 'correction_requests';
 
 export const createCorrectionRequest = async (req: Omit<CorrectionRequest, 'id' | 'status' | 'createdAt'>): Promise<string> => {
-    const requestId = uuidv4();
+    const createFn = httpsCallable<
+        {
+            targetId: string;
+            targetType: string;
+            requestedFields: string[];
+            fieldReasons?: Record<string, string>;
+            expiresAt: string;
+            deleteOldFiles?: boolean;
+            instructions?: string;
+        },
+        { success: boolean; requestId: string }
+    >(functions, 'createCorrectionRequestServer');
 
-    // Resolve exact target document ID so requestDoc always has the exact Firestore document ID
-    const targetCollection = req.targetType === 'employee' ? EMPLOYEES_COLLECTION : SUBMISSIONS_COLLECTION;
-    let targetRef = doc(db, targetCollection, req.targetId);
-    let targetSnap = await getDoc(targetRef);
+    const res = await createFn({
+        targetId: req.targetId,
+        targetType: req.targetType,
+        requestedFields: req.requestedFields,
+        fieldReasons: req.fieldReasons,
+        expiresAt: req.expiresAt,
+        deleteOldFiles: req.deleteOldFiles,
+        instructions: (req as any).instructions
+    });
 
-    if (!targetSnap.exists() && req.targetType === 'employee') {
-        const q = query(collection(db, EMPLOYEES_COLLECTION), where("employeeId", "==", req.targetId), limit(1));
-        const qSnap = await getDocs(q);
-        if (!qSnap.empty) {
-            targetRef = qSnap.docs[0].ref;
-            targetSnap = qSnap.docs[0] as any;
-        }
+    if (!res.data?.requestId) {
+        throw new Error('Failed to issue correction link from server.');
     }
-
-    const resolvedTargetId = targetSnap.exists() ? targetRef.id : req.targetId;
-    const targetData = targetSnap.exists() ? (targetSnap.data() as any) : {};
-
-    // Determine Auth Provider & Google Email
-    const authProvider: 'google' | 'manual' = targetData.authProvider === 'google' || (!!targetData.linkedGoogleEmail && targetData.authProvider !== 'manual')
-        ? 'google'
-        : (targetData.authProvider || 'manual');
-    const linkedGoogleEmail: string | null = targetData.linkedGoogleEmail || null;
-
-    // Extract verification DOB and Phone for manual candidates
-    const rawData = targetData.formData || targetData.profileData || targetData.data || {};
-    const candidateSections = targetData.originalFormSections || [];
-
-    // Look for DOB
-    let verificationDob: string | null = null;
-    const dobField = candidateSections.flatMap((s: any) => s.fields || []).find((f: any) =>
-        (f.label && f.label.toLowerCase().includes('birth')) || f.id === '6e570a01-14e0-4e18-b112-97ddc51d0778'
-    );
-    if (dobField && rawData[dobField.id]) {
-        verificationDob = String(rawData[dobField.id]).trim();
-    } else if (targetData.dob) {
-        verificationDob = String(targetData.dob).trim();
-    }
-
-    // Look for Phone
-    let verificationPhone: string | null = null;
-    const phoneField = candidateSections.flatMap((s: any) => s.fields || []).find((f: any) =>
-        (f.label && (f.label.toLowerCase().includes('phone') || f.label.toLowerCase().includes('mobile'))) ||
-        f.id === 'eb3617dc-9f1d-475d-a2db-005b6bc2500c'
-    );
-    if (phoneField && rawData[phoneField.id]) {
-        verificationPhone = String(rawData[phoneField.id]).replace(/\D/g, '');
-    } else if (targetData.phoneNumber) {
-        verificationPhone = String(targetData.phoneNumber).replace(/\D/g, '');
-    }
-
-    // Extract values & definitions for requested fields only (Principle of Least Privilege)
-    const requestedFieldValues: Record<string, any> = {};
-    const requestedFieldDefinitions: any[] = [];
-
-    if (Array.isArray(req.requestedFields)) {
-        req.requestedFields.forEach(fieldId => {
-            requestedFieldValues[fieldId] = rawData[fieldId] !== undefined ? rawData[fieldId] : '';
-            for (const sec of candidateSections) {
-                const foundField = sec.fields?.find((f: any) => f.id === fieldId);
-                if (foundField) {
-                    requestedFieldDefinitions.push(foundField);
-                    break;
-                }
-            }
-        });
-    }
-
-    const requestDoc: any = {
-        id: requestId,
-        ...req,
-        targetId: resolvedTargetId,
-        authProvider,
-        linkedGoogleEmail,
-        verificationDob,
-        verificationPhone,
-        failedAttempts: 0,
-        requestedFieldValues,
-        requestedFieldDefinitions,
-        originalFormSections: candidateSections || [],
-        expiresAt: Timestamp.fromDate(new Date(req.expiresAt)),
-        status: 'pending',
-        createdAt: Timestamp.now()
-    };
-    await setDoc(doc(db, CORRECTION_REQUESTS_COLLECTION, requestId), requestDoc);
-
-    if (targetSnap.exists()) {
-        await updateDoc(targetRef, { activeCorrectionToken: requestId });
-    }
-
-    await logSystemAction('CREATE', 'EMPLOYEES', `Issued data correction link for ${req.applicantName} (${req.targetId})`);
-    return requestId;
+    return res.data.requestId;
 };
 
 export const getCorrectionRequest = async (requestId: string): Promise<CorrectionRequest | null> => {
@@ -5565,11 +5543,11 @@ export const incrementReferralStarts = async (refId: string) => {
     }
 };
 
-export const incrementReferralJoined = async (refId: string) => {
-    if (!refId) return;
+export const incrementReferralJoined = async (refId: string, submissionId?: string) => {
+    if (!refId || !submissionId) return;
     try {
-        const recordFn = httpsCallable<{ refId: string; metric: string }, { success: boolean }>(functions, 'recordReferralMetricServer');
-        await recordFn({ refId, metric: 'joined' });
+        const recordFn = httpsCallable<{ refId: string; metric: string; submissionId: string }, { success: boolean }>(functions, 'recordReferralMetricServer');
+        await recordFn({ refId, metric: 'joined', submissionId });
     } catch (e) {
         console.error("Failed to increment referral joined:", e);
     }
@@ -5586,6 +5564,17 @@ export const applyApprovedAccountUpdate = async (
     requestedValue: any
 ): Promise<void> => {
     let empRef = doc(db, EMPLOYEES_COLLECTION, employeeId);
+    // #579: Restrict fieldId to safe identifier characters and block prototype keys before dot-notation writes
+    if (
+        typeof fieldId !== 'string' ||
+        !/^[a-zA-Z0-9_-]{1,128}$/.test(fieldId) ||
+        fieldId === '__proto__' ||
+        fieldId === 'constructor' ||
+        fieldId === 'prototype'
+    ) {
+        throw new Error(`Invalid fieldId "${String(fieldId)}" for account update.`);
+    }
+
     let empSnap = await getDoc(empRef);
 
     if (!empSnap.exists()) {

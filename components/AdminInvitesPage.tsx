@@ -926,21 +926,30 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
     const targetSite = sites.find(s => s.id === editSiteId);
     const siteName = targetSite ? targetSite.name : 'Unknown Site';
 
+    // #586: Only include granular-permission fields when the editor actually holds that permission
+    // so editing designation/site never silently wipes locked phone, prefill values, or expiry.
     const updatedData: Partial<ReferralInvite> = {
       siteId: editSiteId,
       siteName,
       designation: editDesignation,
-      phoneNumberLock: editIsReusable ? false : (hasPermission(Permission.INVITES_LOCK_PHONE) ? editPhoneLock : false),
-      prefillFields: hasPermission(Permission.INVITES_PREFILL_FIELDS) ? editPrefillValues : {},
-      lockPrefilledFields: hasPermission(Permission.INVITES_LOCK_PREFILLED) ? editLockPrefilled : false,
-      expiresAt: editIsReusable ? null : (hasPermission(Permission.INVITES_SET_EXPIRY) ? expiresAt : null),
       isReusable: editIsReusable
     };
 
-    if (!editIsReusable && hasPermission(Permission.INVITES_LOCK_PHONE) && editPhoneLock && editLockedPhone) {
-      (updatedData as any).lockedPhoneNumber = editLockedPhone;
-    } else {
-      (updatedData as any).lockedPhoneNumber = null;
+    if (isSuperAdmin || hasPermission(Permission.INVITES_LOCK_PHONE)) {
+      updatedData.phoneNumberLock = editIsReusable ? false : editPhoneLock;
+      (updatedData as any).lockedPhoneNumber = (!editIsReusable && editPhoneLock && editLockedPhone) ? editLockedPhone : null;
+    }
+
+    if (isSuperAdmin || hasPermission(Permission.INVITES_PREFILL_FIELDS)) {
+      updatedData.prefillFields = editPrefillValues;
+    }
+
+    if (isSuperAdmin || hasPermission(Permission.INVITES_LOCK_PREFILLED)) {
+      updatedData.lockPrefilledFields = editLockPrefilled;
+    }
+
+    if (isSuperAdmin || hasPermission(Permission.INVITES_SET_EXPIRY)) {
+      updatedData.expiresAt = editIsReusable ? null : expiresAt;
     }
 
     try {

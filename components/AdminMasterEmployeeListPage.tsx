@@ -10,7 +10,8 @@ import Select from './common/Select';
 import { Search, Building, User, Phone, Tag, Filter, Database, ShieldAlert, Info, Edit3, Trash2, RotateCcw, Settings, X, CheckCircle, AlertTriangle, RefreshCw, ChevronDown, UserMinus, UserPlus, Calendar, PlusCircle, Briefcase, Plus, ShieldCheck, MapPin, LogOut, Upload, FileClock, Clock, Lock, Mail, Globe, Key, Shield, FileText, ArrowUpDown, ArrowDown, ArrowUp, Layout, Columns, Save, ShieldHalf, Award, TrendingUp, Printer } from 'lucide-react';
 import { getPaginatedSubmissions, getPaginatedEmployees, assignToSite, relieveFromSite, promoteEmployee, adminUpdateEmployeeEmail, adminSetAuthProvider, adminUnlinkGoogleAccount, adminResetEmployeePassword, adminResetToDefaultPassword, updateEmployeeClientIds, getEmployeeStatsCounts } from '../src/services/employeeService';
 import { QueryDocumentSnapshot, collection, addDoc, serverTimestamp } from 'firebase/firestore';
-import { db } from '../src/firebase/config';
+import { db, functions } from '../src/firebase/config';
+import { httpsCallable } from 'firebase/functions';
 import { toast } from 'react-hot-toast';
 import { v4 as uuidv4 } from 'uuid';
 import BulkImportModal from './BulkImportModal';
@@ -582,7 +583,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
 
 
   const SortIcon = ({ columnKey }: { columnKey: string }) => {
-    if (sortConfig?.key !== columnKey) return <ArrowUpDown size={12} className="inline ml-1 text-gray-300 opacity-0 group-hover:opacity-100 transition-opacity" />;
+    if (sortConfig?.key !== columnKey) return <ArrowUpDown size={12} className="inline ml-1 text-gray-300 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity" />;
     return sortConfig.direction === 'asc' ? <ArrowUp size={12} className="inline ml-1 text-blue-500" /> : <ArrowDown size={12} className="inline ml-1 text-blue-500" />;
   };
 
@@ -1115,7 +1116,121 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
       )}
 
       <div className="bg-white shadow-md rounded-xl overflow-hidden border border-gray-200">
-        <div className="overflow-x-auto max-h-[65vh] overflow-y-auto custom-scrollbar relative isolate">
+        {/* Mobile Card List (M-03) */}
+        <div className="block md:hidden max-h-[65vh] overflow-y-auto custom-scrollbar">
+          {canDelete && filteredEmployees.length > 0 && (
+            <div className="sticky top-0 z-10 bg-gray-50 border-b border-gray-200 px-4 py-2.5 flex items-center justify-between">
+              <label className="flex items-center gap-2 text-xs font-bold text-gray-600 uppercase">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
+                  checked={filteredEmployees.length > 0 && selectedIds.size === filteredEmployees.length}
+                  onChange={handleToggleSelectAll}
+                />
+                Select All ({filteredEmployees.length})
+              </label>
+              {selectedIds.size > 0 && <span className="text-xs font-bold text-blue-600">{selectedIds.size} selected</span>}
+            </div>
+          )}
+          {filteredEmployees.length === 0 ? (
+            <div className="px-6 py-16 text-center">
+              <Database size={48} className="mx-auto text-gray-200 mb-3" />
+              <p className="text-gray-400 italic">No matching personnel records found in the directory.</p>
+            </div>
+          ) : (
+            <div className="divide-y divide-gray-200">
+              {filteredEmployees.map(emp => {
+                const data = emp.data || {};
+                const safeEmp = emp || {};
+                const siteField = allFormFields.find(f => f.label?.toLowerCase().includes('unit') || f.label?.toLowerCase().includes('facility') || f.label?.toLowerCase().includes('site') || f.label?.toLowerCase().includes('location'));
+                const rawEmpSite = (emp.siteName && emp.siteName !== 'N/A' ? emp.siteName : null) || (siteField ? data[siteField.id] : null) || emp.currentSiteId;
+                const resolvedSite = (sites || []).find(s => s.id === rawEmpSite || s.name === rawEmpSite || s.id === emp.currentSiteId);
+                const displaySite = resolvedSite ? resolvedSite.name : (rawEmpSite && rawEmpSite !== 'N/A' ? rawEmpSite : 'Unassigned');
+                const dateLabel = viewMode === 'RELIEVED' && (safeEmp as any).relievingDate ? 'Relieved' : 'Joined';
+                const rawDate = viewMode === 'RELIEVED' && (safeEmp as any).relievingDate
+                  ? (safeEmp as any).relievingDate
+                  : ((safeEmp as any).joiningDate || emp.timestamp);
+                const parsedDate = rawDate ? new Date(rawDate) : null;
+                const formattedDate = parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate.toLocaleDateString() : 'N/A';
+
+                return (
+                  <div key={emp.id} className={`p-4 space-y-2.5 ${selectedIds.has(emp.id) ? 'bg-blue-50/50' : 'bg-white'}`}>
+                    <div className="flex items-start gap-3">
+                      {canDelete && (
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 mt-2.5 text-blue-600 border-gray-300 rounded focus:ring-blue-500 shrink-0"
+                          checked={selectedIds.has(emp.id)}
+                          onChange={() => handleToggleSelect(emp.id)}
+                        />
+                      )}
+                      <div className="h-9 w-9 rounded-full bg-blue-100 flex items-center justify-center text-blue-600 font-bold text-xs uppercase shadow-sm shrink-0">
+                        {(emp.applicantName || 'E').charAt(0)}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-bold text-gray-900 break-words">{emp.applicantName || 'N/A'}</div>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          <span className="px-2 py-0.5 bg-gray-100 rounded text-[10px] font-mono font-bold text-gray-600 border border-gray-200">
+                            {emp.employeeId}
+                          </span>
+                          {(safeEmp as any).authProvider === 'google' || (safeEmp as any).uid ? (
+                            <span className="text-[10px] bg-green-100 text-green-700 px-1.5 py-0.5 rounded-full font-black uppercase inline-flex items-center border border-green-200">
+                              <Globe size={9} className="mr-1" /> Google
+                            </span>
+                          ) : (
+                            <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded-full font-black uppercase inline-flex items-center border border-slate-200">
+                              <Lock size={9} className="mr-1" /> Manual
+                            </span>
+                          )}
+                          {((safeEmp as any).employmentHistory?.length > 0 || (safeEmp as any).previousEmployeeId || (safeEmp as any).importedVia === 'rejoin') && (
+                            <span className="text-[10px] bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded font-black uppercase">Rejoined</span>
+                          )}
+                          {((safeEmp as any).resignationStatus === 'Notice Period' || (safeEmp as any).pendingRelievingDate) && (
+                            <span className="text-[10px] bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded font-black uppercase">
+                              Notice Period
+                            </span>
+                          )}
+                          {((safeEmp as any).profileCompletionStatus === 'INCOMPLETE' || (safeEmp as any).needsProfileCompletion) && (
+                            <span className="text-[9px] bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded font-black uppercase inline-flex items-center">
+                              <AlertTriangle size={8} className="mr-1 text-amber-600" /> Incomplete
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => { setManagementTarget(emp); setNewIdValue(emp.employeeId || ''); setIsManagementModalOpen(true); }}
+                        className="p-2 rounded-full bg-gray-50 hover:bg-gray-100 text-gray-500 hover:text-blue-600 transition-colors shrink-0 min-h-[40px] min-w-[40px] flex items-center justify-center"
+                        aria-label={`Manage ${emp.applicantName || 'employee'}`}
+                      >
+                        <Settings size={18} />
+                      </button>
+                    </div>
+                    <div className="text-xs text-slate-700 flex flex-wrap items-center gap-x-3 gap-y-1 pl-0.5">
+                      <span className="font-bold">{displaySite}</span>
+                      {resolvedSite?.requiresBgv && (
+                        <span className="inline-flex items-center gap-1 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-purple-100 text-purple-700">
+                          <ShieldCheck size={9} /> BGV
+                        </span>
+                      )}
+                      {emp.activeAssignments && emp.activeAssignments.length > 1 && (
+                        <span className="text-[10px] font-black text-green-600 uppercase inline-flex items-center">
+                          <Plus size={10} className="mr-0.5" /> {emp.activeAssignments.filter(a => a.type === 'OT').length} OT
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500 pt-1.5 border-t border-gray-100">
+                      <span className="truncate">{emp.recruitedByName ? `Ref: ${emp.recruitedByName}` : 'Direct Apply'}</span>
+                      <span className="font-semibold text-gray-400 shrink-0">{dateLabel}: {formattedDate}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Desktop Table */}
+        <div className="hidden md:block overflow-x-auto max-h-[65vh] overflow-y-auto custom-scrollbar relative isolate">
           <table className="min-w-full divide-y divide-gray-200">
             <thead className="bg-gray-50 sticky top-0 z-10 shadow-sm border-b border-gray-200">
               <tr>
@@ -1790,13 +1905,13 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                                 toast.error("Could not find employee ID to send reminder.");
                                                 return;
                                               }
-                                              await addDoc(collection(db, 'notifications'), {
-                                                userId: targetUserId,
-                                                title: "Action Required: Complete Your Profile",
-                                                message: "Your onboarding profile has not been submitted yet. Please complete all required sections and submit your profile for HR approval.",
-                                                type: "PROFILE_NUDGE",
-                                                read: false,
-                                                createdAt: serverTimestamp()
+                                              // #564: Route profile nudge via sendNotificationServer with proper targetUserId
+                                              const sendNotifFn = httpsCallable(functions, 'sendNotificationServer');
+                                              await sendNotifFn({
+                                                targetUserId,
+                                                message: "Action Required: Your onboarding profile has not been submitted yet. Please complete all required sections and submit your profile for HR approval.",
+                                                type: 'warning',
+                                                metadata: { title: "Action Required: Complete Your Profile", kind: "PROFILE_NUDGE" }
                                               });
                                               toast.success("Reminder nudge sent to employee successfully!");
                                             } catch (nudgeErr: any) {
@@ -1887,7 +2002,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                 <Button
                                   variant="ghost"
                                   size="sm"
-                                  className="text-red-500 hover:bg-red-50 p-2 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity"
+                                  className="text-red-500 hover:bg-red-50 p-2 rounded-lg opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 transition-opacity"
                                   onClick={async () => {
                                     if (confirm(`Relieve from ${site?.name}?`)) {
                                       const reason = prompt("Relieving Reason?", "Resignation") || "Other";

@@ -1878,157 +1878,228 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
         </div>
       </div>
 
-      <div className="bg-white shadow-md rounded-lg overflow-x-auto border border-gray-200">
-        <table className="min-w-[650px] w-full divide-y divide-gray-200">
-          <thead className="bg-gray-50">
-            <tr>
-              <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Applicant</th>
-              <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Current Step</th>
-              <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-              <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="bg-white divide-y divide-gray-200">
-            {filteredSubmissions.length === 0 ? (
-              <tr><td colSpan={4} className="px-4 py-10 text-center text-gray-400 italic">No submissions to display.</td></tr>
-            ) : filteredSubmissions.map(sub => (
-              <tr key={sub.id} className="hover:bg-gray-50">
-                <td className="px-4 py-3 text-sm font-medium text-gray-900 min-w-[180px]">
-                  <div className="font-semibold text-gray-900">{getApplicantName(sub.data, sub.originalFormSections) || 'N/A'}</div>
-                  {(() => {
-                    const dup = getEffectiveDuplicateCheck(sub);
-                    if (!dup?.isDuplicate) return null;
-                    const isFinal = isFinalStep(sub);
-                    if (dup.matches && dup.matches.length > 1) {
-                      const hasBlocking = dup.matches.some(m => m.matchType === 'EXISTING_ACTIVE_EMPLOYEE' || (isFinal && m.matchType === 'DUPLICATE_SUBMISSION'));
-                      return (
-                        <div className="mt-1">
-                          <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                            hasBlocking ? 'bg-red-100 text-red-800 border border-red-200' : 'bg-orange-100 text-orange-800 border border-orange-200'
-                          }`}>
-                            <AlertTriangle size={10} className={`mr-1 ${hasBlocking ? 'text-red-600' : 'text-orange-600'}`} />
-                            {hasBlocking ? `Duplicate Blocked (${dup.matches.length})` : `Duplicates (${dup.matches.length})`}
-                          </span>
-                        </div>
-                      );
-                    }
-                    if (dup.matchType === 'EXISTING_ACTIVE_EMPLOYEE') {
-                      return (
-                        <div className="mt-1">
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-100 text-red-800 border border-red-200">
-                            <AlertTriangle size={10} className="mr-1 text-red-600" /> Active Match ({dup.matchedId})
-                          </span>
-                        </div>
-                      );
-                    }
-                    if (dup.matchType === 'EX_EMPLOYEE_REHIRE') {
-                      return (
-                        <div className="mt-1">
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
-                            <RotateCcw size={10} className="mr-1 text-amber-600" /> Rehire ({dup.matchedId})
-                          </span>
-                        </div>
-                      );
-                    }
-                    if (dup.matchType === 'PLACEHOLDER_VALUE') {
-                      return (
-                        <div className="mt-1">
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-200">
-                            <AlertTriangle size={10} className="mr-1 text-amber-600" /> Dummy Data ({dup.matchedField})
-                          </span>
-                        </div>
-                      );
-                    }
-                    return (
-                      <div className="mt-1">
-                        <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                          isFinal ? 'bg-red-100 text-red-800 border border-red-200' : 'bg-orange-100 text-orange-800 border border-orange-200'
-                        }`}>
-                          <AlertTriangle size={10} className={`mr-1 ${isFinal ? 'text-red-600' : 'text-orange-600'}`} />
-                          {isFinal ? 'Duplicate (ID Blocked)' : 'Duplicate App'}
-                        </span>
-                      </div>
-                    );
-                  })()}
-                  <div className="mt-1">
-                    {sub.recruitedByName ? (
-                      <span
-                        className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-50 text-purple-700 border border-purple-200"
-                        title={sub.inviteId ? `Referred via Invite Code: ${sub.inviteId}` : `Referred by ${sub.recruitedByName}`}
-                      >
-                        <UserPlus size={10} className="mr-1 text-purple-600" /> Ref: {sub.recruitedByName}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-500 border border-slate-200" title="Applied directly with no referral code">
-                        Direct Apply
-                      </span>
-                    )}
-                  </div>
-                </td>
-                <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-500">
-                  {sub.status === SubmissionStatus.PENDING_REVIEW ? (
-                    <span className="flex items-center">
-                      <Clock size={14} className="mr-1 text-blue-400" />
-                      {(() => {
-                        const siteName = String(sub.data?.['52ae217b-2602-4337-a1cd-a1f9bd36a4b0'] || '');
-                        const site = sites?.find(s => s.name === siteName || s.id === siteName);
-                        const effectiveLevel = getEffectiveApprovalLevel(sub.currentLevel, site, config, staffUsers, allRoles);
-                        const lvlConfig = config?.levels.find(l => l.level === effectiveLevel);
-                        const rName = allRoles.find(r => r.id === lvlConfig?.roleId)?.name || `Role ${lvlConfig?.roleId || ''}`;
-                        return `Level ${effectiveLevel}: ${rName}`;
-                      })()}
-                    </span>
-                  ) : sub.status === SubmissionStatus.PENDING_PROFILE ? (
-                    <span className="flex items-center text-amber-600 font-medium">
-                      <Clock size={14} className="mr-1" />
-                      Profile Pending
-                    </span>
-                  ) : sub.status === SubmissionStatus.APPROVED ? (
-                    <span className="flex items-center gap-1">
-                      <span className="flex items-center text-green-600 font-medium">
-                        <CheckCircle size={14} className="mr-1" />
-                        Completed
-                      </span>
-                      {(sub as any).needsProfileCompletion === true && (
-                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-700 border border-amber-200">
-                          Pending Fields
-                        </span>
-                      )}
-                    </span>
-                  ) : (
-                    <span className="flex items-center text-red-600 font-medium">
-                      <XCircle size={14} className="mr-1" />
-                      Closed
-                    </span>
-                  )}
-                </td>
-                <td className="px-4 py-3 whitespace-nowrap">
-                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${sub.status === SubmissionStatus.APPROVED ? 'bg-green-100 text-green-700' :
-                    sub.status === SubmissionStatus.REJECTED ? 'bg-red-100 text-red-700' : 'bg-yellow-100 text-yellow-700'
-                    }`}>
-                    {sub.status}
+      {(() => {
+        const renderDuplicateBadge = (sub: typeof filteredSubmissions[number]) => {
+          const dup = getEffectiveDuplicateCheck(sub);
+          if (!dup?.isDuplicate) return null;
+          const isFinal = isFinalStep(sub);
+          if (dup.matches && dup.matches.length > 1) {
+            const hasBlocking = dup.matches.some(m => m.matchType === 'EXISTING_ACTIVE_EMPLOYEE' || (isFinal && m.matchType === 'DUPLICATE_SUBMISSION'));
+            return (
+              <div className="mt-1">
+                <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                  hasBlocking ? 'bg-red-100 text-red-800 border border-red-200' : 'bg-orange-100 text-orange-800 border border-orange-200'
+                }`}>
+                  <AlertTriangle size={10} className={`mr-1 ${hasBlocking ? 'text-red-600' : 'text-orange-600'}`} />
+                  {hasBlocking ? `Duplicate Blocked (${dup.matches.length})` : `Duplicates (${dup.matches.length})`}
+                </span>
+              </div>
+            );
+          }
+          if (dup.matchType === 'EXISTING_ACTIVE_EMPLOYEE') {
+            return (
+              <div className="mt-1">
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-100 text-red-800 border border-red-200">
+                  <AlertTriangle size={10} className="mr-1 text-red-600" /> Active Match ({dup.matchedId})
+                </span>
+              </div>
+            );
+          }
+          if (dup.matchType === 'EX_EMPLOYEE_REHIRE') {
+            return (
+              <div className="mt-1">
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                  <RotateCcw size={10} className="mr-1 text-amber-600" /> Rehire ({dup.matchedId})
+                </span>
+              </div>
+            );
+          }
+          if (dup.matchType === 'PLACEHOLDER_VALUE') {
+            return (
+              <div className="mt-1">
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-200">
+                  <AlertTriangle size={10} className="mr-1 text-amber-600" /> Dummy Data ({dup.matchedField})
+                </span>
+              </div>
+            );
+          }
+          return (
+            <div className="mt-1">
+              <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                isFinal ? 'bg-red-100 text-red-800 border border-red-200' : 'bg-orange-100 text-orange-800 border border-orange-200'
+              }`}>
+                <AlertTriangle size={10} className={`mr-1 ${isFinal ? 'text-red-600' : 'text-orange-600'}`} />
+                {isFinal ? 'Duplicate (ID Blocked)' : 'Duplicate App'}
+              </span>
+            </div>
+          );
+        };
+
+        const renderStepInfo = (sub: typeof filteredSubmissions[number]) => {
+          if (sub.status === SubmissionStatus.PENDING_REVIEW) {
+            return (
+              <span className="flex items-center">
+                <Clock size={14} className="mr-1 text-blue-400 shrink-0" />
+                {(() => {
+                  const siteName = String(sub.data?.['52ae217b-2602-4337-a1cd-a1f9bd36a4b0'] || '');
+                  const site = sites?.find(s => s.name === siteName || s.id === siteName);
+                  const effectiveLevel = getEffectiveApprovalLevel(sub.currentLevel, site, config, staffUsers, allRoles);
+                  const lvlConfig = config?.levels.find(l => l.level === effectiveLevel);
+                  const rName = allRoles.find(r => r.id === lvlConfig?.roleId)?.name || `Role ${lvlConfig?.roleId || ''}`;
+                  return `Level ${effectiveLevel}: ${rName}`;
+                })()}
+              </span>
+            );
+          }
+          if (sub.status === SubmissionStatus.PENDING_PROFILE) {
+            return (
+              <span className="flex items-center text-amber-600 font-medium">
+                <Clock size={14} className="mr-1 shrink-0" />
+                Profile Pending
+              </span>
+            );
+          }
+          if (sub.status === SubmissionStatus.APPROVED) {
+            return (
+              <span className="flex items-center flex-wrap gap-1">
+                <span className="flex items-center text-green-600 font-medium">
+                  <CheckCircle size={14} className="mr-1 shrink-0" />
+                  Completed
+                </span>
+                {(sub as any).needsProfileCompletion === true && (
+                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-700 border border-amber-200">
+                    Pending Fields
                   </span>
-                </td>
-                <td className="px-4 py-3 whitespace-nowrap text-right space-x-2">
-                  <Button variant="ghost" size="sm" onClick={() => openDetailsModal(sub)} className="inline-flex items-center">
-                    <Eye size={14} className="mr-1" /> View
-                  </Button>
-                  {canReview(sub) && (
-                    <Button variant="primary" size="sm" onClick={() => openApprovalModal(sub)}>
-                      {isFinalStep(sub) ? 'Final Approval' : 'Review / Approve'}
-                    </Button>
-                  )}
-                  {isSuperAdmin && sub.status !== SubmissionStatus.PENDING_REVIEW && (
-                    <Button variant="secondary" size="sm" onClick={() => openApprovalModal(sub)} title="Manage Record">
-                      <Settings size={14} />
-                    </Button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+                )}
+              </span>
+            );
+          }
+          return (
+            <span className="flex items-center text-red-600 font-medium">
+              <XCircle size={14} className="mr-1 shrink-0" />
+              Closed
+            </span>
+          );
+        };
+
+        const renderRowActions = (sub: typeof filteredSubmissions[number]) => (
+          <>
+            <Button variant="ghost" size="sm" onClick={() => openDetailsModal(sub)} className="inline-flex items-center">
+              <Eye size={14} className="mr-1" /> View
+            </Button>
+            {canReview(sub) && (
+              <Button variant="primary" size="sm" onClick={() => openApprovalModal(sub)}>
+                {isFinalStep(sub) ? 'Final Approval' : 'Review / Approve'}
+              </Button>
+            )}
+            {isSuperAdmin && sub.status !== SubmissionStatus.PENDING_REVIEW && (
+              <Button variant="secondary" size="sm" onClick={() => openApprovalModal(sub)} title="Manage Record">
+                <Settings size={14} />
+              </Button>
+            )}
+          </>
+        );
+
+        return (
+          <>
+            {/* Mobile Card List (M-03) */}
+            <div className="block md:hidden space-y-3">
+              {filteredSubmissions.length === 0 ? (
+                <div className="bg-white rounded-xl border border-gray-200 px-4 py-10 text-center text-gray-400 italic shadow-sm">
+                  No submissions to display.
+                </div>
+              ) : filteredSubmissions.map(sub => (
+                <div key={sub.id} className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-gray-900 text-sm break-words">
+                        {getApplicantName(sub.data, sub.originalFormSections) || 'N/A'}
+                      </div>
+                      {renderDuplicateBadge(sub)}
+                      <div className="mt-1">
+                        {sub.recruitedByName ? (
+                          <span
+                            className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-50 text-purple-700 border border-purple-200"
+                            title={sub.inviteId ? `Referred via Invite Code: ${sub.inviteId}` : `Referred by ${sub.recruitedByName}`}
+                          >
+                            <UserPlus size={10} className="mr-1 text-purple-600" /> Ref: {sub.recruitedByName}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-500 border border-slate-200">
+                            Direct Apply
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${sub.status === SubmissionStatus.APPROVED ? 'bg-green-100 text-green-700' :
+                      sub.status === SubmissionStatus.REJECTED ? 'bg-red-100 text-red-700' : 'bg-yellow-100 text-yellow-700'
+                      }`}>
+                      {sub.status}
+                    </span>
+                  </div>
+                  <div className="text-xs text-gray-500">{renderStepInfo(sub)}</div>
+                  <div className="pt-2 border-t border-gray-100 flex flex-wrap items-center justify-end gap-2">
+                    {renderRowActions(sub)}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block bg-white shadow-md rounded-lg overflow-x-auto border border-gray-200">
+              <table className="min-w-[650px] w-full divide-y divide-gray-200">
+                <thead className="bg-gray-50">
+                  <tr>
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Applicant</th>
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Current Step</th>
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
+                    <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="bg-white divide-y divide-gray-200">
+                  {filteredSubmissions.length === 0 ? (
+                    <tr><td colSpan={4} className="px-4 py-10 text-center text-gray-400 italic">No submissions to display.</td></tr>
+                  ) : filteredSubmissions.map(sub => (
+                    <tr key={sub.id} className="hover:bg-gray-50">
+                      <td className="px-4 py-3 text-sm font-medium text-gray-900 min-w-[180px]">
+                        <div className="font-semibold text-gray-900">{getApplicantName(sub.data, sub.originalFormSections) || 'N/A'}</div>
+                        {renderDuplicateBadge(sub)}
+                        <div className="mt-1">
+                          {sub.recruitedByName ? (
+                            <span
+                              className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-50 text-purple-700 border border-purple-200"
+                              title={sub.inviteId ? `Referred via Invite Code: ${sub.inviteId}` : `Referred by ${sub.recruitedByName}`}
+                            >
+                              <UserPlus size={10} className="mr-1 text-purple-600" /> Ref: {sub.recruitedByName}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-500 border border-slate-200" title="Applied directly with no referral code">
+                              Direct Apply
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-500">
+                        {renderStepInfo(sub)}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${sub.status === SubmissionStatus.APPROVED ? 'bg-green-100 text-green-700' :
+                          sub.status === SubmissionStatus.REJECTED ? 'bg-red-100 text-red-700' : 'bg-yellow-100 text-yellow-700'
+                          }`}>
+                          {sub.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap text-right space-x-2">
+                        {renderRowActions(sub)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        );
+      })()}
 
       {hasMore && (
         <div className="mt-4 flex justify-center">
@@ -2726,7 +2797,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                             {isSuperAdmin ? (
                               <PremiumSelect
                                 options={config?.levels.map(l => {
-                                  const roleAssigned = isRoleAssignedToSite(l.roleId, site, staffUsers, allRoles);
+                                  const roleAssigned = isRoleAssignedToSite(l.roleId, site, staffUsers, allRoles, Permission.SUBMISSIONS_VIEW_SCOPE_ALL);
                                   const isLastLevel = l.level === config.levels[config.levels.length - 1].level;
                                   const suffix = (roleAssigned || isLastLevel) ? '' : ' (No staff assigned)';
                                   return {

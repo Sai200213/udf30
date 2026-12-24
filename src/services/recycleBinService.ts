@@ -218,36 +218,95 @@ export async function permanentDeleteFromRecycleBin(recycleBinItemId: string): P
 }
 
 /**
- * Permanently purge all items currently in the Recycle Bin in capped pages (COST-06).
+ * Permanently purge all items currently in the Recycle Bin in capped pages (COST-06 & #577).
+ * Pass allowedSiteIds for site-scoped staff (undefined = global scope, [] = immediate no-op).
  */
-export async function emptyRecycleBin(): Promise<number> {
+export async function emptyRecycleBin(allowedSiteIds?: string[]): Promise<number> {
+  if (allowedSiteIds !== undefined && allowedSiteIds.length === 0) {
+    return 0;
+  }
+
   const PAGE_SIZE = 50;
   let count = 0;
-  let lastDocId: string | null = null;
 
-  while (true) {
-    const q = lastDocId
-      ? query(collection(db, RECYCLE_BIN_COLLECTION), orderBy(documentId()), startAfter(lastDocId), limit(PAGE_SIZE))
-      : query(collection(db, RECYCLE_BIN_COLLECTION), orderBy(documentId()), limit(PAGE_SIZE));
-    const snap = await getDocs(q);
-    if (snap.empty) break;
+  const purgeQuery = async (extraConstraints: any[]) => {
+    let lastDocId: string | null = null;
+    while (true) {
+      const q = lastDocId
+        ? query(collection(db, RECYCLE_BIN_COLLECTION), ...extraConstraints, orderBy(documentId()), startAfter(lastDocId), limit(PAGE_SIZE))
+        : query(collection(db, RECYCLE_BIN_COLLECTION), ...extraConstraints, orderBy(documentId()), limit(PAGE_SIZE));
+      const snap = await getDocs(q);
+      if (snap.empty) break;
 
-    lastDocId = snap.docs[snap.docs.length - 1].id;
-    for (let i = 0; i < snap.docs.length; i += 10) {
-      const chunk = snap.docs.slice(i, i + 10);
-      await Promise.all(chunk.map(d => _purgeRecycleBinRecord(d.id, d.data())));
-      count += chunk.length;
+      lastDocId = snap.docs[snap.docs.length - 1].id;
+      for (let i = 0; i < snap.docs.length; i += 10) {
+        const chunk = snap.docs.slice(i, i + 10);
+        await Promise.all(chunk.map(d => _purgeRecycleBinRecord(d.id, d.data())));
+        count += chunk.length;
+      }
+
+      if (snap.docs.length < PAGE_SIZE) break;
     }
+  };
 
-    if (snap.docs.length < PAGE_SIZE) break;
+  if (allowedSiteIds && allowedSiteIds.length > 0) {
+    for (let i = 0; i < allowedSiteIds.length; i += 30) {
+      const siteChunk = allowedSiteIds.slice(i, i + 30);
+      await purgeQuery([where('siteId', 'in', siteChunk)]);
+    }
+  } else {
+    await purgeQuery([]);
   }
+
   return count;
 }
 
 /**
- * Subscribe to the Recycle Bin in real time (capped at maxLimit to prevent unbounded memory growth - UDF-AUD-295).
+ * Subscribe to the Recycle Bin in real time (capped & site-scoped — UDF-AUD-295 & #577).
+ * Pass allowedSiteIds for site-scoped staff (undefined = global scope, [] = empty immediately).
  */
-export function subscribeToRecycleBin(callback: (items: RecycleBinItem[]) => void, maxLimit = 100): () => void {
+export function subscribeToRecycleBin(
+  callback: (items: RecycleBinItem[]) => void,
+  maxLimit = 100,
+  allowedSiteIds?: string[]
+): () => void {
+  if (allowedSiteIds !== undefined && allowedSiteIds.length === 0) {
+    callback([]);
+    return () => {};
+  }
+
+  if (allowedSiteIds && allowedSiteIds.length > 0) {
+    const chunks: string[][] = [];
+    for (let i = 0; i < allowedSiteIds.length; i += 30) {
+      chunks.push(allowedSiteIds.slice(i, i + 30));
+    }
+    const perChunk = new Map<number, RecycleBinItem[]>();
+    const emitMerged = () => {
+      const combined = Array.from(perChunk.values()).flat();
+      const unique = Array.from(new Map(combined.map(item => [item.id, item])).values())
+        .sort((a, b) => new Date(b.deletedAt || 0).getTime() - new Date(a.deletedAt || 0).getTime())
+        .slice(0, maxLimit);
+      callback(unique);
+    };
+    const unsubs = chunks.map((chunk, idx) => {
+      const q = query(
+        collection(db, RECYCLE_BIN_COLLECTION),
+        where('siteId', 'in', chunk),
+        orderBy('deletedAt', 'desc'),
+        limit(maxLimit)
+      );
+      return onSnapshot(q, (snapshot) => {
+        perChunk.set(idx, snapshot.docs.map(d => ({ id: d.id, ...d.data() } as RecycleBinItem)));
+        emitMerged();
+      }, (err) => {
+        console.warn(`[RecycleBin] Subscription error (chunk ${idx}):`, err);
+        perChunk.set(idx, []);
+        emitMerged();
+      });
+    });
+    return () => unsubs.forEach(u => u());
+  }
+
   const q = query(collection(db, RECYCLE_BIN_COLLECTION), orderBy('deletedAt', 'desc'), limit(maxLimit));
   return onSnapshot(q, (snapshot) => {
     const items: RecycleBinItem[] = snapshot.docs.map(d => ({

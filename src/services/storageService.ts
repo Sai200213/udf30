@@ -158,6 +158,24 @@ export const uploadViaSignedUrl = async (
  * Basic file upload (no progress tracking).
  * Uses Cloud Function signed URLs to bypass storage rules restrictions.
  */
+// #582: Sanitize storage path segments and strictly allowlist safe passthrough URLs
+const sanitizeStorageSegment = (raw: string): string => String(raw || '').replace(/[^a-zA-Z0-9._-]/g, '_');
+const sanitizeStoragePath = (rawPath: string): string =>
+    String(rawPath || '')
+        .split('/')
+        .filter(seg => seg && seg !== '.' && seg !== '..')
+        .map(sanitizeStorageSegment)
+        .join('/');
+const isSafePassthroughUrl = (url: string): boolean => {
+    if (!url) return false;
+    const lower = url.toLowerCase();
+    return (
+        lower.startsWith('https://') ||
+        lower.startsWith('blob:') ||
+        /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(url)
+    );
+};
+
 export const uploadFile = async (
     file: File,
     path: string,
@@ -166,8 +184,8 @@ export const uploadFile = async (
 ): Promise<string> => {
     try {
         const processedFile = await autoCompressFile(file, options);
-        const finalName = fileName || `${Date.now()}_${processedFile.name}`;
-        const cleanPath = path.replace(/\/+$/, '');
+        const finalName = sanitizeStorageSegment(fileName || `${Date.now()}_${processedFile.name}`);
+        const cleanPath = sanitizeStoragePath(path);
         const storagePath = `${cleanPath}/${finalName}`;
 
         // Determine context for Cloud Function signed URL:
@@ -266,8 +284,10 @@ export const getSecureURL = async (storagePath: string | any): Promise<string> =
         : (typeof storagePath === 'string' ? storagePath : '');
 
     // If it's already an http/data/blob URL or empty, return it directly
-    if (!resolvedPath || resolvedPath.startsWith('http') || resolvedPath.startsWith('data:') || resolvedPath.startsWith('blob:')) {
-        return resolvedPath;
+    // #582: Only pass through https:, blob:, or safe raster data:image/*;base64, URLs (block http:/data:text/html/svg)
+    if (!resolvedPath) return '';
+    if (resolvedPath.startsWith('http://') || resolvedPath.startsWith('https://') || resolvedPath.startsWith('data:') || resolvedPath.startsWith('blob:')) {
+        return isSafePassthroughUrl(resolvedPath) ? resolvedPath : '';
     }
 
     // 0. Check memory + sessionStorage cache first (0ms latency)
@@ -342,8 +362,10 @@ export const getBatchSignedURLs = async (storagePaths: (string | any)[]): Promis
             ? raw.storagePath
             : (typeof raw === 'string' ? raw : '');
         if (!p) continue;
-        if (p.startsWith('http') || p.startsWith('data:') || p.startsWith('blob:')) {
-            results[p] = p;
+        if (p.startsWith('http://') || p.startsWith('https://') || p.startsWith('data:') || p.startsWith('blob:')) {
+            if (isSafePassthroughUrl(p)) {
+                results[p] = p;
+            }
             continue;
         }
         const cached = getCachedSignedUrl(p);
@@ -445,10 +467,14 @@ export const getSecureBlob = async (storagePath: string | any): Promise<Blob> =>
         throw new Error('Empty storage path provided to getSecureBlob');
     }
 
-    if (resolvedPath.startsWith('blob:') || resolvedPath.startsWith('http')) {
+    // #582: Restrict direct fetch passthrough strictly to blob: and https:// URLs
+    if (resolvedPath.startsWith('blob:') || resolvedPath.startsWith('https://')) {
         const resp = await fetch(resolvedPath);
         if (!resp.ok) throw new Error(`HTTP error fetching blob: ${resp.status}`);
         return await resp.blob();
+    }
+    if (resolvedPath.startsWith('http://') || resolvedPath.startsWith('data:')) {
+        throw new Error('Insecure or unsupported URL scheme blocked.');
     }
 
     const signedUrl = await getSecureURL(resolvedPath);
@@ -511,7 +537,7 @@ export const uploadSubmissionDocument = async (
     correctionAuth?: CorrectionUploadAuth
 ): Promise<string> => {
     const processedFile = await autoCompressFile(file, options);
-    const safeName = `${Date.now()}_${processedFile.name}`;
+    const safeName = `${Date.now()}_${sanitizeStorageSegment(processedFile.name)}`;
 
     let user = auth.currentUser;
     if (!user) {
@@ -521,8 +547,9 @@ export const uploadSubmissionDocument = async (
     if (!uid) throw new Error('User must be authenticated to upload documents.');
 
     // Prefer customFolder if explicitly provided, otherwise fallback to user UID which is always authorized by getUploadUrl
-    const folderName = customFolder || uid;
-    const storagePath = `onboarding/${folderName}/${fieldId}/${safeName}`;
+    const folderName = sanitizeStorageSegment(customFolder || uid);
+    const safeFieldId = sanitizeStorageSegment(fieldId);
+    const storagePath = `onboarding/${folderName}/${safeFieldId}/${safeName}`;
 
     try {
         // Primary: Cloud Function signed URL (no storage rules, no query limit)
@@ -539,7 +566,10 @@ export const uploadEmployeeDocument = async (
     docType: string,
     correctionAuth?: CorrectionUploadAuth
 ) => {
-    const storagePath = `employees/${employeeId}/joining/${docType}_${file.name}`;
+    const safeEmpId = sanitizeStorageSegment(employeeId);
+    const safeDocType = sanitizeStorageSegment(docType);
+    const safeFileName = sanitizeStorageSegment(file.name);
+    const storagePath = `employees/${safeEmpId}/joining/${safeDocType}_${safeFileName}`;
     try {
         return await uploadViaSignedUrl('employee', storagePath, file, undefined, correctionAuth);
     } catch (cfError: any) {

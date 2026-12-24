@@ -1261,7 +1261,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
                         <Button
                           variant="ghost"
                           size="sm"
-                          className="text-red-400 hover:text-red-600 p-1 opacity-0 group-hover:opacity-100 transition-opacity"
+                          className="text-red-400 hover:text-red-600 p-1 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 transition-opacity"
                           onClick={() => {
                             const newUnits = editingSite.subUnits?.filter(u => u.id !== unit.id);
                             setEditingSite({ ...editingSite, subUnits: newUnits });

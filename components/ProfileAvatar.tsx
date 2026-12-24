@@ -97,14 +97,14 @@ const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
                     profilePhotoURL: downloadURL
                 });
 
-                // Also sync to onboarding_submissions if submissionId or record exists (UDF-AUD-116)
+                // Also sync to onboarding_submissions only if still editable (skip Approved docs to avoid PERMISSION_DENIED - #568)
                 try {
                     const empData = resolved?.data as any;
                     const subId = empData?.submissionId || resolved?.ref?.id || userId;
                     if (subId) {
                         const subRef = doc(db, 'onboarding_submissions', subId);
                         const subSnap = await getDoc(subRef);
-                        if (subSnap.exists()) {
+                        if (subSnap.exists() && subSnap.data()?.status !== 'Approved') {
                             await updateDoc(subRef, { profilePhotoURL: downloadURL });
                         }
                     }
@@ -121,7 +121,7 @@ const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
                     if (!qSnap.empty) {
                         await updateDoc(qSnap.docs[0].ref, { profilePhotoURL: downloadURL });
                     } else {
-                        await setDoc(targetRef, { profilePhotoURL: downloadURL }, { merge: true });
+                        console.warn(`[ProfileAvatar] No staff_accounts doc found for "${userId}"; skipping stub creation.`);
                     }
                 }
             } else {

@@ -20,19 +20,58 @@ import { logSystemAction } from './auditService';
 import log from '../utils/logger';
 
 const BGV_COLLECTION = 'bgv_records';
+const FINAL_BGV_STATUSES = new Set(['completed', 'failed', 'rejected', 'verified', 'cleared']);
+
+const sanitizeBgvId = (raw: string): string => String(raw || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+
+const chunkSiteIds = (siteIds: string[], size = 30): string[][] => {
+  const chunks: string[][] = [];
+  for (let i = 0; i < siteIds.length; i += size) {
+    chunks.push(siteIds.slice(i, i + size));
+  }
+  return chunks;
+};
 
 /**
  * Subscribe in real time to all BGV records.
+ * #497: Chunks allowedSiteIds in slices of 30 with consistent createdAt DESC ordering.
  */
 export const subscribeToBgvRecords = (callback: (records: BgvRecord[]) => void, allowedSiteIds?: string[]) => {
   if (allowedSiteIds !== undefined && allowedSiteIds.length === 0) {
     callback([]);
     return () => {};
   }
-  let q = query(collection(db, BGV_COLLECTION), orderBy('createdAt', 'desc'), limit(500));
   if (allowedSiteIds && allowedSiteIds.length > 0) {
-    q = query(collection(db, BGV_COLLECTION), where('siteId', 'in', allowedSiteIds.slice(0, 30)), limit(500));
+    const chunks = chunkSiteIds(allowedSiteIds, 30);
+    const perChunk = new Map<number, BgvRecord[]>();
+    const emitMerged = () => {
+      const combined = Array.from(perChunk.values()).flat();
+      const unique = Array.from(new Map(combined.map(r => [r.id, r])).values())
+        .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
+        .slice(0, 500);
+      callback(unique);
+    };
+    const unsubs = chunks.map((chunk, idx) => {
+      const q = query(
+        collection(db, BGV_COLLECTION),
+        where('siteId', 'in', chunk),
+        orderBy('createdAt', 'desc'),
+        limit(500)
+      );
+      return onSnapshot(q, (snapshot) => {
+        const chunkRecords: BgvRecord[] = [];
+        snapshot.forEach(docSnap => {
+          chunkRecords.push({ id: docSnap.id, ...docSnap.data() } as BgvRecord);
+        });
+        perChunk.set(idx, chunkRecords);
+        emitMerged();
+      }, (err) => {
+        log.error(`Failed to subscribe to BGV records (chunk ${idx}):`, err);
+      });
+    });
+    return () => unsubs.forEach(u => u());
   }
+  const q = query(collection(db, BGV_COLLECTION), orderBy('createdAt', 'desc'), limit(500));
   return onSnapshot(q, (snapshot) => {
     const records: BgvRecord[] = [];
     snapshot.forEach(docSnap => {
@@ -133,9 +172,12 @@ export const syncBgvCandidates = async (
   existingRecords: BgvRecord[],
   passedEmployees?: FirestoreEmployee[],
   extractedFieldIds?: string[],
-  formSections?: FormSection[]
+  formSections?: FormSection[],
+  scopedSiteIds?: string[]
 ): Promise<number> => {
-  const bgvSites = sites.filter(s => s && s.requiresBgv === true);
+  if (scopedSiteIds !== undefined && scopedSiteIds.length === 0) return 0;
+  const scopedSet = scopedSiteIds ? new Set(scopedSiteIds) : null;
+  const bgvSites = sites.filter(s => s && s.requiresBgv === true && (!scopedSet || scopedSet.has(s.id)));
   if (bgvSites.length === 0) return 0;
 
   const bgvSiteIds = new Set(bgvSites.map(s => s.id));
@@ -150,18 +192,32 @@ export const syncBgvCandidates = async (
   let employeesList: any[] = passedEmployees || [];
   if (employeesList.length === 0) {
     try {
-      // Query both active and relieved/inactive employees so existing BGV records get relieved-status updates (UDF-AUD-281, UDF-AUD-455)
-      const qActive = query(collection(db, 'employees'), where('isActive', '==', true), limit(1000));
-      const qRelieved = query(collection(db, 'employees'), where('isRelieved', '==', true), limit(1000));
-      const [activeSnap, relievedSnap] = await Promise.all([
-        getDocs(qActive),
-        getDocs(qRelieved).catch(() => ({ docs: [] } as any))
-      ]);
       const seenEmp = new Map<string, any>();
-      activeSnap.docs.forEach((d: any) => seenEmp.set(d.id, { id: d.id, ...d.data() }));
-      relievedSnap.docs.forEach((d: any) => {
-        if (!seenEmp.has(d.id)) seenEmp.set(d.id, { id: d.id, ...d.data() });
-      });
+      if (scopedSiteIds && scopedSiteIds.length > 0) {
+        // #589: Query only the caller's authorized BGV sites (never full-collection scan)
+        const chunks = chunkSiteIds(Array.from(bgvSiteIds), 30);
+        const snaps = await Promise.all(
+          chunks.flatMap(chunk => [
+            getDocs(query(collection(db, 'employees'), where('currentSiteId', 'in', chunk), where('isActive', '==', true), limit(1000))),
+            getDocs(query(collection(db, 'employees'), where('currentSiteId', 'in', chunk), where('isRelieved', '==', true), limit(1000))).catch(() => ({ docs: [] } as any))
+          ])
+        );
+        snaps.forEach(snap => snap.docs.forEach((d: any) => {
+          if (!seenEmp.has(d.id)) seenEmp.set(d.id, { id: d.id, ...d.data() });
+        }));
+      } else {
+        // Query both active and relieved/inactive employees so existing BGV records get relieved-status updates (UDF-AUD-281, UDF-AUD-455)
+        const qActive = query(collection(db, 'employees'), where('isActive', '==', true), limit(1000));
+        const qRelieved = query(collection(db, 'employees'), where('isRelieved', '==', true), limit(1000));
+        const [activeSnap, relievedSnap] = await Promise.all([
+          getDocs(qActive),
+          getDocs(qRelieved).catch(() => ({ docs: [] } as any))
+        ]);
+        activeSnap.docs.forEach((d: any) => seenEmp.set(d.id, { id: d.id, ...d.data() }));
+        relievedSnap.docs.forEach((d: any) => {
+          if (!seenEmp.has(d.id)) seenEmp.set(d.id, { id: d.id, ...d.data() });
+        });
+      }
       employeesList = Array.from(seenEmp.values());
     } catch (err) {
       log.error('Failed to fetch employees for BGV sync:', err);
@@ -276,7 +332,7 @@ export const syncBgvCandidates = async (
     if (!matchedSite) continue;
 
     if (!existingMap.has(docId) && !existingMap.has(badgeId)) {
-      const recordId = `BGV-${badgeId || docId}`;
+      const recordId = `BGV-${sanitizeBgvId(badgeId || docId)}`;
       const newRecord: BgvRecord = {
         id: recordId,
         employeeId: badgeId,
@@ -309,8 +365,9 @@ export const syncBgvCandidates = async (
       }
     } else {
       // Existing record: refresh customFields and populate any missing essentials (UDF-AUD-281)
+      // #574: Never overwrite finalized BGV records during candidate sync
       const existing = existingMap.get(docId) || existingMap.get(badgeId);
-      if (existing) {
+      if (existing && !FINAL_BGV_STATUSES.has(String(existing.status || '').toLowerCase())) {
         try {
           const updates: any = {
             customFields: customFields,
@@ -379,7 +436,8 @@ export const vendorSubmitBgvReport = async (
   vendorNotes?: string
 ) => {
   const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const storagePath = await uploadFile(file, `employees/${employeeId}/bgv`, `${Date.now()}_${cleanName}`);
+  const safeEmpId = sanitizeBgvId(employeeId);
+  const storagePath = await uploadFile(file, `employees/${safeEmpId}/bgv`, `${Date.now()}_${cleanName}`);
 
   const refDoc = doc(db, BGV_COLLECTION, recordId);
   const updates: Partial<BgvRecord> = {
@@ -437,7 +495,8 @@ export const staffDirectCompleteBgv = async (
   notes?: string
 ) => {
   const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const storagePath = await uploadFile(file, `employees/${employeeId}/bgv`, `${Date.now()}_${cleanName}`);
+  const safeEmpId = sanitizeBgvId(employeeId);
+  const storagePath = await uploadFile(file, `employees/${safeEmpId}/bgv`, `${Date.now()}_${cleanName}`);
 
   // Server-enforced approval and atomic employee sync (UDF-AUD-163)
   const completeFn = httpsCallable<{

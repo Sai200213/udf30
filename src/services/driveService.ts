@@ -6,18 +6,27 @@ import { httpsCallable } from 'firebase/functions';
 import { functions } from '../firebase/config';
 import log from "@/src/utils/logger";
 
+const isValidDriveRecordId = (id: string): boolean => /^[a-zA-Z0-9_-]{3,128}$/.test(id);
+
 export const renameEmployeeFolder = async (oldName: string, newName: string, recordId?: string): Promise<void> => {
     log.log(`[DRIVE_SERVICE] Renaming folder: ${oldName} -> ${newName} (server-managed).`);
-    const resolvedId = recordId || newName.split(' - ')[0]?.trim() || newName;
-    if (!resolvedId) return;
-    await syncEmployeeToGoogleDrive(resolvedId, 'employee');
+    // #597: Require explicit valid recordId or safely validated extracted prefix (no slashes or whitespace)
+    const candidate = (recordId || newName.split(' - ')[0] || '').trim();
+    if (!isValidDriveRecordId(candidate)) {
+        log.warn(`[DRIVE_SERVICE] Skipping rename sync due to invalid recordId: "${candidate}"`);
+        return;
+    }
+    await syncEmployeeToGoogleDrive(candidate, 'employee');
 };
 
 export const approveEmployeeFolder = async (oldFolderName: string, newFolderName: string, recordId?: string): Promise<void> => {
     log.log(`[DRIVE_SERVICE] Approve folder: ${oldFolderName} -> ${newFolderName}`);
-    const resolvedId = recordId || (newFolderName ? newFolderName.split(' - ')[0]?.trim() || newFolderName : '');
-    if (!resolvedId) return;
-    await syncEmployeeToGoogleDrive(resolvedId, 'employee');
+    const candidate = (recordId || (newFolderName ? newFolderName.split(' - ')[0] : '') || '').trim();
+    if (!isValidDriveRecordId(candidate)) {
+        log.warn(`[DRIVE_SERVICE] Skipping approve sync due to invalid recordId: "${candidate}"`);
+        return;
+    }
+    await syncEmployeeToGoogleDrive(candidate, 'employee');
 };
 
 export const createEmployeeFolder = async (employeeName: string, uniqueId: string): Promise<void> => {

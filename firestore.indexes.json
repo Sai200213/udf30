@@ -264,6 +264,31 @@
             ]
         },
         {
+            "collectionGroup": "resignations",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "status", "order": "ASCENDING" },
+                { "fieldPath": "submissionDate", "order": "DESCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "resignations",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "siteId", "order": "ASCENDING" },
+                { "fieldPath": "submissionDate", "order": "DESCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "resignations",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "status", "order": "ASCENDING" },
+                { "fieldPath": "siteId", "order": "ASCENDING" },
+                { "fieldPath": "submissionDate", "order": "DESCENDING" }
+            ]
+        },
+        {
             "collectionGroup": "onboarding_submissions",
             "queryScope": "COLLECTION",
             "fields": [
@@ -351,6 +376,14 @@
             "queryScope": "COLLECTION",
             "fields": [
                 { "fieldPath": "status", "order": "ASCENDING" },
+                { "fieldPath": "siteId", "order": "ASCENDING" },
+                { "fieldPath": "timestamp", "order": "DESCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "onboarding_submissions",
+            "queryScope": "COLLECTION",
+            "fields": [
                 { "fieldPath": "siteId", "order": "ASCENDING" },
                 { "fieldPath": "timestamp", "order": "DESCENDING" }
             ]
@@ -525,6 +558,14 @@
             "fields": [
                 { "fieldPath": "siteId", "order": "ASCENDING" },
                 { "fieldPath": "createdAt", "order": "DESCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "recycle_bin",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "siteId", "order": "ASCENDING" },
+                { "fieldPath": "deletedAt", "order": "DESCENDING" }
             ]
         }
     ],

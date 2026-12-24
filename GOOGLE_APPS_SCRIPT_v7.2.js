@@ -138,16 +138,20 @@ function verifyViaApi(idToken) {
     
     var isSuperAdmin = false;
     var isStaff = false;
+    var sitesManagedList = [];
+    var fromStaffAccounts = false;
     try {
-      // 🛡️ Check staff_accounts collection first (UDF-AUD-13, UDF-AUD-197)
+      // Check staff_accounts collection first (UDF-AUD-13, UDF-AUD-197, #529)
       var firestoreUrl = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID + "/databases/(default)/documents/staff_accounts/" + uid;
       var firestoreResponse = UrlFetchApp.fetch(firestoreUrl, {
         method: "get",
         headers: { "Authorization": "Bearer " + idToken },
         muteHttpExceptions: true
       });
-      // Fallback to legacy users collection if not found in staff_accounts
-      if (firestoreResponse.getResponseCode() !== 200) {
+      if (firestoreResponse.getResponseCode() === 200) {
+        fromStaffAccounts = true;
+      } else {
+        // Fallback to legacy users collection if not found in staff_accounts
         firestoreUrl = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID + "/databases/(default)/documents/users/" + uid;
         firestoreResponse = UrlFetchApp.fetch(firestoreUrl, {
           method: "get",
@@ -159,7 +163,8 @@ function verifyViaApi(idToken) {
         var userDoc = JSON.parse(firestoreResponse.getContentText());
         var isDisabled = userDoc.fields && userDoc.fields.isDisabled && userDoc.fields.isDisabled.booleanValue === true;
         var isActive = userDoc.fields && userDoc.fields.isActive ? userDoc.fields.isActive.booleanValue !== false : true;
-        if (isDisabled || !isActive) {
+        var isDeleted = !!(userDoc.fields && userDoc.fields.deletedAt && (userDoc.fields.deletedAt.stringValue || userDoc.fields.deletedAt.timestampValue));
+        if (isDisabled || !isActive || isDeleted) {
           return { isValid: false, error: "ACCOUNT_DISABLED" };
         }
         var roleId = userDoc.fields && userDoc.fields.roleId && userDoc.fields.roleId.stringValue;
@@ -168,6 +173,10 @@ function verifyViaApi(idToken) {
         isSuperAdmin = (!isDisabled && (roleId === 'role-super-admin' || roleId === 'super-admin' || userType === 'SuperAdmin'));
         if (!isSuperAdmin && roleId && restrictedRoles.indexOf(roleId) !== -1) {
           return { isValid: false, error: "ROLE_RESTRICTED" };
+        }
+
+        if (userDoc.fields && userDoc.fields.sitesManaged) {
+          sitesManagedList = extractStringArrayField(userDoc.fields.sitesManaged);
         }
 
         var permsMap = {};
@@ -192,11 +201,12 @@ function verifyViaApi(idToken) {
           }
         }
 
-        isStaff = !isDisabled && isActive && (isSuperAdmin || userType === 'Admin' || userType === 'Staff');
+        // #529: Accept active staff_accounts docs even when legacy `type` field is absent
+        isStaff = !isDisabled && isActive && !isDeleted && (isSuperAdmin || fromStaffAccounts || userType === 'Admin' || userType === 'Staff');
       }
     } catch (err) {}
     
-    return { isValid: true, uid: uid, isSuperAdmin: isSuperAdmin, isStaff: isStaff, permissions: permsMap || {} };
+    return { isValid: true, uid: uid, isSuperAdmin: isSuperAdmin, isStaff: isStaff, permissions: permsMap || {}, sitesManaged: sitesManagedList };
   } catch(e) { return { isValid: false }; }
 }
 
@@ -248,6 +258,26 @@ function doPost(e) {
         }
       } else if (!hasDrivePermission(authInfo, actionPermissionsMap[data.action])) {
         return reply({ success: false, error: "Forbidden: Insufficient Drive permission for action '" + data.action + "'" });
+      }
+      // #528: Enforce sitesManaged verification for non-global staff on site-linked Drive actions
+      if (!authInfo.isSuperAdmin && data.action !== 'submit_to_form') {
+        var pMap = authInfo.permissions || {};
+        var hasGlobalDriveScope = pMap['EMPLOYEES_VIEW_SCOPE_ALL'] === true || pMap['SUBMISSIONS_VIEW_SCOPE_ALL'] === true || pMap['MANAGE_ALL_SITES'] === true;
+        if (!hasGlobalDriveScope) {
+          var targetIdForScope = data.uniqueId || (data.oldFolderName ? String(data.oldFolderName).split(' - ')[0].trim() : '');
+          if (!targetIdForScope) {
+            return reply({ success: false, error: "Forbidden: Missing target ID for site-scope verification." });
+          }
+          var sEmp = getFirestoreDocRest(data.token, "employees", targetIdForScope);
+          var sSub = sEmp ? null : getFirestoreDocRest(data.token, "onboarding_submissions", targetIdForScope);
+          var sDoc = sEmp || sSub;
+          var sFields = (sDoc && sDoc.fields) ? sDoc.fields : {};
+          var docSiteId = (sFields.currentSiteId && sFields.currentSiteId.stringValue) || (sFields.siteId && sFields.siteId.stringValue) || '';
+          var managed = authInfo.sitesManaged || [];
+          if (!sDoc || !docSiteId || managed.indexOf(docSiteId) === -1) {
+            return reply({ success: false, error: "Forbidden: Target record is outside your assigned sites." });
+          }
+        }
       }
     }
 
@@ -303,14 +333,24 @@ function doPost(e) {
     return reply({ success: false, error: "Invalid action or missing parameters" });
     
   } catch (error) {
+    // #530: Log internal details server-side and return a generic error message to clients
     Logger.log("Critical Error: " + error.toString());
-    return reply({ success: false, error: error.toString() });
+    return reply({ success: false, error: "An internal error occurred while processing the Drive request." });
   }
 }
 
 // --- FILE UPLOAD LOGIC ---
 
 function handleUpload(data) {
+  // #530: Allowlist safe document and image file extensions
+  var safeFilename = sanitizeDriveSegment(data.filename || "document") || "document";
+  var dotIdx = safeFilename.lastIndexOf('.');
+  var ext = dotIdx !== -1 ? safeFilename.slice(dotIdx + 1).toLowerCase() : '';
+  var allowedExts = ['pdf', 'jpg', 'jpeg', 'png', 'webp'];
+  if (!ext || allowedExts.indexOf(ext) === -1) {
+    return reply({ success: false, error: "File type not permitted. Allowed extensions: pdf, jpg, jpeg, png, webp." });
+  }
+
   var root = DriveApp.getFolderById(ROOT_FOLDER_ID);
   var safeUniqueId = sanitizeDriveSegment(data.uniqueId);
   var safeEmpName = sanitizeDriveSegment(data.employeeName) || "Employee";
@@ -331,7 +371,6 @@ function handleUpload(data) {
     return reply({ success: false, error: "File exceeds 10MB limit" });
   }
   var decoded = Utilities.base64Decode(base64Data);
-  var safeFilename = sanitizeDriveSegment(data.filename || "document") || "document";
   var blob = Utilities.newBlob(decoded, "application/octet-stream", safeFilename);
   
   var file = targetFolder.createFile(blob);

@@ -712,26 +712,29 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
         });
       }
 
-      // 2. Safely unassign links ONLY if mode is 'clean-links' (UDF-AUD-66)
+      // 2. Safely unassign links ONLY if mode is 'clean-links' (UDF-AUD-66 / #590)
       if (mode === 'clean-links') {
         if (deleteLinks.sites.length > 0) {
           try {
             const sitesDocRef = doc(db, SETTINGS_COLLECTION, 'sites');
-            const sitesSnap = await getDoc(sitesDocRef);
-            if (sitesSnap.exists()) {
+            let updatedSitesResult: Site[] | null = null;
+            await runTransaction(db, async (tx) => {
+              const sitesSnap = await tx.get(sitesDocRef);
+              if (!sitesSnap.exists()) return;
               const allSites: Site[] = sitesSnap.data().sites || [];
               const updated = allSites.map(site => {
-                let sSupervisorIds = Array.isArray(site.supervisorIds) ? site.supervisorIds.filter(id => id !== staffToDelete) : [];
-                let sSupervisorId = site.supervisorId === staffToDelete ? (sSupervisorIds[0] || '') : site.supervisorId;
+                const sSupervisorIds = Array.isArray(site.supervisorIds) ? site.supervisorIds.filter(id => id !== staffToDelete) : [];
+                const sSupervisorId = site.supervisorId === staffToDelete ? (sSupervisorIds[0] || '') : site.supervisorId;
                 return {
                   ...site,
                   supervisorId: sSupervisorId,
                   supervisorIds: sSupervisorIds
                 };
               });
-              await updateDoc(sitesDocRef, { sites: updated });
-              if (setSites) setSites(updated);
-            }
+              tx.update(sitesDocRef, { sites: updated });
+              updatedSitesResult = updated;
+            });
+            if (updatedSitesResult && setSites) setSites(updatedSitesResult);
           } catch (e) {
             console.warn('Could not clean site supervisor links:', e);
           }
@@ -739,13 +742,15 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
 
         if (deleteLinks.employeeCount > 0) {
           try {
-            const empQ = query(collection(db, 'employees'), where('supervisorId', '==', staffToDelete), limit(450));
-            const empSnap = await getDocs(empQ);
-            const batch = writeBatch(db);
-            empSnap.forEach(d => {
-              batch.update(d.ref, { supervisorId: '' });
-            });
-            await batch.commit();
+            // #590: Loop paginated batches until all matching employees are cleared (no 450-doc cutoff)
+            while (true) {
+              const empSnap = await getDocs(query(collection(db, 'employees'), where('supervisorId', '==', staffToDelete), limit(450)));
+              if (empSnap.empty) break;
+              const batch = writeBatch(db);
+              empSnap.forEach(d => batch.update(d.ref, { supervisorId: '' }));
+              await batch.commit();
+              if (empSnap.size < 450) break;
+            }
           } catch (e) {
             console.warn('Could not clean employee supervisor links:', e);
           }
@@ -753,38 +758,29 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
 
         if (deleteLinks.submissionCount > 0) {
           try {
-            const subQ = query(collection(db, 'onboarding_submissions'), where('assignedStaffId', '==', staffToDelete), limit(450));
-            const subSnap = await getDocs(subQ);
-            const batch = writeBatch(db);
-            subSnap.forEach(d => {
-              batch.update(d.ref, { assignedStaffId: '' });
-            });
-            await batch.commit();
+            while (true) {
+              const subSnap = await getDocs(query(collection(db, 'onboarding_submissions'), where('assignedStaffId', '==', staffToDelete), limit(450)));
+              if (subSnap.empty) break;
+              const batch = writeBatch(db);
+              subSnap.forEach(d => batch.update(d.ref, { assignedStaffId: '' }));
+              await batch.commit();
+              if (subSnap.size < 450) break;
+            }
           } catch (e) {
             console.warn('Could not clean onboarding submissions links:', e);
           }
         }
       }
 
-      // 3. Handle Firebase Authentication user status or permanent purge
+      // 3. Handle Firebase Authentication user status or permanent purge (#565: surface server errors — no silent client deleteDoc fallback!)
       if (permanentAuthPurge) {
-        try {
-          await deleteStaffUser(staffToDelete);
-        } catch (authDelErr: any) {
-          console.warn("deleteStaffUser Cloud Function warning:", authDelErr);
-        }
+        await deleteStaffUser(staffToDelete);
       } else {
-        // Disable account in staffService (preserve Auth account for Recycle Bin retention/restore)
-        try {
-          await setStaffUserStatus(staffToDelete, true);
-        } catch (cfErr: any) {
-          console.warn("setStaffUserStatus Cloud Function warning:", cfErr);
-        }
+        await setStaffUserStatus(staffToDelete, true);
+        // Clean up active staff_accounts document only after server disable succeeds
+        await deleteDoc(doc(db, 'staff_accounts', staffToDelete)).catch(() => {});
+        await deleteDoc(doc(db, 'users', staffToDelete)).catch(() => {});
       }
-
-      // Clean up active staff_accounts document so they don't appear in active staff list
-      await deleteDoc(doc(db, 'staff_accounts', staffToDelete)).catch(() => {});
-      await deleteDoc(doc(db, 'users', staffToDelete)).catch(() => {});
 
       const deletedStaffCopy = staffObj ? { ...staffObj } : null;
       setStaffUsers(prev => prev.filter(s => s.id !== staffToDelete));

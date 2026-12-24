@@ -158,7 +158,7 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
         )}
       </div>
 
-      <div className="bg-white shadow-md rounded-lg overflow-hidden border border-gray-200">
+      <div className="bg-white shadow-md rounded-lg overflow-x-auto border border-gray-200">
         <table className="min-w-full divide-y divide-gray-200">
           <thead className="bg-gray-50">
             <tr>
@@ -338,7 +338,7 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
                               onChange={e => setRevertTargetLevel(Number(e.target.value))}
                             >
                               {config?.levels.map(l => {
-                                const roleAssigned = isRoleAssignedToSite(l.roleId, site, staffUsers, roles);
+                                const roleAssigned = isRoleAssignedToSite(l.roleId, site, staffUsers, roles, Permission.ACCOUNT_UPDATES_VIEW_SCOPE_ALL);
                                 const isLastLevel = l.level === config.levels[config.levels.length - 1].level;
                                 const suffix = (roleAssigned || isLastLevel) ? '' : ' (No staff assigned)';
                                 return (

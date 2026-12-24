@@ -1,45 +1,55 @@
 import { Site, StaffUser, WorkflowConfig, ApprovalLevel, Role, Permission } from '../../types';
 
+const MODULE_SCOPE_PERMISSION_MAP: Record<WorkflowConfig['moduleId'], Permission> = {
+  LEAVES: Permission.LEAVES_VIEW_SCOPE_ALL,
+  ACCOUNT_UPDATES: Permission.ACCOUNT_UPDATES_VIEW_SCOPE_ALL,
+  RESIGNATIONS: Permission.RESIGNATIONS_VIEW_SCOPE_ALL,
+  SUBMISSIONS: Permission.SUBMISSIONS_VIEW_SCOPE_ALL,
+};
+
 /**
- * Checks if a specific role is assigned to supervise a site or has global approval authority.
+ * Checks if a specific role is assigned to supervise a site or has global approval authority
+ * for the specified module scope permission (honoring individual staff permissionOverrides).
+ * #583: Never leaks unrelated *_VIEW_SCOPE_ALL permissions across approval workflows.
  */
 export function isRoleAssignedToSite(
   roleId: string,
   site: Site | undefined,
   staffUsers: StaffUser[],
-  roles?: Role[]
+  roles?: Role[],
+  scopePermission?: Permission
 ): boolean {
   if (!site) return false;
-  
-  // 1. Check if the role itself has company-wide scope permission in the Roles & Permissions tab
-  if (roles && roles.length > 0) {
-    const roleObj = roles.find(r => r.id === roleId);
-    if (roleObj) {
-      if (roleObj.isDisabled) {
-        return false;
+
+  const isStaffActive = (u: StaffUser) =>
+    !u.isDisabled && (u as any).status !== 'Inactive' && !(u as any).deletedAt;
+
+  // 1. Check module-specific company-wide scope permission (honoring individual permissionOverrides)
+  if (scopePermission) {
+    const roleObj = roles?.find(r => r.id === roleId);
+    if (roleObj && roleObj.isDisabled) {
+      return false;
+    }
+    const roleHasScope = Boolean(roleObj?.permissions?.includes(scopePermission));
+    const hasScopedActiveStaff = staffUsers.some(u => {
+      if (u.roleId !== roleId || !isStaffActive(u)) return false;
+      const overrides = (u as any).permissionOverrides;
+      if (overrides && overrides[scopePermission] !== undefined) {
+        return Boolean(overrides[scopePermission]);
       }
-      const hasGlobalScope = roleObj.permissions?.includes(Permission.SUBMISSIONS_VIEW_SCOPE_ALL) ||
-        roleObj.permissions?.includes(Permission.EMPLOYEES_VIEW_SCOPE_ALL) ||
-        roleObj.permissions?.includes(Permission.LEAVES_VIEW_SCOPE_ALL) ||
-        roleObj.permissions?.includes(Permission.ACCOUNT_UPDATES_VIEW_SCOPE_ALL) ||
-        roleObj.permissions?.includes(Permission.RESIGNATIONS_VIEW_SCOPE_ALL);
-      if (hasGlobalScope) {
-        // Must ensure there is at least one active, non-deleted staff user who holds this role (UDF-AUD-145)
-        const hasActiveStaff = staffUsers.some(u => u.roleId === roleId && !u.isDisabled && (u as any).status !== 'Inactive' && !(u as any).deletedAt);
-        if (hasActiveStaff) {
-          return true;
-        }
-      }
+      return roleHasScope;
+    });
+    if (hasScopedActiveStaff) {
+      return true;
     }
   }
 
-  // 2. Check if any staff user with this role is assigned to this site, OR is an all-sites staff member
+  // 2. Check if any active staff user with this role is explicitly assigned to this site
   return staffUsers.some(u => {
-    if (u.roleId !== roleId || u.isDisabled || (u as any).status === 'Inactive' || (u as any).deletedAt) return false;
+    if (u.roleId !== roleId || !isStaffActive(u)) return false;
 
-    // Explicitly supervising or managing this site (checks single supervisor, multi-supervisors, or staff's sitesManaged)
     if (
-      site.supervisorId === u.id || 
+      site.supervisorId === u.id ||
       (Array.isArray((site as any).supervisorIds) && (site as any).supervisorIds.includes(u.id)) ||
       (u.sitesManaged && u.sitesManaged.includes(site.id))
     ) {
@@ -52,7 +62,7 @@ export function isRoleAssignedToSite(
 
 /**
  * Calculates the effective approval level for a request.
- * If a lower workflow level has no role assigned to the site, 
+ * If a lower workflow level has no role assigned to the site,
  * it checks the next level, and so on.
  */
 export function getEffectiveApprovalLevel(
@@ -60,12 +70,14 @@ export function getEffectiveApprovalLevel(
   site: Site | undefined,
   config: WorkflowConfig | undefined,
   staffUsers: StaffUser[],
-  roles?: Role[]
+  roles?: Role[],
+  scopePermission?: Permission
 ): number {
   if (!config || !config.levels || config.levels.length === 0) {
     return currentLevel;
   }
 
+  const resolvedScopePerm = scopePermission || MODULE_SCOPE_PERMISSION_MAP[config.moduleId];
   const sortedLevels = [...config.levels].sort((a, b) => a.level - b.level);
   const maxLevel = sortedLevels[sortedLevels.length - 1].level;
 
@@ -82,8 +94,8 @@ export function getEffectiveApprovalLevel(
       continue;
     }
 
-    // Check if there is any staff user supervising the site with this level's role or with global scope
-    const isAssigned = isRoleAssignedToSite(levelConfig.roleId, site, staffUsers, roles);
+    // Check if there is any staff user supervising the site with this level's role or module-specific global scope
+    const isAssigned = isRoleAssignedToSite(levelConfig.roleId, site, staffUsers, roles, resolvedScopePerm);
     if (isAssigned) {
       return level;
     }

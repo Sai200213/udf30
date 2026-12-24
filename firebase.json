@@ -47,6 +47,10 @@
               "value": "camera=(self), microphone=(), geolocation=(self)"
             },
             {
+              "key": "Strict-Transport-Security",
+              "value": "max-age=31536000; includeSubDomains"
+            },
+            {
               "key": "Cache-Control",
               "value": "no-cache, no-store, must-revalidate"
             }
@@ -139,7 +143,7 @@
           ]
         },
         {
-          "source": "**/@(sw.js|sw-v2.js|registerSW.js|workbox-*.js|index.html|version.json)",
+          "source": "**/@(sw.js|sw-v2.js|registerSW.js|workbox-*.js|origin-guard.js|index.html|version.json)",
           "headers": [
             {
               "key": "Cache-Control",
@@ -182,6 +186,10 @@
         {
           "source": "/api/claimGuestDraftForGoogleServer",
           "function": "claimGuestDraftForGoogleServer"
+        },
+        {
+          "source": "/api/createCorrectionRequestServer",
+          "function": "createCorrectionRequestServer"
         },
         {
           "source": "/api/hashCandidatePasswordServer",
@@ -491,6 +499,10 @@
               "value": "camera=(self), microphone=(), geolocation=(self)"
             },
             {
+              "key": "Strict-Transport-Security",
+              "value": "max-age=31536000; includeSubDomains"
+            },
+            {
               "key": "Cache-Control",
               "value": "no-cache, no-store, must-revalidate"
             },
@@ -519,7 +531,7 @@
           ]
         },
         {
-          "source": "**/@(sw.js|sw-v2.js|registerSW.js|workbox-*.js|index.html|version.json)",
+          "source": "**/@(sw.js|sw-v2.js|registerSW.js|workbox-*.js|origin-guard.js|index.html|version.json)",
           "headers": [
             {
               "key": "Cache-Control",
@@ -562,6 +574,10 @@
         {
           "source": "/api/claimGuestDraftForGoogleServer",
           "function": "claimGuestDraftForGoogleServer"
+        },
+        {
+          "source": "/api/createCorrectionRequestServer",
+          "function": "createCorrectionRequestServer"
         },
         {
           "source": "/api/hashCandidatePasswordServer",
@@ -871,6 +887,10 @@
               "value": "camera=(self), microphone=(), geolocation=(self)"
             },
             {
+              "key": "Strict-Transport-Security",
+              "value": "max-age=31536000; includeSubDomains"
+            },
+            {
               "key": "Cache-Control",
               "value": "no-cache, no-store, must-revalidate"
             },
@@ -899,7 +919,7 @@
           ]
         },
         {
-          "source": "**/@(sw.js|sw-v2.js|registerSW.js|workbox-*.js|index.html|version.json)",
+          "source": "**/@(sw.js|sw-v2.js|registerSW.js|workbox-*.js|origin-guard.js|index.html|version.json)",
           "headers": [
             {
               "key": "Cache-Control",
@@ -942,6 +962,10 @@
         {
           "source": "/api/claimGuestDraftForGoogleServer",
           "function": "claimGuestDraftForGoogleServer"
+        },
+        {
+          "source": "/api/createCorrectionRequestServer",
+          "function": "createCorrectionRequestServer"
         },
         {
           "source": "/api/hashCandidatePasswordServer",

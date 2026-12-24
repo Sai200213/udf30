@@ -1,5 +1,6 @@
 import { SubmittedFormData, FormSection } from '../types';
 import { getApplicantName } from './formDataHelper';
+import { logSystemAction } from '../src/services/auditService';
 import * as XLSX from 'xlsx';
 
 export const exportEmployeesToCSV = (
@@ -20,7 +21,12 @@ export const exportEmployeesToCSV = (
     };
 
     const isSensitiveField = (label: string) => {
-        const sensitiveKeywords = ['mobile', 'phone', 'email', 'bank', 'account', 'aadhaar', 'aadhar', 'pan', 'ifsc', 'uan', 'epfo', 'esic', 'salary', 'ctc', 'amount'];
+        const sensitiveKeywords = [
+            'mobile', 'phone', 'whatsapp', 'email', 'bank', 'account',
+            'aadhaar', 'aadhar', 'adhar', 'pan', 'ifsc', 'uan', 'epfo',
+            'esic', 'esi', 'pf', 'dob', 'birth', 'address', 'passport',
+            'voter', 'license', 'licence', 'salary', 'ctc', 'amount'
+        ];
         return sensitiveKeywords.some(k => label.toLowerCase().includes(k));
     };
 
@@ -31,10 +37,8 @@ export const exportEmployeesToCSV = (
             val = val.url || val.storagePath || val.driveUrl || val.name || '';
         }
         let strVal = String(val);
-        // SECURITY: Prevent CSV/Excel Formula Injection (CWE-1236)
-        // If the cell value begins with =, +, -, @, \t, or \r, spreadsheet apps execute it as a formula.
-        // Prefixing with a single quote (') tells Excel to treat it strictly as literal text.
-        if (/^[=+\-@\t\r]/.test(strVal)) {
+        // SECURITY: Prevent CSV/Excel Formula Injection (CWE-1236) including leading whitespace/newlines (#588)
+        if (/^[\s\t\r\n]*[=+\-@]/.test(strVal) || /^[\t\r]/.test(strVal)) {
             strVal = `'${strVal}`;
         }
         return strVal;
@@ -56,7 +60,7 @@ export const exportEmployeesToCSV = (
         section.fields.forEach(field => {
             if (!['employeeId', 'siteId'].includes(field.id) && isVisible(field.id)) {
                 dynamicFields.push({ id: field.id, label: field.label });
-                headers.push(field.label);
+                headers.push(sanitizeExcelCell(field.label));
             }
         });
     });
@@ -130,4 +134,5 @@ export const exportEmployeesToCSV = (
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+    logSystemAction('EXPORT', 'EMPLOYEES', `Exported ${employees.length} employee record(s) to Excel (sensitive fields ${canViewSensitive ? 'visible' : 'masked'}).`).catch(() => {});
 };

@@ -70,21 +70,14 @@ service cloud.firestore {
          (request.time + duration.value(330, 'm')).day());
     }
 
-    // Site visibility — reads sitesManaged from token
+    // #465: Site visibility strictly checks SuperAdmin or assigned sitesManaged (no cross-module *_VIEW_SCOPE_ALL bypass)
     function canStaffViewSite(siteId) {
       return isSuperAdmin() ||
-             hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') ||
-             hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') ||
-             hasPermission('LEAVES_VIEW_SCOPE_ALL') ||
-             hasPermission('ACCOUNT_UPDATES_VIEW_SCOPE_ALL') ||
-             hasPermission('RESIGNATIONS_VIEW_SCOPE_ALL') ||
-             hasPermission('MANAGE_SITES') ||
-             hasPermission('MANAGE_ALL_SITES') ||
              (siteId != null && siteId != '' &&
               request.auth.token.get('sitesManaged', []).hasAny([siteId]));
     }
 
-    // Staff operational permissions for managing employees / submissions
+    // Staff operational permissions for managing employees / submissions (#558: exclude read-only & unrelated workflow permissions)
     function canAdminManageEmployees() {
       return isRegisteredUser() &&
              request.auth.token.get('isDisabled', false) != true && (
@@ -96,7 +89,6 @@ service cloud.firestore {
                  'SUBMISSIONS_EDIT_COMMENTS',
                  'SUBMISSIONS_REVERT_DECISION',
                  'SUBMISSIONS_CREATE_CORRECTION_LINK',
-                 'SUBMISSIONS_VIEW_CORRECTION_LINKS',
                  'SUBMISSIONS_ASSIGN_EMPLOYEE_ID',
                  'EMPLOYEES_MANAGE_DEPLOYMENTS',
                  'EMPLOYEES_MANAGE_CLIENT_IDS',
@@ -107,19 +99,15 @@ service cloud.firestore {
                  'EMPLOYEES_ACTION_RESTORE',
                  'EMPLOYEES_ACTION_RELIEVE',
                  'EMPLOYEES_ACTION_REJOIN',
-                 'ACCOUNT_UPDATES_APPROVE',
-                 'LEAVES_APPROVE',
-                 'RESIGNATIONS_APPROVE',
                  'EMPLOYEES_IMPORT'
                ])
              );
     }
 
+    // #557: Strictly restrict employee & BGV deletion to DELETE_EMPLOYEE (or SuperAdmin)
     function canAdminDeleteEmployees() {
       return isSuperAdmin() ||
-             hasPermission('DELETE_EMPLOYEE') ||
-             hasPermission('DELETE_SUBMISSION') ||
-             hasPermission('SUBMISSIONS_APPROVE');
+             hasPermission('DELETE_EMPLOYEE');
     }
 
     function canAdminCreateEmployees() {
@@ -135,7 +123,8 @@ service cloud.firestore {
     }
 
     function isOwnerOfPortalId(portalId) {
-      return isAuthenticated() && portalId is string && portalId != '' && (
+      // #559: Require registered (non-anonymous), non-disabled user
+      return isRegisteredUser() && request.auth.token.get('isDisabled', false) != true && portalId is string && portalId != '' && (
         portalId == request.auth.uid ||
         (request.auth.token.get('portalId', '') != '' && portalId == request.auth.token.portalId) ||
         (request.auth.token.get('employeeId', '') != '' && portalId == request.auth.token.employeeId) ||
@@ -161,7 +150,8 @@ service cloud.firestore {
     }
 
     function isSelfEmployee(userId, empData) {
-      return isAuthenticated() && (
+      // #559: Require registered (non-anonymous), non-disabled user
+      return isRegisteredUser() && request.auth.token.get('isDisabled', false) != true && (
         request.auth.uid == userId ||
         empData.get('uid', '') == request.auth.uid ||
         empData.get('linkedUid', '') == request.auth.uid ||
@@ -170,7 +160,8 @@ service cloud.firestore {
     }
 
     function isSelfSubmission(subData) {
-      return isAuthenticated() && (
+      // #559: Require registered (non-anonymous), non-disabled user
+      return isRegisteredUser() && request.auth.token.get('isDisabled', false) != true && (
         subData.get('uid', '') == request.auth.uid ||
         subData.get('linkedUid', '') == request.auth.uid ||
         subData.get('ownerUid', '') == request.auth.uid ||
@@ -186,22 +177,36 @@ service cloud.firestore {
     // Form structure, login labels, and public stats are public (needed for onboarding + landing page)
     match /settings/{docId} {
       allow read: if docId in ['public_website', 'public_stats', 'sites', 'form_sections', 'portal_config', 'legacy_claim_config'] || isAuthenticated();
-      allow write: if (isPortalWritable() || isSuperAdmin()) && (
+      // #486 & #488: Direct client writes to settings/sites and settings/roles are restricted strictly to SuperAdmin
+      // (Operational site info edits route through updateSiteInfoServer; prevents privilege/supervisor escalation via triggers)
+      allow create, delete: if (isPortalWritable() || isSuperAdmin()) && (
         isSuperAdmin() || hasPermission('MANAGE_SYSTEM') ||
-        // SITES_EDIT_INFO must route through updateSiteInfoServer so siteId ownership & allowlisted fields are enforced (UDF-AUD-494)
-        (docId == 'sites' && (
-          hasPermission('SITES_MANAGE') ||
-          hasPermission('MANAGE_SITES')
-        )) ||
         (docId == 'workflows' && hasPermission('MANAGE_WORKFLOWS')) ||
         (docId == 'form_sections' && (hasPermission('MANAGE_FORMS') || hasPermission('MANAGE_FORM_SECTIONS'))) ||
-        (docId == 'portal_config' && (hasPermission('MANAGE_SYSTEM') || hasPermission('MANAGE_WORKFLOWS') || hasPermission('BGV_CONFIGURE_FIELDS'))) ||
-        (docId == 'roles' && (isSuperAdmin() || hasPermission('MANAGE_ROLES'))) ||
+        (docId == 'portal_config' && (hasPermission('MANAGE_SYSTEM') || hasPermission('MANAGE_WORKFLOWS'))) ||
         (docId == 'leave_policy' && (hasPermission('MANAGE_LEAVE_TYPES') || hasPermission('LEAVES_APPROVE') || hasPermission('LEAVES_MANAGE_BALANCES'))) ||
         (docId == 'editable_fields' && (hasPermission('MANAGE_SYSTEM') || hasPermission('MANAGE_WORKFLOWS'))) ||
         (docId == 'gamification_rules' && (hasPermission('MANAGE_SYSTEM') || hasPermission('GAMIFICATION_MANAGE'))) ||
         (docId == 'legacy_claim_config' && (hasPermission('MANAGE_SYSTEM') || hasPermission('EMPLOYEES_IMPORT'))) ||
-        (docId == 'public_stats' && (isSuperAdmin() || isAdmin() || hasPermission('MANAGE_SYSTEM')))
+        // #491: Remove bare isAdmin() so branch admins cannot overwrite public website stats
+        (docId == 'public_stats' && (isSuperAdmin() || hasPermission('MANAGE_SYSTEM')))
+      );
+      allow update: if (isPortalWritable() || isSuperAdmin()) && (
+        isSuperAdmin() || hasPermission('MANAGE_SYSTEM') ||
+        (docId == 'workflows' && hasPermission('MANAGE_WORKFLOWS')) ||
+        (docId == 'form_sections' && (hasPermission('MANAGE_FORMS') || hasPermission('MANAGE_FORM_SECTIONS'))) ||
+        (docId == 'portal_config' && (
+          hasPermission('MANAGE_SYSTEM') ||
+          hasPermission('MANAGE_WORKFLOWS') ||
+          // #556: BGV_CONFIGURE_FIELDS may only update bgvConfig & updatedAt
+          (hasPermission('BGV_CONFIGURE_FIELDS') && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['bgvConfig', 'updatedAt']))
+        )) ||
+        (docId == 'leave_policy' && (hasPermission('MANAGE_LEAVE_TYPES') || hasPermission('LEAVES_APPROVE') || hasPermission('LEAVES_MANAGE_BALANCES'))) ||
+        (docId == 'editable_fields' && (hasPermission('MANAGE_SYSTEM') || hasPermission('MANAGE_WORKFLOWS'))) ||
+        (docId == 'gamification_rules' && (hasPermission('MANAGE_SYSTEM') || hasPermission('GAMIFICATION_MANAGE'))) ||
+        (docId == 'legacy_claim_config' && (hasPermission('MANAGE_SYSTEM') || hasPermission('EMPLOYEES_IMPORT'))) ||
+        // #491: Remove bare isAdmin() so branch admins cannot overwrite public website stats
+        (docId == 'public_stats' && (isSuperAdmin() || hasPermission('MANAGE_SYSTEM')))
       );
     }
 
@@ -234,11 +239,13 @@ service cloud.firestore {
                       isSelfEmployee(userId, resource.data) || 
                       (isAuthenticated() && resource.data.get('recruitedBy', '') == request.auth.uid) ||
                       (isAdmin() && (
+                        hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') ||
                         canStaffViewSite(resource.data.get('currentSiteId', resource.data.get('siteId', ''))) ||
                         resource.data.get('assignedSiteIds', []).hasAny(request.auth.token.get('sitesManaged', []))
                       ))
                     ));
       allow list: if (isAdmin() && (
+        hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') ||
         canStaffViewSite(resource.data.get('currentSiteId', resource.data.get('siteId', ''))) ||
         resource.data.get('assignedSiteIds', []).hasAny(request.auth.token.get('sitesManaged', []))
       )) || (isAuthenticated() && (
@@ -250,8 +257,14 @@ service cloud.firestore {
       ));
       allow update: if (isPortalWritable() || isSuperAdmin()) && (
         (canAdminManageEmployees() && (
+          hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') ||
           canStaffViewSite(resource.data.get('currentSiteId', resource.data.get('siteId', ''))) ||
           resource.data.get('assignedSiteIds', []).hasAny(request.auth.token.get('sitesManaged', []))
+        ) && (
+          isSuperAdmin() ||
+          hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') ||
+          canStaffViewSite(request.resource.data.get('currentSiteId', request.resource.data.get('siteId', ''))) ||
+          request.resource.data.get('assignedSiteIds', []).hasAny(request.auth.token.get('sitesManaged', []))
         )) 
         || (isSelfEmployee(userId, resource.data) && (
             (
@@ -263,6 +276,7 @@ service cloud.firestore {
             )
         )) || (
             isAuthenticated() &&
+            resource.data.get('uid', '') == '' &&
             (resource.data.profileStatus == 'needs_completion' || resource.data.profileStatus == 'waiting_for_admin' || resource.data.get('needsProfileCompletion', false) == true) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid']) &&
             request.resource.data.uid == request.auth.uid &&
@@ -270,8 +284,9 @@ service cloud.firestore {
             (resource.data.get('linkedGoogleEmail', '') == request.auth.token.email || resource.data.get('email', '') == request.auth.token.email || resource.data.get('username', '') == request.auth.token.email)
         )
       );
-      allow create: if (isPortalWritable() || isSuperAdmin()) && canAdminCreateEmployees() && canStaffViewSite(request.resource.data.get('currentSiteId', request.resource.data.get('siteId', '')));
+      allow create: if (isPortalWritable() || isSuperAdmin()) && canAdminCreateEmployees() && (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('currentSiteId', request.resource.data.get('siteId', ''))));
       allow delete: if (isPortalWritable() || isSuperAdmin()) && canAdminDeleteEmployees() && (
+        hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') ||
         canStaffViewSite(resource.data.get('currentSiteId', resource.data.get('siteId', ''))) ||
         resource.data.get('assignedSiteIds', []).hasAny(request.auth.token.get('sitesManaged', []))
       );
@@ -283,9 +298,9 @@ service cloud.firestore {
                     (resource != null && (
                       isSelfSubmission(resource.data) || 
                       (isAuthenticated() && resource.data.get('recruitedBy', '') == request.auth.uid) ||
-                      (isAdmin() && canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))))
+                      (isAdmin() && (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', '')))))
                     ));
-      allow list: if (isAdmin() && canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', '')))) || (isAuthenticated() && (
+      allow list: if (isAdmin() && (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))))) || (isAuthenticated() && (
         resource.data.get('linkedUid', '') == request.auth.uid ||
         resource.data.get('uid', '') == request.auth.uid ||
         resource.data.get('ownerUid', '') == request.auth.uid ||
@@ -304,74 +319,107 @@ service cloud.firestore {
          (!request.resource.data.keys().hasAny(['approvalHistory']) || request.resource.data.approvalHistory.size() == 0) &&
          !request.resource.data.keys().hasAny(['approvedBy', 'approvedAt', 'employeeId']) &&
          (!request.resource.data.keys().hasAny(['linkedUid']) || request.resource.data.linkedUid == null || request.resource.data.linkedUid == request.auth.uid))
-        || (canAdminManageEmployees() && canStaffViewSite(request.resource.data.get('siteId', request.resource.data.get('currentSiteId', ''))))
+        || (canAdminManageEmployees() && (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', request.resource.data.get('currentSiteId', '')))))
       );
       allow update: if (isPortalWritable() || isSuperAdmin()) && (
-        (canAdminManageEmployees() && canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', '')))) 
+        (canAdminManageEmployees() &&
+         (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', '')))) &&
+         (isSuperAdmin() || hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', request.resource.data.get('currentSiteId', ''))))) 
         || (isAuthenticated() 
             && (resource.id == request.auth.uid || resource.data.uid == request.auth.uid || resource.data.linkedUid == request.auth.uid)
             && resource.data.status in ['Pending', 'Pending Review', 'Returned', 'Draft']
             && request.resource.data.status in ['Pending', 'Pending Review']
-            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['employeeId', 'approvedBy', 'approvedAt', 'currentLevel', 'approvalHistory']))
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['employeeId', 'approvedBy', 'approvedAt', 'currentLevel', 'approvalHistory', 'siteId', 'currentSiteId', 'uid', 'ownerUid', 'linkedUid', 'googleUid', 'recruitedBy', 'passwordHash']))
       );
-      allow delete: if (isPortalWritable() || isSuperAdmin()) && (canAdminDeleteEmployees() || hasPermission('DELETE_SUBMISSION')) && canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))); 
+      allow delete: if (isPortalWritable() || isSuperAdmin()) && (canAdminDeleteEmployees() || hasPermission('DELETE_SUBMISSION')) && (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', '')))); 
     }
 
     // ─── Draft Submissions ───────────────────────────────────────────────────
     match /draft_submissions/{id} {
-      // SEC-05: Direct GET restricted to Admin or authenticated owner (public lookups routed through rate-limited getDraftSubmissionSecure)
-      allow get: if isAdmin() || (isAuthenticated() && (
-        resource.data.get('ownerUid', '') == request.auth.uid || 
-        resource.data.get('activeSessionUid', '') == request.auth.uid ||
-        resource.data.get('uid', '') == request.auth.uid ||
-        (request.auth.token.get('email_verified', false) == true && resource.data.get('ownerEmail', '') != '' && resource.data.ownerEmail == request.auth.token.get('email', ''))
-      ));
-      // Listing or browsing drafts is strictly restricted to Admins or the draft owner (by UID or email)
-      allow list: if (isAdmin() && canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', '')))) || (isAuthenticated() && (
-        resource.data.ownerUid == request.auth.uid || 
-        resource.data.get('activeSessionUid', '') == request.auth.uid ||
-        (request.auth.token.get('email_verified', false) == true && resource.data.ownerEmail == request.auth.token.email)
-      ));
+      // SEC-05 / #553: Admin access requires submission permissions + site scope; public lookups route via getDraftSubmissionSecure
+      allow get: if isSuperAdmin() ||
+        ((canAdminManageEmployees() || hasPermission('DELETE_SUBMISSION') || hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL')) &&
+         (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))))) ||
+        (isAuthenticated() && (
+          resource.data.get('ownerUid', '') == request.auth.uid || 
+          resource.data.get('activeSessionUid', '') == request.auth.uid ||
+          resource.data.get('uid', '') == request.auth.uid ||
+          (request.auth.token.get('email_verified', false) == true && resource.data.get('ownerEmail', '') != '' && resource.data.ownerEmail == request.auth.token.get('email', ''))
+        ));
+      // Listing or browsing drafts is strictly restricted to authorized submission staff (scoped) or the draft owner
+      allow list: if isSuperAdmin() ||
+        ((canAdminManageEmployees() || hasPermission('DELETE_SUBMISSION') || hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL')) &&
+         (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))))) ||
+        (isAuthenticated() && (
+          resource.data.ownerUid == request.auth.uid || 
+          resource.data.get('activeSessionUid', '') == request.auth.uid ||
+          (request.auth.token.get('email_verified', false) == true && resource.data.ownerEmail == request.auth.token.email)
+        ));
       // Anyone authenticated can create their draft by recovery code ID (bind ownerUid to caller unless admin)
       allow create: if isPortalWritable() && isAuthenticated() && (
-        isAdmin() || request.resource.data.get('ownerUid', '') == request.auth.uid
+        (isSuperAdmin() || canAdminManageEmployees()) || request.resource.data.get('ownerUid', '') == request.auth.uid
       );
-      // Updates allowed if admin, original owner, matching Google email, or matching active session
-      allow update: if (isPortalWritable() || isSuperAdmin()) && (isAdmin() || (isAuthenticated() && (
-        resource.data.ownerUid == request.auth.uid || 
-        (request.auth.token.get('email_verified', false) == true && resource.data.get('ownerEmail', '') != '' && resource.data.ownerEmail == request.auth.token.get('email', '')) ||
-        (resource.data.get('isGoogleDraft', false) == false && (
-          resource.data.get('activeSessionUid', '') == request.auth.uid ||
-          resource.data.get('ownerUid', '') == request.auth.uid
+      // Updates require authorized submission staff (scoped) or owner; lock ownership/Google flags except valid Guest -> Google link upgrade (#553)
+      allow update: if (isPortalWritable() || isSuperAdmin()) && (
+        isSuperAdmin() ||
+        ((canAdminManageEmployees() || hasPermission('DELETE_SUBMISSION')) &&
+         (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))))) ||
+        (isAuthenticated() && (
+          resource.data.ownerUid == request.auth.uid || 
+          (request.auth.token.get('email_verified', false) == true && resource.data.get('ownerEmail', '') != '' && resource.data.ownerEmail == request.auth.token.get('email', '')) ||
+          (resource.data.get('isGoogleDraft', false) == false && (
+            resource.data.get('activeSessionUid', '') == request.auth.uid ||
+            resource.data.get('ownerUid', '') == request.auth.uid
+          ))
+        ) && (
+          // Cannot downgrade a Google draft back to Guest or hijack another owner's UID/email
+          (request.resource.data.get('isGoogleDraft', false) == resource.data.get('isGoogleDraft', false) &&
+           request.resource.data.get('ownerUid', '') == resource.data.get('ownerUid', '') &&
+           request.resource.data.get('ownerEmail', null) == resource.data.get('ownerEmail', null)) ||
+          (resource.data.get('isGoogleDraft', false) == false &&
+           request.resource.data.get('ownerUid', '') == request.auth.uid &&
+           request.resource.data.get('isGoogleDraft', false) == (request.auth.token.firebase.sign_in_provider != 'anonymous') &&
+           (request.resource.data.get('ownerEmail', null) == null || request.resource.data.get('ownerEmail', null) == request.auth.token.get('email', null)))
         ))
-      )));
-      // Deletions allowed for admin, original owner, matching Google email, or matching active session
-      allow delete: if (isPortalWritable() || isSuperAdmin()) && (isAdmin() || (isAuthenticated() && (
-        resource.data.ownerUid == request.auth.uid || 
-        (request.auth.token.get('email_verified', false) == true && resource.data.get('ownerEmail', '') != '' && resource.data.ownerEmail == request.auth.token.get('email', '')) ||
-        (resource.data.get('isGoogleDraft', false) == false && (
-          resource.data.get('activeSessionUid', '') == request.auth.uid ||
-          resource.data.get('ownerUid', '') == request.auth.uid
+      );
+      // Deletions restricted to authorized submission staff (scoped) or draft owner
+      allow delete: if (isPortalWritable() || isSuperAdmin()) && (
+        isSuperAdmin() ||
+        ((canAdminManageEmployees() || hasPermission('DELETE_SUBMISSION')) &&
+         (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))))) ||
+        (isAuthenticated() && (
+          resource.data.ownerUid == request.auth.uid || 
+          (request.auth.token.get('email_verified', false) == true && resource.data.get('ownerEmail', '') != '' && resource.data.ownerEmail == request.auth.token.get('email', '')) ||
+          (resource.data.get('isGoogleDraft', false) == false && (
+            resource.data.get('activeSessionUid', '') == request.auth.uid ||
+            resource.data.get('ownerUid', '') == request.auth.uid
+          ))
         ))
-      )));
+      );
     }
 
     // ─── Leave Requests ──────────────────────────────────────────────────────
     match /leave_requests/{id} {
-      allow get: if (isAdmin() && canStaffViewSite(resource.data.get('siteId', ''))) || 
+      allow get: if (isAdmin() && (hasPermission('LEAVES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
                     (isRegisteredUser() && (
                       resource.data.employeeId == request.auth.uid || 
                       resource.data.get('uid', '') == request.auth.uid ||
                       isOwnerOfPortalId(resource.data.employeeId)
                     ));
-      allow list: if (isAdmin() && canStaffViewSite(resource.data.get('siteId', ''))) || 
+      allow list: if (isAdmin() && (hasPermission('LEAVES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
                     (isRegisteredUser() && (
                       resource.data.employeeId == request.auth.uid || 
                       resource.data.get('uid', '') == request.auth.uid ||
                       isOwnerOfPortalId(resource.data.employeeId)
                     ));
+      // #552 (Leaves): require leave perm + site scope + Pending on staff creates; lock identity/routing fields on updates
       allow create: if (isPortalWritable() || isSuperAdmin()) && isRegisteredUser() && (
-        isAdmin() || (
+        (
+          (isSuperAdmin() || hasPermission('LEAVES_APPROVE')) &&
+          (hasPermission('LEAVES_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', ''))) &&
+          request.resource.data.status == 'Pending' &&
+          request.resource.data.get('currentLevel', 1) == 1
+        ) || (
           (request.resource.data.employeeId == request.auth.uid || isOwnerOfPortalId(request.resource.data.employeeId)) &&
           (!request.resource.data.keys().hasAny(['uid']) || request.resource.data.uid == request.auth.uid) &&
           request.resource.data.status == 'Pending' &&
@@ -383,7 +431,7 @@ service cloud.firestore {
         isRegisteredUser() &&
         resource.data.status == 'Pending' &&
         (resource.data.employeeId == request.auth.uid || resource.data.get('uid', '') == request.auth.uid || isOwnerOfPortalId(resource.data.employeeId)) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'currentLevel', 'approvedBy', 'rejectedBy', 'approvalHistory', 'adminComments'])
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'currentLevel', 'approvedBy', 'rejectedBy', 'approvalHistory', 'adminComments', 'deductedDays', 'employeeId', 'uid', 'siteId', 'portalId'])
       ));
       // Permanent deletion & atomic leave balance refund enforced via deleteWorkflowRequestServer (UDF-AUD-491)
       allow delete: if false;
@@ -391,20 +439,26 @@ service cloud.firestore {
 
     // ─── Account Update Requests ─────────────────────────────────────────────
     match /account_updates/{id} {
-      allow get: if (isAdmin() && canStaffViewSite(resource.data.get('siteId', ''))) || 
+      allow get: if (isAdmin() && (hasPermission('ACCOUNT_UPDATES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
                     (isRegisteredUser() && (
                       resource.data.employeeId == request.auth.uid || 
                       resource.data.get('uid', '') == request.auth.uid ||
                       isOwnerOfPortalId(resource.data.employeeId)
                     ));
-      allow list: if (isAdmin() && canStaffViewSite(resource.data.get('siteId', ''))) || 
+      allow list: if (isAdmin() && (hasPermission('ACCOUNT_UPDATES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
                     (isRegisteredUser() && (
                       resource.data.employeeId == request.auth.uid || 
                       resource.data.get('uid', '') == request.auth.uid ||
                       isOwnerOfPortalId(resource.data.employeeId)
                     ));
+      // #552 (Account Updates): require account-update perm + site scope + Pending on staff creates; lock identity/routing fields on updates
       allow create: if (isPortalWritable() || isSuperAdmin()) && isRegisteredUser() && (
-        isAdmin() || (
+        (
+          (isSuperAdmin() || hasPermission('ACCOUNT_UPDATES_APPROVE')) &&
+          (hasPermission('ACCOUNT_UPDATES_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', ''))) &&
+          request.resource.data.status == 'Pending' &&
+          request.resource.data.get('currentLevel', 1) == 1
+        ) || (
           (request.resource.data.employeeId == request.auth.uid || isOwnerOfPortalId(request.resource.data.employeeId)) &&
           (!request.resource.data.keys().hasAny(['uid']) || request.resource.data.uid == request.auth.uid) &&
           request.resource.data.status == 'Pending' &&
@@ -416,7 +470,7 @@ service cloud.firestore {
         isRegisteredUser() &&
         resource.data.status == 'Pending' &&
         (resource.data.employeeId == request.auth.uid || resource.data.get('uid', '') == request.auth.uid || isOwnerOfPortalId(resource.data.employeeId)) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'currentLevel', 'approvedBy', 'rejectedBy', 'approvalHistory', 'adminComments'])
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'currentLevel', 'approvedBy', 'rejectedBy', 'approvalHistory', 'adminComments', 'employeeId', 'uid', 'siteId', 'portalId'])
       ));
       // Permanent deletion & audit logging enforced via deleteWorkflowRequestServer (UDF-AUD-491)
       allow delete: if false;
@@ -424,20 +478,26 @@ service cloud.firestore {
 
     // ─── Resignations ────────────────────────────────────────────────────────
     match /resignations/{id} {
-      allow get: if (isAdmin() && canStaffViewSite(resource.data.get('siteId', ''))) || 
+      allow get: if (isAdmin() && (hasPermission('RESIGNATIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
                     (isRegisteredUser() && (
                       resource.data.employeeId == request.auth.uid || 
                       resource.data.get('uid', '') == request.auth.uid ||
                       isOwnerOfPortalId(resource.data.employeeId)
                     ));
-      allow list: if (isAdmin() && canStaffViewSite(resource.data.get('siteId', ''))) || 
+      allow list: if (isAdmin() && (hasPermission('RESIGNATIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
                     (isRegisteredUser() && (
                       resource.data.employeeId == request.auth.uid || 
                       resource.data.get('uid', '') == request.auth.uid ||
                       isOwnerOfPortalId(resource.data.employeeId)
                     ));
+      // #552 (Resignations): require resignation perm + site scope + Pending on staff creates; lock identity/routing fields on updates
       allow create: if (isPortalWritable() || isSuperAdmin()) && isRegisteredUser() && (
-        isAdmin() || (
+        (
+          (isSuperAdmin() || hasPermission('RESIGNATIONS_APPROVE')) &&
+          (hasPermission('RESIGNATIONS_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', ''))) &&
+          request.resource.data.status == 'Pending' &&
+          request.resource.data.get('currentLevel', 1) == 1
+        ) || (
           (request.resource.data.employeeId == request.auth.uid || isOwnerOfPortalId(request.resource.data.employeeId)) &&
           (!request.resource.data.keys().hasAny(['uid']) || request.resource.data.uid == request.auth.uid) &&
           request.resource.data.status == 'Pending' &&
@@ -449,7 +509,7 @@ service cloud.firestore {
         isRegisteredUser() &&
         resource.data.status == 'Pending' &&
         (resource.data.employeeId == request.auth.uid || resource.data.get('uid', '') == request.auth.uid || isOwnerOfPortalId(resource.data.employeeId)) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'currentLevel', 'approvedBy', 'rejectedBy', 'approvalHistory', 'adminComments', 'isProcessed'])
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'currentLevel', 'approvedBy', 'rejectedBy', 'approvalHistory', 'adminComments', 'isProcessed', 'employeeId', 'uid', 'siteId', 'portalId'])
       ));
       // Permanent deletion & audit logging enforced via deleteWorkflowRequestServer (UDF-AUD-491)
       allow delete: if false;
@@ -457,7 +517,7 @@ service cloud.firestore {
 
     // ─── Disciplinary Actions ────────────────────────────────────────────────
     match /disciplinary_actions/{id} {
-      allow read: if (isAdmin() && canStaffViewSite(resource.data.get('siteId', ''))) || 
+      allow read: if (isAdmin() && (hasPermission('DISCIPLINE_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
                      (isAuthenticated() && (
                        resource.data.employeeId == request.auth.uid || 
                        resource.data.get('targetUserId', '') == request.auth.uid ||
@@ -482,7 +542,7 @@ service cloud.firestore {
           (request.auth.token.get('employeeId', '') != '' && resource.data.targetUserId == request.auth.token.employeeId) ||
           canStaffViewSite(resource.data.get('siteId', ''))
         )) ||
-        (isAuthenticated() && (
+        (isRegisteredUser() && (
           resource.data.targetUserId == request.auth.uid ||
           (request.auth.token.get('employeeId', '') != '' && resource.data.targetUserId == request.auth.token.employeeId) ||
           isOwnerOfPortalId(resource.data.targetUserId) ||
@@ -492,13 +552,16 @@ service cloud.firestore {
         ));
       // SEC-09: Direct creation restricted to SuperAdmins; staff/user notifications & broadcasts route via sendNotificationServer
       allow create: if (isPortalWritable() || isSuperAdmin()) && isSuperAdmin();
-      // SEC-09: Direct personal notifications can be updated by owners; broadcast notifications strictly allow self-append to readBy (UDF-AUD-175, UDF-AUD-427, UDF-AUD-469)
-      allow update: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (isAuthenticated() && (
-        resource.data.targetUserId == request.auth.uid ||
-        (request.auth.token.get('employeeId', '') != '' && resource.data.targetUserId == request.auth.token.employeeId) ||
-        isOwnerOfPortalId(resource.data.targetUserId) ||
+      // SEC-09 & #551: Personal notification updates restricted to read/readBy/readAt (prevents targetUserId broadcast spoofing)
+      allow update: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (isRegisteredUser() && (
         (
-          isRegisteredUser() &&
+          (
+            resource.data.targetUserId == request.auth.uid ||
+            (request.auth.token.get('employeeId', '') != '' && resource.data.targetUserId == request.auth.token.employeeId) ||
+            isOwnerOfPortalId(resource.data.targetUserId)
+          ) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readBy', 'readAt'])
+        ) || (
           (
             resource.data.targetUserId in [('ROLE:' + getUserRoleId()), 'ROLE:employee', 'ROLE:role-security-guard'] ||
             (isAdmin() && !(getUserRoleId() in ['role-bgv-vendor', 'bgv-vendor']) && resource.data.targetUserId in ['all_admins', 'admin'])
@@ -527,13 +590,14 @@ service cloud.firestore {
     // ─── Roles ───────────────────────────────────────────────────────────────
     match /roles/{roleId} {
       allow read: if isAdmin() || hasPermission('MANAGE_ROLES');
-      allow write: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || hasPermission('MANAGE_ROLES'));
+      // #486: Only SuperAdmins may write roles directly (prevents MANAGE_ROLES self-escalation via onRoleWritten)
+      allow write: if (isPortalWritable() || isSuperAdmin()) && isSuperAdmin();
     }
 
     // ─── Leave Balances ──────────────────────────────────────────────────────
     // Mutable direct client edits disabled; all leave balance changes run server-side with immutable leave_ledger entries (UDF-AUD-44)
     match /leave_balances/{id} {
-      allow read: if (isAdmin() && canStaffViewSite(resource.data.get('siteId', ''))) || (isAuthenticated() && (
+      allow read: if (isAdmin() && (hasPermission('LEAVES_VIEW_SCOPE_ALL') || hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || (isAuthenticated() && (
         id == request.auth.uid || 
         resource.data.employeeId == request.auth.uid || 
         isOwnerOfPortalId(id) || 
@@ -547,7 +611,7 @@ service cloud.firestore {
 
     // ─── Immutable Leave Balance Ledger (UDF-AUD-44) ──────────────────────────
     match /leave_ledger/{entryId} {
-      allow read: if (isSuperAdmin() || (isAdmin() && (hasPermission('LEAVES_VIEW') || hasPermission('LEAVES_APPROVE') || hasPermission('LEAVES_MANAGE_BALANCES')) && canStaffViewSite(resource.data.get('siteId', '')))) ||
+      allow read: if (isSuperAdmin() || (isAdmin() && (hasPermission('LEAVES_VIEW') || hasPermission('LEAVES_APPROVE') || hasPermission('LEAVES_MANAGE_BALANCES')) && (hasPermission('LEAVES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', ''))))) ||
                      (isAuthenticated() && (
                        resource.data.get('employeeDocId', '') == request.auth.uid ||
                        resource.data.get('employeeId', '') == request.auth.uid ||
@@ -566,7 +630,13 @@ service cloud.firestore {
     // ─── Portal Config ───────────────────────────────────────────────────────
     match /portal_config/{id} {
       allow read: if isAuthenticated();
-      allow write: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || hasPermission('MANAGE_SYSTEM') || hasPermission('BGV_CONFIGURE_FIELDS'));
+      allow create, delete: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || hasPermission('MANAGE_SYSTEM'));
+      // #556: Restrict BGV_CONFIGURE_FIELDS strictly to bgvConfig & updatedAt
+      allow update: if (isPortalWritable() || isSuperAdmin()) && (
+        isSuperAdmin() ||
+        hasPermission('MANAGE_SYSTEM') ||
+        (hasPermission('BGV_CONFIGURE_FIELDS') && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['bgvConfig', 'updatedAt']))
+      );
     }
 
     // ─── Editable Fields Config ──────────────────────────────────────────────
@@ -578,7 +648,28 @@ service cloud.firestore {
     // ─── Vacancies ───────────────────────────────────────────────────────────
     match /vacancies/{id} {
       allow read: if true; // Public — displayed on blog/careers page
-      allow write: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || hasPermission('VACANCIES_MANAGE') || hasPermission('VACANCIES_POST'));
+      // #556 (Vacancies): Scope create/update/delete strictly to assigned sites unless caller has global scope
+      allow create: if (isPortalWritable() || isSuperAdmin()) && (
+        isSuperAdmin() || (
+          (hasPermission('VACANCIES_MANAGE') || hasPermission('VACANCIES_POST')) &&
+          (hasPermission('MANAGE_ALL_SITES') || hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', '')))
+        )
+      );
+      allow update: if (isPortalWritable() || isSuperAdmin()) && (
+        isSuperAdmin() || (
+          (hasPermission('VACANCIES_MANAGE') || hasPermission('VACANCIES_POST')) &&
+          (hasPermission('MANAGE_ALL_SITES') || hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || (
+            canStaffViewSite(resource.data.get('siteId', '')) &&
+            canStaffViewSite(request.resource.data.get('siteId', ''))
+          ))
+        )
+      );
+      allow delete: if (isPortalWritable() || isSuperAdmin()) && (
+        isSuperAdmin() || (
+          (hasPermission('VACANCIES_MANAGE') || hasPermission('VACANCIES_POST')) &&
+          (hasPermission('MANAGE_ALL_SITES') || hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))
+        )
+      );
     }
 
     // ─── Background Verification (BGV) Records ──────────────────────────────
@@ -598,22 +689,26 @@ service cloud.firestore {
                        (hasPermission('BGV_MANAGE') || hasPermission('BGV_DISPATCH_VENDOR')) &&
                        (hasPermission('BGV_VIEW_SCOPE_ALL') || hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', '')))
                      ));
-      // SEC-06 & UDF-AUD-09 & UDF-AUD-422: Status changes to final clearance handled via Cloud Function (completeBgvReviewServer)
-      // Non-final status updates (UNDER_PROCESS, VENDOR_SUBMITTED) allowed for authorized staff and assigned vendors
+      // SEC-06, UDF-AUD-09, UDF-AUD-422 & #574: Finalized records cannot be reopened via client updates;
+      // BGV_VENDOR updates are restricted to an explicit allowlist (cannot overwrite candidate PII fields).
       allow update: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
-        (hasPermission('BGV_MANAGE') || hasPermission('BGV_DISPATCH_VENDOR') || hasPermission('BGV_UPLOAD_CERTIFICATE') || hasPermission('BGV_APPROVE_REJECT')) &&
-        (hasPermission('BGV_VIEW_SCOPE_ALL') || hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', ''))) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['approvedBy', 'approvedDate', 'rejectionReason', 'result']) &&
-        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
-         request.resource.data.status in ['UNDER_PROCESS', 'VENDOR_SUBMITTED', 'PENDING', 'under_process', 'in-progress', 'pending', 'vendor_submitted', 'Under Process', 'Vendor Submitted'])
-      ) || (
-        hasPermission('BGV_VENDOR') && (
-          (resource.data.get('vendorId', '') != '' && resource.data.get('vendorId', '') == request.auth.uid) ||
-          (request.auth.token.get('email_verified', false) == true && resource.data.get('vendorName', '') != '' && resource.data.get('vendorName', '') == request.auth.token.get('email', ''))
-        ) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['approvedBy', 'approvedDate', 'rejectionReason', 'result', 'internalStatus', 'vendorId', 'vendorName', 'employeeDocId', 'siteId']) &&
-        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
-         request.resource.data.status in ['VENDOR_SUBMITTED', 'UNDER_PROCESS', 'PENDING', 'vendor_submitted', 'under_process', 'in-progress', 'Vendor Submitted', 'Under Process'])
+        !(resource.data.get('status', '') in ['Completed', 'COMPLETED', 'completed', 'Failed', 'FAILED', 'failed', 'Rejected', 'REJECTED', 'rejected', 'Verified', 'VERIFIED', 'verified', 'Cleared', 'CLEARED', 'cleared']) && (
+          (
+            (hasPermission('BGV_MANAGE') || hasPermission('BGV_DISPATCH_VENDOR') || hasPermission('BGV_UPLOAD_CERTIFICATE') || hasPermission('BGV_APPROVE_REJECT')) &&
+            (hasPermission('BGV_VIEW_SCOPE_ALL') || hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', ''))) &&
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['approvedBy', 'approvedDate', 'rejectionReason', 'result']) &&
+            (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
+             request.resource.data.status in ['UNDER_PROCESS', 'VENDOR_SUBMITTED', 'PENDING', 'under_process', 'in-progress', 'pending', 'vendor_submitted', 'Under Process', 'Vendor Submitted'])
+          ) || (
+            hasPermission('BGV_VENDOR') && (
+              (resource.data.get('vendorId', '') != '' && resource.data.get('vendorId', '') == request.auth.uid) ||
+              (request.auth.token.get('email_verified', false) == true && resource.data.get('vendorName', '') != '' && resource.data.get('vendorName', '') == request.auth.token.get('email', ''))
+            ) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'bgvDocumentUrl', 'bgvDocumentPath', 'bgvDocumentName', 'vendorSubmittedDate', 'notes', 'updatedAt']) &&
+            (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
+             request.resource.data.status in ['VENDOR_SUBMITTED', 'UNDER_PROCESS', 'PENDING', 'vendor_submitted', 'under_process', 'in-progress', 'Vendor Submitted', 'Under Process'])
+          )
+        )
       ));
       allow delete: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
         (hasPermission('BGV_MANAGE') || canAdminDeleteEmployees()) &&
@@ -634,10 +729,8 @@ service cloud.firestore {
         (hasPermission('SUBMISSIONS_APPROVE') || hasPermission('SUBMISSIONS_CREATE_CORRECTION_LINK') || hasPermission('SUBMISSIONS_VIEW_CORRECTION_LINKS') || hasPermission('EMPLOYEES_CREATE_CORRECTION_LINK') || hasPermission('EMPLOYEES_REQUEST_CORRECTION')) &&
         (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))))
       );
-      allow create: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
-        (hasPermission('SUBMISSIONS_APPROVE') || hasPermission('SUBMISSIONS_CREATE_CORRECTION_LINK') || hasPermission('EMPLOYEES_CREATE_CORRECTION_LINK') || hasPermission('EMPLOYEES_REQUEST_CORRECTION')) &&
-        (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', request.resource.data.get('currentSiteId', ''))))
-      ));
+      // #573: Enforce server-side creation via createCorrectionRequestServer so targetId/siteId/verification PII cannot be spoofed
+      allow create: if false;
       allow update, delete: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
         (hasPermission('SUBMISSIONS_APPROVE') || hasPermission('SUBMISSIONS_CREATE_CORRECTION_LINK') || hasPermission('EMPLOYEES_CREATE_CORRECTION_LINK') || hasPermission('EMPLOYEES_REQUEST_CORRECTION')) &&
         (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))))
@@ -647,25 +740,51 @@ service cloud.firestore {
     // ─── Referral Invites ───────────────────────────────────────────────────
     match /referral_invites/{id} {
       allow get: if true; // Publicly readable for validation/checks on form load
-      allow create: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || hasPermission('INVITES_CREATE'));
+      // #492 & #575: Enforce creator UID binding and strict field allowlist on create/update
+      // (Cross-site referral creation/editing is intentionally kept allowed per portal workflow)
+      allow create: if (isPortalWritable() || isSuperAdmin()) && (
+        isSuperAdmin() || (
+          hasPermission('INVITES_CREATE') &&
+          request.resource.data.get('createdBy', '') == request.auth.uid &&
+          request.resource.data.keys().hasOnly([
+            'createdBy', 'createdByName', 'createdAt', 'expiresAt',
+            'siteId', 'siteName', 'designation',
+            'phoneNumberLock', 'lockedPhoneNumber',
+            'prefillFields', 'lockPrefilledFields',
+            'clicks', 'started', 'joined', 'status', 'isReusable'
+          ]) &&
+          request.resource.data.get('clicks', 0) == 0 &&
+          request.resource.data.get('started', 0) == 0 &&
+          request.resource.data.get('joined', 0) == 0 &&
+          request.resource.data.get('status', '') == 'Active'
+        )
+      );
       allow update: if (isPortalWritable() || isSuperAdmin()) && (
         isSuperAdmin() || (
-          (hasPermission('INVITES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', ''))) && (
-            hasPermission('INVITES_MANAGE') ||
-            (hasPermission('INVITES_REACTIVATE') && request.resource.data.status == 'Active') ||
-            (hasPermission('INVITES_SET_EXPIRY') && request.resource.data.status == resource.data.status) ||
-            (hasPermission('INVITES_EDIT') && request.resource.data.status == resource.data.status) ||
-            (hasPermission('INVITES_DELETE') && request.resource.data.status == 'Revoked')
-          )
-        ) || (
-          // Creator-specific checks (staff can always manage/revoke links they personally created across any site)
-          isAuthenticated() && resource.data.createdBy == request.auth.uid && (
-            // Creator wants to edit or extend expiry
-            (request.resource.data.status == resource.data.status && (hasPermission('INVITES_EDIT') || hasPermission('INVITES_SET_EXPIRY'))) ||
-            // Creator wants to reactivate
-            (request.resource.data.status == 'Active' && hasPermission('INVITES_REACTIVATE')) ||
-            // Creator wants to revoke
-            (request.resource.data.status == 'Revoked' && hasPermission('INVITES_DELETE'))
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'expiresAt', 'siteId', 'siteName', 'designation',
+            'phoneNumberLock', 'lockedPhoneNumber',
+            'prefillFields', 'lockPrefilledFields', 'isReusable'
+          ]) && (
+            (
+              (hasPermission('INVITES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', ''))) && (
+                hasPermission('INVITES_MANAGE') ||
+                (hasPermission('INVITES_REACTIVATE') && request.resource.data.status == 'Active') ||
+                (hasPermission('INVITES_SET_EXPIRY') && request.resource.data.status == resource.data.status) ||
+                (hasPermission('INVITES_EDIT') && request.resource.data.status == resource.data.status) ||
+                (hasPermission('INVITES_DELETE') && request.resource.data.status == 'Revoked')
+              )
+            ) || (
+              // Creator-specific checks (staff can always manage/revoke links they personally created across any site)
+              isAuthenticated() && resource.data.createdBy == request.auth.uid && (
+                // Creator wants to edit or extend expiry
+                (request.resource.data.status == resource.data.status && (hasPermission('INVITES_EDIT') || hasPermission('INVITES_SET_EXPIRY'))) ||
+                // Creator wants to reactivate
+                (request.resource.data.status == 'Active' && hasPermission('INVITES_REACTIVATE')) ||
+                // Creator wants to revoke
+                (request.resource.data.status == 'Revoked' && hasPermission('INVITES_DELETE'))
+              )
+            )
           )
         )
       );
@@ -695,9 +814,13 @@ service cloud.firestore {
     }
 
     match /attendance/{id} {
-      allow read: if (isAdmin() && canStaffViewSite(resource.data.get('siteId', ''))) || (isAuthenticated() && isOwnerOfPortalId(resource.data.userId));
+      // #555: Require explicit permissions for admin attendance reads/writes instead of bare isAdmin()
+      allow read: if isSuperAdmin() ||
+        ((hasPermission('GAMIFICATION_MANAGE') || hasPermission('EMPLOYEES_EDIT_PROFILE') || hasPermission('MANAGE_SYSTEM') || hasPermission('REWARDS_VIEW')) &&
+         (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) ||
+        (isAuthenticated() && isOwnerOfPortalId(resource.data.userId));
       allow create: if (isPortalWritable() || isSuperAdmin()) && (
-        (isAdmin() && canStaffViewSite(request.resource.data.get('siteId', ''))) ||
+        (isSuperAdmin() || ((hasPermission('GAMIFICATION_MANAGE') || hasPermission('EMPLOYEES_EDIT_PROFILE') || hasPermission('MANAGE_SYSTEM')) && (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', ''))))) ||
         (isAuthenticated() &&
          isOwnerOfPortalId(request.resource.data.userId) &&
          isExactTodayIstDate(request.resource.data.get('date', '')) &&
@@ -705,7 +828,7 @@ service cloud.firestore {
          request.resource.data.get('markedByAdmin', false) != true)
       );
       allow update: if (isPortalWritable() || isSuperAdmin()) && (
-        (isAdmin() && canStaffViewSite(resource.data.get('siteId', ''))) ||
+        (isSuperAdmin() || ((hasPermission('GAMIFICATION_MANAGE') || hasPermission('EMPLOYEES_EDIT_PROFILE') || hasPermission('MANAGE_SYSTEM')) && (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', ''))))) ||
         (isAuthenticated() &&
          isOwnerOfPortalId(resource.data.userId) &&
          isOwnerOfPortalId(request.resource.data.userId) &&
@@ -715,7 +838,9 @@ service cloud.firestore {
          resource.data.get('markedByAdmin', false) != true &&
          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['adminLocked', 'markedByAdmin']))
       );
-      allow delete: if (isPortalWritable() || isSuperAdmin()) && isAdmin() && canStaffViewSite(resource.data.get('siteId', ''));
+      allow delete: if (isPortalWritable() || isSuperAdmin()) && (
+        isSuperAdmin() || ((hasPermission('GAMIFICATION_MANAGE') || hasPermission('MANAGE_SYSTEM')) && (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', ''))))
+      );
     }
 
     match /complaints/{id} {
@@ -739,12 +864,9 @@ service cloud.firestore {
         hasPermission('REWARDS_VIEW') &&
         (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || hasPermission('GRIEVANCES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))
       ) || (isAuthenticated() && isOwnerOfPortalId(resource.data.userId));
-      // SEC-17: Voucher generation and points verification strictly handled by Cloud Function (redeemRewardServer)
-      allow create: if false;
-      allow update, delete: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
-        hasPermission('REWARDS_MANAGE') &&
-        (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || hasPermission('GRIEVANCES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))
-      ));
+      // SEC-17 & #457: Reward creation, status transitions, and point refunds are strictly server-enforced
+      allow create, update: if false;
+      allow delete: if (isPortalWritable() || isSuperAdmin()) && isSuperAdmin();
     }
 
     // ─── Blog Posts ──────────────────────────────────────────────────────────
@@ -760,25 +882,25 @@ service cloud.firestore {
         hasPermission('EMPLOYEES_TAB_RECYCLE_BIN') && 
         (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))
       );
-      allow update: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
-        hasPermission('EMPLOYEES_TAB_RECYCLE_BIN') &&
-        (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', ''))) &&
-        !resource.data.get('itemType', '').matches('(?i)(STAFF|ROLE|USER|WORKFLOW)') &&
-        !request.resource.data.get('itemType', '').matches('(?i)(STAFF|ROLE|USER|WORKFLOW)')
-      ));
+      // #549: Archived Recycle Bin entries are immutable on client (prevents poisoning payloads before restore)
+      allow update: if false;
       allow delete: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
         hasPermission('EMPLOYEES_TAB_RECYCLE_BIN') &&
         (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', ''))) &&
-        !resource.data.get('itemType', '').matches('(?i)(STAFF|ROLE|USER|WORKFLOW)')
+        !resource.data.get('itemType', '').matches('(?i).*(STAFF|ROLE|USER|WORKFLOW).*')
       ));
-      // SEC-07 / UDF-F15: Non-superadmins cannot archive STAFF, ROLE, USER, or WORKFLOW docs, and SITE/DESIGNATION/VACANCY require matching permissions
+      // SEC-07, UDF-F15 & #549: Substring-safe block on privileged types + require matching delete permission on create
       allow create: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
-        isAdmin() &&
+        !request.resource.data.get('itemType', '').matches('(?i).*(STAFF|ROLE|USER|WORKFLOW).*') &&
         (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', ''))) &&
-        !request.resource.data.get('itemType', '').matches('(?i)(STAFF|ROLE|USER|WORKFLOW)') &&
-        (!request.resource.data.get('itemType', '').matches('(?i)SITE') || hasPermission('SITES_MANAGE') || hasPermission('MANAGE_SITES')) &&
-        (!request.resource.data.get('itemType', '').matches('(?i)DESIGNATION') || hasPermission('MANAGE_SYSTEM')) &&
-        (!request.resource.data.get('itemType', '').matches('(?i)VACANCY') || hasPermission('VACANCIES_MANAGE'))
+        (
+          (request.resource.data.get('itemType', '').matches('(?i).*SITE.*') && (hasPermission('SITES_MANAGE') || hasPermission('MANAGE_SITES'))) ||
+          (request.resource.data.get('itemType', '').matches('(?i).*DESIGNATION.*') && hasPermission('MANAGE_SYSTEM')) ||
+          (request.resource.data.get('itemType', '').matches('(?i).*VACANCY.*') && hasPermission('VACANCIES_MANAGE')) ||
+          (request.resource.data.get('itemType', '').matches('(?i).*INVITE.*') && (hasPermission('INVITES_DELETE') || hasPermission('INVITES_MANAGE'))) ||
+          (request.resource.data.get('itemType', '').matches('(?i).*SUBMISSION.*') && hasPermission('DELETE_SUBMISSION')) ||
+          (request.resource.data.get('itemType', '').matches('(?i).*EMPLOYEE.*') && hasPermission('DELETE_EMPLOYEE'))
+        )
       ));
     }
 
@@ -788,9 +910,10 @@ service cloud.firestore {
       allow write: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || hasPermission('GAMIFICATION_MANAGE') || hasPermission('MANAGE_SYSTEM'));
     }
 
-    // ─── Safety Quiz Answer Keys (UDF-F13: Strictly Admin / Server-Only) ────
+    // ─── Safety Quiz Answer Keys (UDF-F13 & #556: Read allowed during Read-Only mode) ────
     match /safety_quiz_answers/{id} {
-      allow read, write: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || hasPermission('GAMIFICATION_MANAGE') || hasPermission('MANAGE_SYSTEM'));
+      allow read: if isSuperAdmin() || hasPermission('GAMIFICATION_MANAGE') || hasPermission('MANAGE_SYSTEM');
+      allow write: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || hasPermission('GAMIFICATION_MANAGE') || hasPermission('MANAGE_SYSTEM'));
     }
 
     // ─── Gamification Logs (Immutable Ledger - Server-Enforced) ──────────────

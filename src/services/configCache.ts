@@ -27,6 +27,9 @@ interface CacheEnvelope<T> {
 
 const memoryCache = new Map<string, CacheEnvelope<any>>();
 const pendingFetches = new Map<string, Promise<any>>();
+// #581: Monotonic generations prevent in-flight fetches from re-populating cache after logout/invalidation
+let globalPrivateCacheGeneration = 0;
+const keyCacheGenerations = new Map<ConfigKey, number>();
 
 const isPublicKey = (key: ConfigKey): boolean => PUBLIC_KEYS.has(key);
 
@@ -97,6 +100,7 @@ export function setCachedConfig<T>(key: ConfigKey, data: T, emitEvent = true): v
 }
 
 export function invalidateConfigCache(key: ConfigKey, emitEvent = true): void {
+    keyCacheGenerations.set(key, (keyCacheGenerations.get(key) || 0) + 1);
     memoryCache.delete(key);
     pendingFetches.delete(key);
 
@@ -115,6 +119,7 @@ export function invalidateConfigCache(key: ConfigKey, emitEvent = true): void {
 }
 
 export function clearPrivateConfigCaches(): void {
+    globalPrivateCacheGeneration += 1;
     for (const k of Array.from(memoryCache.keys())) {
         if (!PUBLIC_KEYS.has(k)) {
             memoryCache.delete(k);
@@ -147,16 +152,23 @@ export async function dedupConfigFetch<T>(
         if (cached !== null) {
             return cached;
         }
+
+        const existing = pendingFetches.get(key);
+        if (existing) {
+            return existing as Promise<T>;
+        }
     }
 
-    const existing = pendingFetches.get(key);
-    if (existing) {
-        return existing as Promise<T>;
-    }
+    const startGlobalGen = globalPrivateCacheGeneration;
+    const startKeyGen = keyCacheGenerations.get(key) || 0;
 
     const run = fetcher()
         .then((result) => {
-            setCachedConfig(key, result, false);
+            const keyUnchanged = (keyCacheGenerations.get(key) || 0) === startKeyGen;
+            const privateUnchanged = isPublicKey(key) || globalPrivateCacheGeneration === startGlobalGen;
+            if (keyUnchanged && privateUnchanged) {
+                setCachedConfig(key, result, false);
+            }
             return result;
         })
         .finally(() => {

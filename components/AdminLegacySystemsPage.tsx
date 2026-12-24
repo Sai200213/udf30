@@ -113,6 +113,8 @@ interface AdminLegacySystemsPageProps {
 const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logAction }) => {
     const [config, setConfig] = useState<LegacyClaimConfig>(DEFAULT_CONFIG);
     const [imports, setImports] = useState<LegacyImportedEmployee[]>([]);
+    const [deletingImportId, setDeletingImportId] = useState<string | null>(null);
+    const [isClearingAllImports, setIsClearingAllImports] = useState(false);
     const [activeTab, setActiveTab] = useState<'SETTINGS' | 'IMPORTS'>('SETTINGS');
     const [isSaving, setIsSaving] = useState(false);
     const [isUploading, setIsUploading] = useState(false);
@@ -285,14 +287,26 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
     }, [logAction, imports]);
 
     const handleDeleteImport = async (id: string) => {
+        if (deletingImportId) return;
         if (!window.confirm('Remove this legacy record? The employee will no longer be able to claim it.')) return;
-        await deleteLegacyImport(id);
-        logAction('DELETE', 'SYSTEM', `Deleted legacy import: ${id}`);
+        setDeletingImportId(id);
+        try {
+            await deleteLegacyImport(id);
+            logAction('DELETE', 'SYSTEM', `Deleted legacy import: ${id}`);
+        } finally {
+            setDeletingImportId(null);
+        }
     };
     const handleClearAll = async () => {
-        await clearAllLegacyImports();
-        logAction('DELETE', 'SYSTEM', `Cleared all legacy employee imports`);
-        setShowClearConfirm(false);
+        if (isClearingAllImports) return;
+        setIsClearingAllImports(true);
+        try {
+            await clearAllLegacyImports();
+            logAction('DELETE', 'SYSTEM', `Cleared all legacy employee imports`);
+            setShowClearConfirm(false);
+        } finally {
+            setIsClearingAllImports(false);
+        }
     };
 
     const handleSaveEdit = async () => {
@@ -636,8 +650,9 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
                                                                 <Edit2 size={16} />
                                                             </button>
                                                             <button
+                                                                disabled={deletingImportId !== null}
                                                                 onClick={() => handleDeleteImport(imp.id)}
-                                                                className="p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                                                                className="p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-40"
                                                                 title="Remove"
                                                             >
                                                                 <Trash2 size={16} />

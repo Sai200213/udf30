@@ -13,6 +13,7 @@ import Breadcrumb from './common/Breadcrumb';
 import DocumentUploadWizard from './employee/DocumentUploadWizard';
 import SecuritySettingsModal from './employee/SecuritySettingsModal';
 import { isNativeApp } from '../src/utils/capacitor-utils';
+import { useIsMobileLayout } from '../src/hooks/useIsMobileLayout';
 import { APP_VERSION, APP_BUILD_DATE } from '../src/constants/version';
 import { useData } from '../src/contexts/DataContext';
 
@@ -105,6 +106,7 @@ const EmployeeDashboardPage: React.FC<EmployeeDashboardPageProps> = (props) => {
   }, [employeeData]);
 
   const native = isNativeApp();
+  const useMobileShell = useIsMobileLayout(768);
 
   const isSidebarExpanded = !isSidebarCollapsed || isSidebarHovered;
   const unreadCount = notifications.filter(n => !n.read).length;
@@ -312,7 +314,7 @@ const EmployeeDashboardPage: React.FC<EmployeeDashboardPageProps> = (props) => {
               </button>
 
               {isNotificationOpen && (
-                <div className="absolute right-0 mt-2 w-80 bg-white rounded-lg shadow-xl border border-gray-200 z-50 animate-in fade-in slide-in-from-top-2">
+                <div className="absolute right-0 mt-2 w-[min(20rem,calc(100vw-1.5rem))] bg-white rounded-lg shadow-xl border border-gray-200 z-50 animate-in fade-in slide-in-from-top-2">
                   <div className="p-3 border-b flex justify-between items-center bg-gray-50 rounded-t-lg">
                     <h4 className="font-bold text-gray-700 text-sm">Notifications</h4>
                     {unreadCount > 0 && (
@@ -427,22 +429,22 @@ const EmployeeDashboardPage: React.FC<EmployeeDashboardPageProps> = (props) => {
 
   if (!employeeData) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-gray-100 p-6 text-center">
+      <div className="min-h-screen-safe flex flex-col items-center justify-center bg-gray-100 p-6 text-center">
         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mb-4"></div>
         <p className="text-gray-500">Loading your employee data...</p>
       </div>
     );
   }
 
-  // === NATIVE APP LAYOUT ===
-  if (native) {
+  // === MOBILE / NATIVE APP LAYOUT (M-01) ===
+  if (useMobileShell) {
     // Define bottom tab items (max 4 + More)
     const primaryTabs = navItems.slice(0, 3); // Profile, Leave, Updates
     const moreItems = navItems.slice(3); // Resignation, Disciplinary, etc.
     const hasMoreItems = moreItems.length > 0;
 
     return (
-      <div className="min-h-screen bg-white flex flex-col">
+      <div className="mobile-shell min-h-screen-safe bg-white flex flex-col">
         {/* Security Modal */}
         <SecuritySettingsModal
           isOpen={showSecurityModal}
@@ -475,7 +477,7 @@ const EmployeeDashboardPage: React.FC<EmployeeDashboardPageProps> = (props) => {
               </button>
 
               {isNotificationOpen && (
-                <div className="absolute right-0 mt-2 w-80 bg-white rounded-lg shadow-xl border border-gray-200 z-50">
+                <div className="absolute right-0 mt-2 w-[min(20rem,calc(100vw-1.5rem))] bg-white rounded-lg shadow-xl border border-gray-200 z-50">
                   <div className="p-3 border-b flex justify-between items-center bg-gray-50 rounded-t-lg">
                     <h4 className="font-bold text-gray-700 text-sm">Notifications</h4>
                     {unreadCount > 0 && (
@@ -639,9 +641,9 @@ const EmployeeDashboardPage: React.FC<EmployeeDashboardPageProps> = (props) => {
     );
   }
 
-  // === WEB LAYOUT (unchanged) ===
+  // === WEB LAYOUT ===
   return (
-    <div className="h-screen flex bg-gray-100 overflow-hidden">
+    <div className="h-screen-safe flex bg-gray-100 overflow-hidden">
 
       {/* Security Modal */}
       <SecuritySettingsModal
@@ -685,7 +687,8 @@ const EmployeeDashboardPage: React.FC<EmployeeDashboardPageProps> = (props) => {
             }}
             className={`p-1.5 rounded-md hover:bg-emerald-800 text-emerald-200 hover:text-white transition-colors ${!isSidebarExpanded ? 'mx-auto' : ''}`}
           >
-            {window.innerWidth < 1024 ? <X size={20} /> : (isSidebarCollapsed ? <Menu size={20} /> : <ChevronLeft size={20} />)}
+            <span className="lg:hidden"><X size={20} /></span>
+            <span className="hidden lg:inline">{isSidebarCollapsed ? <Menu size={20} /> : <ChevronLeft size={20} />}</span>
           </button>
         </div>
 
@@ -731,7 +734,7 @@ const EmployeeDashboardPage: React.FC<EmployeeDashboardPageProps> = (props) => {
         </div>
       </aside>
 
-      <main className="flex-1 p-6 lg:p-8 overflow-y-auto bg-gray-50/50 custom-scrollbar">
+      <main className="flex-1 p-3 sm:p-6 lg:p-8 overflow-y-auto bg-gray-50/50 custom-scrollbar">
         <div className="max-w-7xl mx-auto">
           {(() => {
             const breadcrumbs: { label: string; path?: string; active?: boolean }[] = [{ label: 'Employee', path: AppView.EMPLOYEE_DASHBOARD }];

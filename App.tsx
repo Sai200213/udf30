@@ -2552,7 +2552,7 @@ const App: React.FC = () => {
   const isEmergencyLocked = portalConfig?.manualEmergencyLock === true || portalConfig?.blockReadsOnLimit === true;
   if (isEmergencyLocked && !isSuperAdmin) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-gray-950 text-white p-6 text-center select-none font-sans">
+      <div className="min-h-screen-safe flex flex-col items-center justify-center bg-gray-950 text-white p-6 text-center select-none font-sans">
         <div className="bg-gray-900 p-8 rounded-2xl shadow-2xl max-w-md border border-red-500/20">
           <div className="text-red-500 text-6xl mb-4 animate-pulse">🛑</div>
           <h1 className="text-2xl font-bold mb-4 text-red-400">Portal Maintenance</h1>
@@ -2573,7 +2573,7 @@ const App: React.FC = () => {
   const isDbReadOnly = portalConfig?.manualReadOnly === true || portalConfig?.blockWritesOnLimit === true;
 
   return (
-    <div className="app-container min-h-screen flex flex-col">
+    <div className="app-container min-h-screen-safe flex flex-col">
       <NetworkStatusBar />
       {isDbReadOnly && (
         <div className="bg-amber-600 text-white text-center py-2 px-4 text-xs font-semibold select-none flex items-center justify-center gap-2 shadow-inner z-50">

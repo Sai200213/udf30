@@ -10,7 +10,7 @@ import { getEmployeeLookupMap } from '../src/services/employeeService';
 import { getEffectiveApprovalLevel, isRoleAssignedToSite } from '../src/utils/workflowHelper';
 import { useData } from '../src/contexts/DataContext';
 import SecureDocumentLink from '../src/components/common/SecureDocumentLink';
-import { fetchResignationRequestsByStatus, processDueResignations } from '../src/services/requestService';
+import { fetchResignationRequestsByStatus } from '../src/services/requestService';
 
 interface AdminResignationManagementPageProps {
   resignationRequests: ResignationRequest[];
@@ -77,9 +77,6 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
       fetchResignationRequestsByStatus(filterStatus, allowedSiteIds, 200)
         .then(data => {
           setHistoricalRequests(data);
-          if (isSuperAdmin && data.length > 0) {
-            processDueResignations(data).catch(() => {});
-          }
         })
         .catch(err => console.error('Failed to fetch historical resignation data:', err))
         .finally(() => setIsLoadingHistorical(false));
@@ -149,7 +146,49 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
         )}
       </div>
 
-      <div className="bg-white shadow-md rounded-lg overflow-hidden border border-gray-200">
+      {/* Mobile Card List (M-03) */}
+      <div className="block md:hidden space-y-3">
+        {filteredRequests.length === 0 ? (
+          <div className="bg-white rounded-xl border border-gray-200 px-4 py-10 text-center text-gray-400 italic shadow-sm">
+            No resignation requests to display.
+          </div>
+        ) : filteredRequests.map(req => {
+          const site = sites.find(s => s.id === req.siteId);
+          const effectiveLevel = getEffectiveApprovalLevel(req.currentLevel, site, config, staffUsers, roles);
+          const lvlConfig = config?.levels.find(l => l.level === effectiveLevel);
+          const rName = roles?.find(r => r.id === lvlConfig?.roleId)?.name || `Role ${lvlConfig?.roleId || ''}`;
+          return (
+            <div key={req.id} className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="font-semibold text-gray-900 text-sm truncate">{req.employeeName}</p>
+                  <p className="text-xs text-gray-400">{req.employeeId} • {req.unit}</p>
+                </div>
+                <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${req.status === RequestStatus.APPROVED ? 'bg-green-100 text-green-700' :
+                  req.status === RequestStatus.REJECTED ? 'bg-red-100 text-red-700' : 'bg-yellow-100 text-yellow-700'
+                  }`}>
+                  {req.status}
+                </span>
+              </div>
+              <p className="text-xs text-gray-600">
+                Relieving: <span className="font-bold text-blue-600">{new Date(req.relievingDate).toLocaleDateString()}</span>
+              </p>
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-100">
+                <span className="text-xs text-gray-500 flex items-center truncate">
+                  <Clock size={14} className="mr-1 text-blue-400 shrink-0" />
+                  <span className="truncate">{`Level ${effectiveLevel}: ${rName}`}</span>
+                </span>
+                <Button variant="ghost" size="sm" onClick={() => openDetailsModal(req)} className="shrink-0">
+                  <Eye size={16} className="mr-1" /> Review
+                </Button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Desktop Table */}
+      <div className="hidden md:block bg-white shadow-md rounded-lg overflow-x-auto border border-gray-200">
         <table className="min-w-full divide-y divide-gray-200">
           <thead className="bg-gray-50">
             <tr>
@@ -324,7 +363,7 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
                               onChange={e => setRevertTargetLevel(Number(e.target.value))}
                             >
                               {config?.levels.map(l => {
-                                const roleAssigned = isRoleAssignedToSite(l.roleId, site, staffUsers, roles);
+                                const roleAssigned = isRoleAssignedToSite(l.roleId, site, staffUsers, roles, Permission.RESIGNATIONS_VIEW_SCOPE_ALL);
                                 const isLastLevel = l.level === config.levels[config.levels.length - 1].level;
                                 const suffix = (roleAssigned || isLastLevel) ? '' : ' (No staff assigned)';
                                 return (

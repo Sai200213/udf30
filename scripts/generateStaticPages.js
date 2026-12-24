@@ -16,44 +16,76 @@ if (!fs.existsSync(templatePath)) {
 
 const templateHtml = fs.readFileSync(templatePath, 'utf8');
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
+// ─── Helpers (#560: strict escaping, slug validation & callback replace) ───────
+
+function escapeHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeSlug(rawSlug) {
+  const s = String(rawSlug ?? '').trim().toLowerCase();
+  if (!s || !/^[a-z0-9-]+$/.test(s) || s.startsWith('-') || s.endsWith('-') || s.includes('--')) {
+    return '';
+  }
+  return s;
+}
+
+function sanitizeStaticUrl(rawUrl) {
+  const u = String(rawUrl ?? '').trim();
+  if (!u) return '';
+  if (/^https?:\/\//i.test(u) || (u.startsWith('/') && !u.startsWith('//'))) {
+    return u;
+  }
+  return '';
+}
 
 function injectIntoTemplate(html, { title, description, canonical, bodyContent, image }) {
-  const safeTitle = (title || '').replace(/"/g, '&quot;');
-  const safeDesc = (description || '').replace(/"/g, '&quot;');
-  const previewImg = image || 'https://udfonline.in/pwa-512x512.png';
+  const safeTitle = escapeHtml(title || '');
+  const safeDesc = escapeHtml(description || '');
+  const safeCanonical = escapeHtml(sanitizeStaticUrl(canonical) || 'https://udfonline.in/');
+  const previewImg = escapeHtml(sanitizeStaticUrl(image) || 'https://udfonline.in/pwa-512x512.png');
 
   // Title
-  html = html.replace(/<title>.*?<\/title>/, `<title>${safeTitle}</title>`);
+  html = html.replace(/<title>.*?<\/title>/, () => `<title>${safeTitle}</title>`);
   // Description
-  html = html.replace(/<meta name="description"\s+content=".*?">/, `<meta name="description" content="${safeDesc}">`);
+  html = html.replace(/<meta name="description"\s+content=".*?">/, () => `<meta name="description" content="${safeDesc}">`);
   // Remove existing canonical if any
   html = html.replace(/<link rel="canonical"[^>]*\/?>/, '');
   // Inject canonical before </head>
-  html = html.replace('</head>', `  <link rel="canonical" href="${canonical}" />\n</head>`);
+  html = html.replace('</head>', () => `  <link rel="canonical" href="${safeCanonical}" />\n</head>`);
 
   // Open Graph
-  html = html.replace(/<meta property="og:title"\s+content=".*?">/, `<meta property="og:title" content="${safeTitle}">`);
-  html = html.replace(/<meta property="og:description"\s+content=".*?">/, `<meta property="og:description" content="${safeDesc}">`);
-  html = html.replace(/<meta property="og:url"\s+content=".*?">/, `<meta property="og:url" content="${canonical}">`);
-  html = html.replace(/<meta property="og:image"\s+content=".*?">/, `<meta property="og:image" content="${previewImg}">`);
+  html = html.replace(/<meta property="og:title"\s+content=".*?">/, () => `<meta property="og:title" content="${safeTitle}">`);
+  html = html.replace(/<meta property="og:description"\s+content=".*?">/, () => `<meta property="og:description" content="${safeDesc}">`);
+  html = html.replace(/<meta property="og:url"\s+content=".*?">/, () => `<meta property="og:url" content="${safeCanonical}">`);
+  html = html.replace(/<meta property="og:image"\s+content=".*?">/, () => `<meta property="og:image" content="${previewImg}">`);
 
   // Twitter Card
-  html = html.replace(/<meta name="twitter:title"\s+content=".*?">/, `<meta name="twitter:title" content="${safeTitle}">`);
-  html = html.replace(/<meta name="twitter:description"\s+content=".*?">/, `<meta name="twitter:description" content="${safeDesc}">`);
-  html = html.replace(/<meta name="twitter:image"\s+content=".*?">/, `<meta name="twitter:image" content="${previewImg}">`);
+  html = html.replace(/<meta name="twitter:title"\s+content=".*?">/, () => `<meta name="twitter:title" content="${safeTitle}">`);
+  html = html.replace(/<meta name="twitter:description"\s+content=".*?">/, () => `<meta name="twitter:description" content="${safeDesc}">`);
+  html = html.replace(/<meta name="twitter:image"\s+content=".*?">/, () => `<meta name="twitter:image" content="${previewImg}">`);
 
   // Inject body into #root
-  const rootPattern = /<div id="root" class="min-h-screen flex flex-col">[\s\S]*?<\/div>/;
-  html = html.replace(rootPattern, `<div id="root" class="min-h-screen flex flex-col">\n${bodyContent}\n  </div>`);
+  const rootPattern = /<div id="root" class="min-h-screen(?:-safe)? flex flex-col">[\s\S]*?<\/div>/;
+  html = html.replace(rootPattern, () => `<div id="root" class="min-h-screen-safe flex flex-col">\n${bodyContent}\n  </div>`);
   return html;
 }
 
 function writePage(route, html) {
-  const targetDir = path.join(distPublicDir, route);
+  const safeRoute = String(route ?? '').replace(/^\/+/, '');
+  const resolvedRoot = path.resolve(distPublicDir);
+  const targetDir = path.resolve(resolvedRoot, safeRoute);
+  if (!targetDir.startsWith(resolvedRoot + path.sep)) {
+    throw new Error(`Unsafe output route rejected: ${route}`);
+  }
   if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
   fs.writeFileSync(path.join(targetDir, 'index.html'), html, 'utf8');
-  console.log(`  Generated ${route}/index.html`);
+  console.log(`  Generated ${safeRoute}/index.html`);
 }
 
 // ─── Fetch blog posts from Firestore REST API ─────────────────────────────────
@@ -461,11 +493,13 @@ function stripHtml(html) {
 }
 
 function generateBlogPageContent(post, slug) {
-  const plainExcerpt = stripHtml(post.excerpt || '').substring(0, 300);
-  const plainContent = stripHtml(post.content || '').substring(0, 2000);
-  const safeTitle = (post.title || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const safeCategory = (post.category || 'Security').replace(/&/g, '&amp;');
-  const coverUrl = post.imageUrl || `/blog-assets/${slug}/cover.png`;
+  const plainExcerpt = escapeHtml(stripHtml(post.excerpt || '').substring(0, 300));
+  const plainContent = escapeHtml(stripHtml(post.content || '').substring(0, 2000));
+  const safeTitle = escapeHtml(post.title || '');
+  const safeCategory = escapeHtml(post.category || 'Security');
+  const safeDate = escapeHtml(post.date || '');
+  const safeReadTime = escapeHtml(post.readTime || '5 min read');
+  const safeCoverUrl = escapeHtml(sanitizeStaticUrl(post.imageUrl) || `/blog-assets/${slug}/cover.png`);
 
   return `
     <main style="padding: 40px; max-width: 900px; margin: 0 auto; font-family: sans-serif; line-height: 1.8; color: #333;">
@@ -477,9 +511,9 @@ function generateBlogPageContent(post, slug) {
       <header style="border-bottom: 2px solid #1e3a8a; padding-bottom: 20px; margin-bottom: 30px;">
         <span style="background: #dbeafe; color: #1e40af; padding: 3px 10px; border-radius: 20px; font-size: 12px; font-weight: bold;">${safeCategory}</span>
         <h1 style="color: #1e3a8a; margin: 15px 0 10px 0; font-size: 28px;">${safeTitle}</h1>
-        <p style="color: #666; font-size: 14px;">${post.date || ''} &bull; ${post.readTime || '5 min read'} &bull; Unique Delta Force Pvt Ltd</p>
+        <p style="color: #666; font-size: 14px;">${safeDate} &bull; ${safeReadTime} &bull; Unique Delta Force Pvt Ltd</p>
       </header>
-      ${coverUrl ? `<img src="${coverUrl}" alt="${safeTitle}" style="width:100%; max-height:400px; object-fit:cover; border-radius:8px; margin-bottom:30px;" />` : ''}
+      ${safeCoverUrl ? `<img src="${safeCoverUrl}" alt="${safeTitle}" style="width:100%; max-height:400px; object-fit:cover; border-radius:8px; margin-bottom:30px;" />` : ''}
       <article style="margin-bottom: 40px;">
         <p style="font-size: 18px; color: #555; margin-bottom: 20px;"><strong>${plainExcerpt}</strong></p>
         <p>${plainContent}${plainContent.length >= 2000 ? '...' : ''}</p>
@@ -528,10 +562,10 @@ function updateSitemap(blogPosts, blogSlugs) {
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${allEntries.map(e => `  <url>
-    <loc>${e.loc}</loc>
-    <lastmod>${e.lastmod}</lastmod>
-    <changefreq>${e.changefreq}</changefreq>
-    <priority>${e.priority}</priority>
+    <loc>${escapeHtml(e.loc)}</loc>
+    <lastmod>${escapeHtml(e.lastmod)}</lastmod>
+    <changefreq>${escapeHtml(e.changefreq)}</changefreq>
+    <priority>${escapeHtml(e.priority)}</priority>
   </url>`).join('\n')}
 </urlset>
 `;
@@ -574,18 +608,18 @@ async function main() {
 
   if (blogPosts.length > 0) {
     for (const post of blogPosts) {
-      // Derive slug using same logic as BlogsPage.tsx generateSlug()
-      const slug = post.slug || slugFromTitle(post.title);
+      // Derive and strictly validate slug to prevent path traversal (#560)
+      const slug = sanitizeSlug(post.slug) || sanitizeSlug(slugFromTitle(post.title || ''));
       if (!slug) continue;
 
       const blogRoute = `blogs/${slug}`;
       const canonical = `https://udfonline.in/blogs/${slug}`;
-      const safeTitle = (post.title || '').replace(/"/g, '&quot;');
-      const safeExcerpt = (post.excerpt || '').replace(/"/g, '&quot;');
-      const blogCover = post.imageUrl || `https://udfonline.in/blog-assets/${slug}/cover.png`;
+      const rawTitle = post.title || '';
+      const rawExcerpt = post.excerpt || '';
+      const blogCover = sanitizeStaticUrl(post.imageUrl) || `https://udfonline.in/blog-assets/${slug}/cover.png`;
       const html = injectIntoTemplate(templateHtml, {
-        title: `${safeTitle} | UDF Security Blog`,
-        description: safeExcerpt || `Read ${safeTitle} on the UDF Security knowledge base.`,
+        title: `${rawTitle} | UDF Security Blog`,
+        description: rawExcerpt || `Read ${rawTitle} on the UDF Security knowledge base.`,
         canonical,
         image: blogCover,
         bodyContent: generateBlogPageContent(post, slug)
@@ -601,11 +635,13 @@ async function main() {
   if (localSlugs.length > 0) {
     const existingSlugs = new Set(blogSlugs.map(b => b.slug));
     console.log(`  Processing ${localSlugs.length} local blog-assets slugs...`);
-    for (const slug of localSlugs) {
-      if (existingSlugs.has(slug)) continue; // already generated from Firestore
+    for (const rawSlug of localSlugs) {
+      const slug = sanitizeSlug(rawSlug);
+      if (!slug || existingSlugs.has(slug)) continue; // invalid or already generated from Firestore
       const blogRoute = `blogs/${slug}`;
       const canonical = `https://udfonline.in/blogs/${slug}`;
       const title = slug.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+      const safeTitleHtml = escapeHtml(title);
 
       const html = injectIntoTemplate(templateHtml, {
         title: `${title} | UDF Security Blog`,
@@ -618,7 +654,7 @@ async function main() {
               <a href="/blogs" style="color: #2563eb;">Security Insights</a>
             </nav>
             <header style="border-bottom: 2px solid #1e3a8a; padding-bottom: 20px; margin-bottom: 30px;">
-              <h1 style="color: #1e3a8a; margin: 0 0 10px 0;">${title}</h1>
+              <h1 style="color: #1e3a8a; margin: 0 0 10px 0;">${safeTitleHtml}</h1>
               <p style="color: #666;">Unique Delta Force Pvt Ltd — Security Industry Knowledge Base</p>
             </header>
             <article>

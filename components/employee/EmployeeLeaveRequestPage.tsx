@@ -292,43 +292,83 @@ const EmployeeLeaveRequestPage: React.FC<EmployeeLeaveRequestPageProps> = ({
           <p className="text-gray-500">You haven't submitted any leave requests yet.</p>
         </div>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-gray-200">
-            <thead className="bg-gray-50">
-              <tr>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Type</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Start Date</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">End Date</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Reason</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Current Status</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Submitted</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Admin Comments</th>
-              </tr>
-            </thead>
-            <tbody className="bg-white divide-y divide-gray-200">
-              {sortedRequests.map(req => (
-                <tr key={req.id}>
-                  <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-600">{getLeaveLabel(req.leaveType)}</td>
-                  <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-500">{new Date(req.startDate).toLocaleDateString()}</td>
-                  <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-500">{new Date(req.endDate).toLocaleDateString()}</td>
-                  <td className="px-4 py-3 text-sm text-gray-500 truncate max-w-xs">{req.reason || '-'}</td>
-                  <td className="px-4 py-3 whitespace-nowrap text-sm">
-                    <div className="flex flex-col">
-                      <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full w-fit ${getStatusColor(req.status)}`}>
-                        {req.status}
-                      </span>
-                      {req.status === RequestStatus.PENDING && (
-                        <span className="text-[10px] text-gray-500 mt-1 font-medium">{getStepName(req.currentLevel, req.status)}</span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-500">{new Date(req.submissionDate).toLocaleDateString()}</td>
-                  <td className="px-4 py-3 text-sm text-gray-500 truncate max-w-xs">{req.adminComments || '-'}</td>
+        <>
+          {/* Mobile Card List (M-03) */}
+          <div className="block md:hidden space-y-3">
+            {sortedRequests.map(req => (
+              <div key={req.id} className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-gray-900 text-sm">{getLeaveLabel(req.leaveType)}</p>
+                    <p className="text-xs text-gray-500">
+                      {new Date(req.startDate).toLocaleDateString()} – {new Date(req.endDate).toLocaleDateString()}
+                    </p>
+                  </div>
+                  <div className="flex flex-col items-end shrink-0">
+                    <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${getStatusColor(req.status)}`}>
+                      {req.status}
+                    </span>
+                    {req.status === RequestStatus.PENDING && (
+                      <span className="text-[10px] text-gray-500 mt-1 font-medium text-right">{getStepName(req.currentLevel, req.status)}</span>
+                    )}
+                  </div>
+                </div>
+                {req.reason && (
+                  <p className="text-xs text-gray-600 break-words">
+                    <span className="font-medium text-gray-700">Reason:</span> {req.reason}
+                  </p>
+                )}
+                {req.adminComments && (
+                  <p className="text-xs text-blue-700 bg-blue-50 border border-blue-100 rounded-md p-2 break-words">
+                    <span className="font-medium">Admin:</span> {req.adminComments}
+                  </p>
+                )}
+                <p className="text-[11px] text-gray-400 pt-1 border-t border-gray-100">
+                  Submitted {new Date(req.submissionDate).toLocaleDateString()}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="min-w-full divide-y divide-gray-200">
+              <thead className="bg-gray-50">
+                <tr>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Type</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Start Date</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">End Date</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Reason</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Current Status</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Submitted</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Admin Comments</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody className="bg-white divide-y divide-gray-200">
+                {sortedRequests.map(req => (
+                  <tr key={req.id}>
+                    <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-600">{getLeaveLabel(req.leaveType)}</td>
+                    <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-500">{new Date(req.startDate).toLocaleDateString()}</td>
+                    <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-500">{new Date(req.endDate).toLocaleDateString()}</td>
+                    <td className="px-4 py-3 text-sm text-gray-500 truncate max-w-xs">{req.reason || '-'}</td>
+                    <td className="px-4 py-3 whitespace-nowrap text-sm">
+                      <div className="flex flex-col">
+                        <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full w-fit ${getStatusColor(req.status)}`}>
+                          {req.status}
+                        </span>
+                        {req.status === RequestStatus.PENDING && (
+                          <span className="text-[10px] text-gray-500 mt-1 font-medium">{getStepName(req.currentLevel, req.status)}</span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-500">{new Date(req.submissionDate).toLocaleDateString()}</td>
+                    <td className="px-4 py-3 text-sm text-gray-500 truncate max-w-xs">{req.adminComments || '-'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </div>
   );

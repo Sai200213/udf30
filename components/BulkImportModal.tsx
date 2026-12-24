@@ -256,7 +256,7 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                                     <AlertTriangle size={16} className="mr-2" />
                                     Validation Errors ({validationErrors.length})
                                 </h4>
-                                <div className="max-h-32 overflow-y-auto border border-red-100 rounded bg-white">
+                                <div className="max-h-32 overflow-y-auto overflow-x-auto border border-red-100 rounded bg-white">
                                     <table className="w-full text-[11px]">
                                         <thead className="bg-red-50 text-red-800 sticky top-0">
                                             <tr>
@@ -314,7 +314,7 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                         )}
 
                         {/* Data Preview Table */}
-                        <div className="max-h-48 overflow-y-auto border border-gray-200 rounded-lg">
+                        <div className="max-h-48 overflow-y-auto overflow-x-auto border border-gray-200 rounded-lg">
                             <table className="w-full text-sm">
                                 <thead className="bg-gray-100 sticky top-0">
                                     <tr>
@@ -432,7 +432,7 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                             </div>
                         </div>
 
-                        <div className="max-h-60 overflow-y-auto border border-amber-100 rounded-lg bg-white">
+                        <div className="max-h-60 overflow-y-auto overflow-x-auto border border-amber-100 rounded-lg bg-white">
                             <table className="w-full text-xs">
                                 <thead className="bg-amber-50 text-amber-900 sticky top-0">
                                     <tr>
@@ -553,7 +553,7 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                                     <XCircle size={16} className="mr-2" />
                                     Failed Records ({importResult.errors.length})
                                 </h4>
-                                <div className="max-h-48 overflow-y-auto border border-red-100 rounded bg-white">
+                                <div className="max-h-48 overflow-y-auto overflow-x-auto border border-red-100 rounded bg-white">
                                     <table className="w-full text-xs">
                                         <thead className="bg-red-50 text-red-800 sticky top-0">
                                             <tr>

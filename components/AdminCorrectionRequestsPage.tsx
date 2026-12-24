@@ -34,6 +34,7 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
   const [filterType, setFilterType] = useState<string>('ALL');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isClearingExpired, setIsClearingExpired] = useState(false);
+  const [deletingRequestId, setDeletingRequestId] = useState<string | null>(null);
 
   // Load correction requests
   const fetchRequests = async (silent = false) => {
@@ -127,9 +128,11 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
 
   // Delete Handler
   const handleDelete = async (req: CorrectionRequest) => {
+    if (deletingRequestId) return;
     if (!window.confirm(`PERMANENT DELETE: Are you sure you want to delete this correction request for ${req.applicantName}?\nThis will remove the request permanently and clear the active token state on the target record.`)) {
       return;
     }
+    setDeletingRequestId(req.id);
     try {
       await deleteCorrectionRequest(req.id, req.targetType, req.targetId);
       setRequests(prev => prev.filter(r => r.id !== req.id));
@@ -141,6 +144,8 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
     } catch (error: any) {
       console.error("Failed to delete request:", error);
       onNotify("Failed to delete correction request", "error");
+    } finally {
+      setDeletingRequestId(null);
     }
   };
 
@@ -474,7 +479,7 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
                             variant="secondary"
                             size="sm"
                             onClick={() => handleDelete(req)}
-                            disabled={!canDeleteCorrection}
+                            disabled={!canDeleteCorrection || deletingRequestId !== null}
                             title="Delete Request and Token"
                             className="bg-white hover:bg-red-50 hover:border-red-200"
                           >

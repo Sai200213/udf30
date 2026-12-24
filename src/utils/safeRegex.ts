@@ -6,8 +6,8 @@ const REGEX_CACHE = new Map<string, RegExp | null>();
 const MAX_PATTERN_LENGTH = 200;
 const MAX_INPUT_LENGTH = 2000;
 
-// Reject nested quantifiers / exponential backtracking structures like (a+)+, ([a-z]+)*, (.*)+
-const UNSAFE_NESTED_QUANTIFIER_RE = /\([^)]*[+*][^)]*\)\s*[+*{]|\(\?[^)]*[+*][^)]*\)\s*[+*{]|([+*?])\s*\1/;
+// #584: Reject nested quantifiers, bounded {m,n} nesting, alternation inside repeated groups, and backreferences
+const UNSAFE_NESTED_QUANTIFIER_RE = /\([^)]*(?:[+*]|\{\d+(?:,\d*)?\})[^)]*\)\s*(?:[+*?]|\{\d+)|\([^)]*\|[^)]*\)\s*(?:[+*]|\{\d+)|([+*?])\s*\1|\\[1-9]/;
 
 export function isSafeRegexPattern(pattern: string): boolean {
     if (!pattern || typeof pattern !== 'string') return false;
@@ -26,8 +26,8 @@ export function safeRegexTest(pattern: string, value: string): boolean {
         return false;
     }
     if (!isSafeRegexPattern(pattern)) {
-        // Fail safe rather than hanging the UI thread on malformed/ReDoS admin pattern
-        return true;
+        // #584: Fail closed on unsafe/ReDoS admin patterns instead of accepting arbitrary input
+        return false;
     }
     let compiled = REGEX_CACHE.get(pattern);
     if (compiled === undefined) {
@@ -39,6 +39,6 @@ export function safeRegexTest(pattern: string, value: string): boolean {
         if (REGEX_CACHE.size > 100) REGEX_CACHE.clear();
         REGEX_CACHE.set(pattern, compiled);
     }
-    if (!compiled) return true;
+    if (!compiled) return false;
     return compiled.test(strVal);
 }

@@ -125,7 +125,15 @@ export const getEmployeeProfile = async (firebaseUser: FirebaseUser): Promise<Us
         }
 
         if (empData) {
-            if (empData.isDisabled === true || empData.isActive === false || empData.isRelieved === true || empData.status === 'Relieved' || empData.status === 'Terminated') {
+            const normStatus = String(empData.status || '').trim().toLowerCase();
+            if (
+                empData.isDisabled === true ||
+                empData.isActive === false ||
+                empData.isBlocked === true ||
+                empData.isRelieved === true ||
+                Boolean(empData.deletedAt) ||
+                ['relieved', 'terminated', 'deleted', 'blocked', 'disabled'].includes(normStatus)
+            ) {
                 await auth.signOut();
                 throw new Error("This account does not exist or has been deactivated. Please contact the administrator.");
             }

@@ -67,15 +67,25 @@ export const updateSiteDetails = async (
     }
 };
 
+// #570: Merge changes against the fresh transaction snapshot by site ID so concurrent edits/additions are not lost
 export const saveAllSites = async (sites: Site[]): Promise<void> => {
     const sitesRef = doc(db, SETTINGS_COLLECTION, SITES_DOC_ID);
     const cleanedSites = stripUndefined(sites);
+    let mergedSites: Site[] = cleanedSites;
     await runTransaction(db, async (tx) => {
-        await tx.get(sitesRef);
-        tx.set(sitesRef, { sites: cleanedSites }, { merge: true });
+        const snap = await tx.get(sitesRef);
+        const existingSites: Site[] = snap.exists() && Array.isArray(snap.data()?.sites) ? snap.data().sites : [];
+        const byId = new Map<string, Site>(existingSites.filter(s => s && s.id).map(s => [s.id, s]));
+        cleanedSites.forEach(s => {
+            if (!s || !s.id) return;
+            const existing = byId.get(s.id);
+            byId.set(s.id, existing ? { ...existing, ...s } : s);
+        });
+        mergedSites = Array.from(byId.values());
+        tx.set(sitesRef, { sites: mergedSites }, { merge: true });
     });
-    setCachedConfig('sites', cleanedSites);
-    await logSystemAction('UPDATE', 'SITES', `Updated sites portfolio configuration (${sites.length} sites total)`);
+    setCachedConfig('sites', mergedSites);
+    await logSystemAction('UPDATE', 'SITES', `Updated sites portfolio configuration (${mergedSites.length} sites total)`);
 };
 
 export const getSiteById = async (siteId: string): Promise<Site | undefined> => {

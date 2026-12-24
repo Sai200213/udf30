@@ -118,30 +118,83 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
     }, []);
 
-    // CLOUD-3: Real-time custom claims & permissions sync listener for Admin/Staff
+    // CLOUD-3 & #569: Real-time custom claims, permissions, and existence/deactivation sync listener for Admin/Staff AND Employees
     useEffect(() => {
-        if (!user || user.type !== UserType.ADMIN || !user.id) return;
+        if (!user || !user.id) return;
+        const isAdminUser = user.type === UserType.ADMIN;
+        const loginRedirectPath = isAdminUser ? '/' : '/login';
 
-        let unsubStaff: (() => void) | null = null;
-        let unsubUsers: (() => void) | null = null;
+        let unsubPrimary: (() => void) | null = null;
+        let unsubFallback: (() => void) | null = null;
         let cancelled = false;
+
+        const forceSignOut = async (reason: string) => {
+            log.warn(`AuthContext: ${reason}. Terminating session immediately.`);
+            try {
+                await auth.signOut();
+            } catch (_) {}
+            setUser(null);
+            window.location.href = loginRedirectPath;
+        };
+
         const listenForClaimUpdates = async () => {
             try {
                 const { db } = await import('../firebase/config');
                 const { doc, onSnapshot } = await import('firebase/firestore');
                 if (cancelled) return;
 
+                if (!isAdminUser) {
+                    // #569: Live deactivation/relief/deletion listener for Employees
+                    const checkEmployeeData = async (data: Record<string, any>) => {
+                        const statusLower = String(data.status || '').toLowerCase().trim();
+                        if (
+                            data.isDisabled === true ||
+                            data.isActive === false ||
+                            data.isRelieved === true ||
+                            data.isBlocked === true ||
+                            statusLower === 'relieved' ||
+                            statusLower === 'terminated' ||
+                            statusLower === 'rejected' ||
+                            Boolean(data.deletedAt)
+                        ) {
+                            await forceSignOut('Employee account disabled, blocked, relieved, or deleted');
+                        }
+                    };
+                    const empRef = doc(db, 'employees', user.id);
+                    unsubPrimary = onSnapshot(empRef, async (snap) => {
+                        if (snap.exists()) {
+                            if (unsubFallback) { unsubFallback(); unsubFallback = null; }
+                            await checkEmployeeData(snap.data());
+                        } else if (!unsubFallback) {
+                            const subRef = doc(db, 'onboarding_submissions', user.id);
+                            unsubFallback = onSnapshot(subRef, async (sSnap) => {
+                                if (sSnap.exists()) {
+                                    await checkEmployeeData(sSnap.data());
+                                } else {
+                                    await forceSignOut('Employee record no longer exists');
+                                }
+                            }, (sErr) => {
+                                log.warn('AuthContext: employee fallback listener warning:', sErr);
+                            });
+                        }
+                    }, (err) => {
+                        log.warn('AuthContext: employee status listener warning:', err);
+                    });
+                    return;
+                }
+
                 let lastClaimsSig: string | null = null;
 
                 const handleProfileData = async (data: Record<string, any>) => {
-                    // Check if account has been disabled or suspended (UDF-AUD-179)
-                    if (data.isDisabled === true || data.status === 'suspended' || data.status === 'inactive' || data.isActive === false) {
-                        log.warn('AuthContext: Account has been disabled or suspended. Terminating session immediately.');
-                        try {
-                            await auth.signOut();
-                        } catch (_) {}
-                        setUser(null);
-                        window.location.href = '/login';
+                    // Check if account has been disabled, deleted, or suspended (UDF-AUD-179 / #569)
+                    if (
+                        data.isDisabled === true ||
+                        data.status === 'suspended' ||
+                        data.status === 'inactive' ||
+                        data.isActive === false ||
+                        Boolean(data.deletedAt)
+                    ) {
+                        await forceSignOut('Staff account has been disabled, deleted, or suspended');
                         return;
                     }
 
@@ -198,27 +251,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                             const errCode = String(tokenErr?.code || '');
                             const errMsg = String(tokenErr?.message || '');
                             if (errCode === 'auth/user-token-expired' || errCode === 'auth/id-token-revoked' || errMsg.includes('TOKEN_EXPIRED')) {
-                                log.warn('AuthContext: Session token expired/revoked after privilege downgrade. Signing out cleanly.');
-                                try {
-                                    await auth.signOut();
-                                } catch (_) {}
-                                setUser(null);
-                                window.location.href = '/login';
+                                await forceSignOut('Session token expired/revoked after privilege downgrade');
                             }
                         }
                     }
                 };
 
                 const staffRef = doc(db, 'staff_accounts', user.id);
-                unsubStaff = onSnapshot(staffRef, async (snap) => {
+                unsubPrimary = onSnapshot(staffRef, async (snap) => {
                     if (snap.exists()) {
+                        if (unsubFallback) { unsubFallback(); unsubFallback = null; }
                         await handleProfileData(snap.data());
-                    } else if (!unsubUsers) {
-                        // Fallback listener for users/{user.id} (e.g. SuperAdmin)
+                    } else if (!unsubFallback) {
+                        // Fallback listener for users/{user.id} (e.g. SuperAdmin); sign out immediately if missing from both (#569)
                         const userDocRef = doc(db, 'users', user.id);
-                        unsubUsers = onSnapshot(userDocRef, async (uSnap) => {
+                        unsubFallback = onSnapshot(userDocRef, async (uSnap) => {
                             if (uSnap.exists()) {
                                 await handleProfileData(uSnap.data());
+                            } else {
+                                await forceSignOut('Staff account record was deleted from both staff_accounts and users');
                             }
                         }, (uErr) => {
                             log.warn('AuthContext: users claim listener warning:', uErr);
@@ -228,15 +279,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     log.warn('AuthContext: staff_accounts claim listener warning:', err);
                 });
             } catch (setupErr) {
-                log.warn('AuthContext: Could not attach staff claim listener:', setupErr);
+                log.warn('AuthContext: Could not attach account listener:', setupErr);
             }
         };
 
         listenForClaimUpdates();
         return () => {
             cancelled = true;
-            if (unsubStaff) unsubStaff();
-            if (unsubUsers) unsubUsers();
+            if (unsubPrimary) unsubPrimary();
+            if (unsubFallback) unsubFallback();
         };
     }, [user?.id, user?.type]);
 

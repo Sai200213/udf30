@@ -119,9 +119,16 @@ function openDB(): Promise<IDBDatabase> {
   });
 }
 
+const MAX_SESSION_FILE_BYTES = 15 * 1024 * 1024; // 15 MB per file cap (#526)
+const MAX_SESSION_FILE_ENTRIES = 20;
+
 /** Save a File to IndexedDB under the given fieldId key */
 export async function saveFileToSession(fieldId: string, file: File): Promise<void> {
   try {
+    if (file.size > MAX_SESSION_FILE_BYTES) {
+      console.warn(`[fileSessionStore] Skipping session cache for ${fieldId}: file exceeds 15MB cap.`);
+      return;
+    }
     const buffer = await file.arrayBuffer();
     const { ciphertext, iv } = await encryptBuffer(buffer);
 
@@ -129,12 +136,35 @@ export async function saveFileToSession(fieldId: string, file: File): Promise<vo
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
 
+    // Prune oldest entries if exceeding MAX_SESSION_FILE_ENTRIES (#526)
+    const [existingKeys, existingVals] = await Promise.all([
+      new Promise<IDBValidKey[]>((resolve, reject) => {
+        const r = store.getAllKeys();
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      }),
+      new Promise<any[]>((resolve, reject) => {
+        const r = store.getAll();
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      })
+    ]);
+    const otherEntries = existingKeys
+      .map((k, i) => ({ key: k, cachedAt: Number(existingVals[i]?.cachedAt || existingVals[i]?.lastModified || 0) }))
+      .filter(e => String(e.key) !== fieldId);
+    if (otherEntries.length >= MAX_SESSION_FILE_ENTRIES) {
+      otherEntries.sort((a, b) => a.cachedAt - b.cachedAt);
+      const toRemove = otherEntries.slice(0, otherEntries.length - MAX_SESSION_FILE_ENTRIES + 1);
+      toRemove.forEach(e => store.delete(e.key));
+    }
+
     store.put(
       {
         name: file.name,
         type: file.type,
         size: file.size,
         lastModified: file.lastModified,
+        cachedAt: Date.now(),
         buffer: ciphertext,
         iv: iv,
       },

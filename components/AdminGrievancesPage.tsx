@@ -91,6 +91,8 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
     const [resolutionNotes, setResolutionNotes] = useState('');
     const [targetStatus, setTargetStatus] = useState<'pending' | 'in-review' | 'resolved' | 'dismissed'>('in-review');
     const [isSavingComplaint, setIsSavingComplaint] = useState(false);
+    const [deletingComplaintId, setDeletingComplaintId] = useState<string | null>(null);
+    const [deletingInquiryId, setDeletingInquiryId] = useState<string | null>(null);
 
     // Rewards State
     const [redemptions, setRedemptions] = useState<RewardRedemptionItem[]>([]);
@@ -295,12 +297,14 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
 
     // Delete inquiry
     const handleDeleteInquiry = async (id: string, name: string) => {
+        if (deletingInquiryId) return;
         const canManageInquiries = isSuperAdmin || hasPermission(Permission.MANAGE_SYSTEM);
         if (!canManageInquiries) {
             if (onNotify) onNotify('You do not have permission to delete business inquiries', 'error');
             return;
         }
         if (!window.confirm(`Are you sure you want to delete inquiry from "${name}"? This action cannot be undone.`)) return;
+        setDeletingInquiryId(id);
         try {
             const ok = await deleteContactInquiry(id);
             if (ok) {
@@ -312,6 +316,8 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
         } catch (err: any) {
             console.error('Error deleting inquiry:', err);
             if (onNotify) onNotify(err?.message || 'Delete failed', 'error');
+        } finally {
+            setDeletingInquiryId(null);
         }
     };
 
@@ -354,11 +360,13 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
 
     // Delete complaint
     const handleDeleteComplaint = async (id: string) => {
+        if (deletingComplaintId) return;
         if (!canDeleteGrievances) {
             if (onNotify) onNotify('You do not have permission to delete grievances', 'error');
             return;
         }
         if (!window.confirm('Are you sure you want to delete this grievance record? This action cannot be undone.')) return;
+        setDeletingComplaintId(id);
         try {
             const ok = await deleteComplaint(id);
             if (ok) {
@@ -369,6 +377,8 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
         } catch (err: any) {
             console.error('Error deleting complaint:', err);
             if (onNotify) onNotify(err?.message || 'Delete failed', 'error');
+        } finally {
+            setDeletingComplaintId(null);
         }
     };
 
@@ -630,8 +640,9 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                                                     </Button>
                                                     {canDeleteGrievances && (
                                                         <button
+                                                            disabled={deletingComplaintId !== null}
                                                             onClick={() => handleDeleteComplaint(item.id)}
-                                                            className="text-gray-400 hover:text-red-600 p-1.5 transition-colors"
+                                                            className="text-gray-400 hover:text-red-600 p-1.5 transition-colors disabled:opacity-40"
                                                             title="Delete Grievance Record"
                                                         >
                                                             <Trash2 className="h-4 w-4" />
@@ -991,8 +1002,9 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                                                         {isSuperAdmin && (
                                                             <button
                                                                 type="button"
+                                                                disabled={deletingInquiryId !== null}
                                                                 onClick={() => handleDeleteInquiry(item.id, item.name)}
-                                                                className="text-gray-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50 transition-colors"
+                                                                className="text-gray-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50 transition-colors disabled:opacity-40"
                                                                 title="Delete inquiry"
                                                             >
                                                                 <Trash2 size={16} />
@@ -1233,8 +1245,9 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                             {isSuperAdmin ? (
                                 <button
                                     type="button"
+                                    disabled={deletingInquiryId !== null}
                                     onClick={() => handleDeleteInquiry(selectedInquiry.id, selectedInquiry.name)}
-                                    className="text-red-600 hover:text-red-800 text-xs font-bold flex items-center gap-1 px-2 py-1 rounded hover:bg-red-50"
+                                    className="text-red-600 hover:text-red-800 text-xs font-bold flex items-center gap-1 px-2 py-1 rounded hover:bg-red-50 disabled:opacity-40"
                                 >
                                     <Trash2 size={14} /> Delete Lead
                                 </button>

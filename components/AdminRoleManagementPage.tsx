@@ -864,7 +864,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
                   {role.isDisabled && <span className="text-[9px] bg-red-100 text-red-600 px-1 rounded font-bold uppercase">Suspended</span>}
                 </div>
 
-                <div className="absolute top-3 right-3 opacity-0 group-hover:opacity-100 transition-opacity flex space-x-1">
+                <div className="absolute top-3 right-3 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex space-x-1">
                   <button
                     type="button"
                     onClick={(e) => { e.stopPropagation(); toggleRoleStatus(role.id); }}
@@ -883,7 +883,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
                   </button>
                 </div>
 
-                <div className={`mt-4 flex items-center text-xs font-medium opacity-0 group-hover:opacity-100 transition-opacity ${role.isDisabled ? 'text-gray-400' : 'text-blue-600'}`}>
+                <div className={`mt-4 flex items-center text-xs font-medium opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity ${role.isDisabled ? 'text-gray-400' : 'text-blue-600'}`}>
                   Manage Access <ChevronRight size={14} className="ml-1" />
                 </div>
               </div>

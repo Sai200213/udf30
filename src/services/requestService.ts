@@ -31,6 +31,7 @@ function subscribeSiteScopedCollection<T extends { id: string }>(
     options: {
         allowedSiteIds?: string[];
         baseConstraints?: QueryConstraint[];
+        orderByField?: string;
         globalOrderByField?: string;
         maxItems?: number;
         sortMerged?: (a: T, b: T) => number;
@@ -40,11 +41,14 @@ function subscribeSiteScopedCollection<T extends { id: string }>(
     const {
         allowedSiteIds,
         baseConstraints = [],
+        orderByField,
         globalOrderByField,
         maxItems = 200,
         sortMerged,
         logLabel = collectionName
     } = options;
+
+    const effectiveGlobalOrderField = orderByField || globalOrderByField;
 
     if (allowedSiteIds !== undefined && allowedSiteIds.length === 0) {
         callback([]);
@@ -62,12 +66,16 @@ function subscribeSiteScopedCollection<T extends { id: string }>(
         };
 
         const unsubs = chunks.map((chunk, idx) => {
-            const q = query(
-                collection(db, collectionName),
+            const chunkConstraints: QueryConstraint[] = [
                 ...baseConstraints,
                 where('siteId', 'in', chunk),
-                limit(maxItems)
-            );
+            ];
+            // #571: Apply orderBy before limit on site-scoped streams so newest requests are never dropped
+            if (orderByField) {
+                chunkConstraints.push(orderBy(orderByField, 'desc'));
+            }
+            chunkConstraints.push(limit(maxItems));
+            const q = query(collection(db, collectionName), ...chunkConstraints);
             return onSnapshot(q, (snap) => {
                 perChunk.set(idx, snap.docs.map(d => ({ ...d.data(), id: d.id } as T)));
                 emitMerged();
@@ -80,14 +88,14 @@ function subscribeSiteScopedCollection<T extends { id: string }>(
     }
 
     const constraints: QueryConstraint[] = [...baseConstraints];
-    if (globalOrderByField) {
-        constraints.push(orderBy(globalOrderByField, 'desc'));
+    if (effectiveGlobalOrderField) {
+        constraints.push(orderBy(effectiveGlobalOrderField, 'desc'));
     }
     constraints.push(limit(maxItems));
 
     return onSnapshot(query(collection(db, collectionName), ...constraints), (snap) => {
         const items = snap.docs.map(d => ({ ...d.data(), id: d.id } as T));
-        if (sortMerged && !globalOrderByField) items.sort(sortMerged);
+        if (sortMerged && !effectiveGlobalOrderField) items.sort(sortMerged);
         log.log(`Synced ${items.length} ${logLabel}`);
         callback(items);
     }, (error) => {
@@ -237,6 +245,8 @@ export const subscribeToLeaveRequests = (callback: (reqs: LeaveRequest[]) => voi
     return subscribeSiteScopedCollection<LeaveRequest>(LEAVE_REQ_COL, callback, {
         allowedSiteIds,
         baseConstraints: [where('status', '==', 'Pending')],
+        orderByField: 'submissionDate',
+        sortMerged: (a, b) => new Date(b.submissionDate || 0).getTime() - new Date(a.submissionDate || 0).getTime(),
         maxItems: 200,
         logLabel: 'pending leave requests'
     });
@@ -294,6 +304,8 @@ export const subscribeToAccountUpdates = (callback: (reqs: AccountUpdateRequest[
     return subscribeSiteScopedCollection<AccountUpdateRequest>(ACCOUNT_UPD_COL, callback, {
         allowedSiteIds,
         baseConstraints: [where('status', '==', 'Pending')],
+        orderByField: 'submissionDate',
+        sortMerged: (a, b) => new Date(b.submissionDate || 0).getTime() - new Date(a.submissionDate || 0).getTime(),
         maxItems: 200,
         logLabel: 'pending account updates'
     });
@@ -330,6 +342,8 @@ export const subscribeToResignationRequests = (callback: (reqs: ResignationReque
     return subscribeSiteScopedCollection<ResignationRequest>(RESIGNATION_COL, callback, {
         allowedSiteIds,
         baseConstraints: [where('status', '==', 'Pending')],
+        orderByField: 'submissionDate',
+        sortMerged: (a, b) => new Date(b.submissionDate || 0).getTime() - new Date(a.submissionDate || 0).getTime(),
         maxItems: 150,
         logLabel: 'pending resignations'
     });
@@ -361,39 +375,82 @@ export const updateResignationRequest = async (request: ResignationRequest) => {
     await logSystemAction(action, 'EMPLOYEES', `Resignation request for ${request.employeeName} (${request.employeeId}) updated to ${request.status} (relieving: ${request.relievingDate})`);
 };
 
-const _attemptedAutoRelieveIds = new Set<string>();
+// #592: Parse date strings/objects strictly into IST ISO YYYY-MM-DD (returns null if unparseable)
+const parseDateToIstYmd = (raw: unknown): string | null => {
+    if (!raw) return null;
+    if (typeof (raw as any)?.toDate === 'function') {
+        const d = (raw as any).toDate();
+        return isNaN(d.getTime()) ? null : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
+    }
+    if (raw instanceof Date) {
+        return isNaN(raw.getTime()) ? null : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(raw);
+    }
+    const str = String(raw).trim();
+    if (!str) return null;
 
-// Auto-relieve employees whose notice period has concluded
+    const isoDateOnly = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    if (isoDateOnly) {
+        const [, y, m, d] = isoDateOnly;
+        const mm = m.padStart(2, '0');
+        const dd = d.padStart(2, '0');
+        const parsed = new Date(`${y}-${mm}-${dd}T00:00:00+05:30`);
+        if (!isNaN(parsed.getTime()) &&
+            new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(parsed) === `${y}-${mm}-${dd}`) {
+            return `${y}-${mm}-${dd}`;
+        }
+        return null;
+    }
+
+    const dmyMatch = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    if (dmyMatch) {
+        const [, d, m, y] = dmyMatch;
+        const mm = m.padStart(2, '0');
+        const dd = d.padStart(2, '0');
+        const parsed = new Date(`${y}-${mm}-${dd}T00:00:00+05:30`);
+        if (!isNaN(parsed.getTime()) &&
+            new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(parsed) === `${y}-${mm}-${dd}`) {
+            return `${y}-${mm}-${dd}`;
+        }
+        return null;
+    }
+
+    const parsed = new Date(str);
+    if (!isNaN(parsed.getTime())) {
+        return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(parsed);
+    }
+    return null;
+};
+
+// #592: Client-side auto-relieve is disabled; automatic notice-period exits are executed solely by processNoticePeriodExitsCron
 export const processDueResignations = async (requests: ResignationRequest[]): Promise<void> => {
     if (!requests || requests.length === 0) return;
     const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
 
-    const { relieveEmployee } = await import('./employeeService');
-
+    let dueCount = 0;
     for (const req of requests) {
-        if (req.status === 'Approved' && !req.isProcessed && req.relievingDate && !_attemptedAutoRelieveIds.has(req.id)) {
-            const relDateStr = String(req.relievingDate).split('T')[0];
-            if (relDateStr <= todayStr) {
-                _attemptedAutoRelieveIds.add(req.id);
-                try {
-                    await relieveEmployee(req.employeeId, req.relievingDate, 'Resignation');
-                    // Avoid client-side setDoc on resignations which fails for non-SuperAdmins under firestore.rules (UDF-AUD-269)
-                    // Authoritative process flags and notifications are managed via Cloud Function cron
-                    log.log(`[AutoRelieve] Relieved ${req.employeeId} (${req.employeeName}) on relieving date ${req.relievingDate}`);
-                } catch (e) {
-                    log.error(`[AutoRelieve] Failed to auto-relieve ${req.employeeId}:`, e);
-                }
+        if (req.status === 'Approved' && !req.isProcessed && req.relievingDate) {
+            const relDateStr = parseDateToIstYmd(req.relievingDate);
+            if (relDateStr && relDateStr <= todayStr) {
+                dueCount++;
             }
         }
     }
+    if (dueCount > 0) {
+        log.log(`[AutoRelieve] ${dueCount} approved resignation(s) are due as of ${todayStr}; automatic relieving is handled by the nightly server job.`);
+    }
 };
 
+// #593: Treat undefined (not []) as global scope; return [] immediately for 0-site staff; sort newest-first by submissionDate
 export const fetchResignationRequestsByStatus = async (
     status: RequestStatus | 'ALL',
-    allowedSiteIds: string[] = [],
+    allowedSiteIds?: string[],
     limitCount: number = 100
 ): Promise<ResignationRequest[]> => {
     try {
+        if (allowedSiteIds !== undefined && allowedSiteIds.length === 0) {
+            return [];
+        }
+
         const colRef = collection(db, RESIGNATION_COL);
         const baseConstraints: QueryConstraint[] = [];
 
@@ -405,14 +462,16 @@ export const fetchResignationRequestsByStatus = async (
             const chunks = chunkSiteIds(allowedSiteIds, 30);
             const snaps = await Promise.all(
                 chunks.map(chunk =>
-                    getDocs(query(colRef, ...baseConstraints, where('siteId', 'in', chunk), limit(limitCount)))
+                    getDocs(query(colRef, ...baseConstraints, where('siteId', 'in', chunk), orderBy('submissionDate', 'desc'), limit(limitCount)))
                 )
             );
             const combined = snaps.flatMap(s => s.docs.map(d => ({ ...d.data(), id: d.id } as ResignationRequest)));
-            return Array.from(new Map(combined.map(r => [r.id, r])).values()).slice(0, limitCount);
+            return Array.from(new Map(combined.map(r => [r.id, r])).values())
+                .sort((a, b) => new Date(b.submissionDate || 0).getTime() - new Date(a.submissionDate || 0).getTime())
+                .slice(0, limitCount);
         }
 
-        const q = query(colRef, ...baseConstraints, limit(limitCount));
+        const q = query(colRef, ...baseConstraints, orderBy('submissionDate', 'desc'), limit(limitCount));
         const snap = await getDocs(q);
         return snap.docs.map(d => ({ ...d.data(), id: d.id } as ResignationRequest));
     } catch (err) {

@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, Rea
 import { v4 as uuidv4 } from 'uuid';
 import { Notification, UserType } from '../../types';
 import { AppView } from '../../App';
-import { db, functions } from '../firebase/config';
+import { db, functions, auth } from '../firebase/config';
 import { httpsCallable } from 'firebase/functions';
 import { collection, doc, query, where, orderBy, limit, onSnapshot, setDoc, updateDoc, writeBatch, serverTimestamp, arrayUnion } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
@@ -198,19 +198,21 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
     const markNotificationAsRead = useCallback(async (id: string) => {
         setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
         try {
+            const authUid = auth.currentUser?.uid || user?.id;
             const notif = notifications.find(n => n.id === id);
             const isBroadcast = notif && (notif.targetUserId === 'all_admins' || notif.targetUserId === 'admin' || notif.targetUserId.startsWith('ROLE:'));
-            const alreadyInReadBy = Array.isArray((notif as any)?.readBy) && user?.id && (notif as any).readBy.includes(user.id);
+            const alreadyInReadBy = Array.isArray((notif as any)?.readBy) && authUid && (notif as any).readBy.includes(authUid);
             if (isBroadcast) {
-                if (user?.id && !alreadyInReadBy) {
+                // #566: Always write auth.currentUser.uid into readBy to satisfy firestore.rules
+                if (authUid && !alreadyInReadBy) {
                     await updateDoc(doc(db, 'notifications', id), {
-                        readBy: arrayUnion(user.id)
+                        readBy: arrayUnion(authUid)
                     });
                 }
             } else {
                 await updateDoc(doc(db, 'notifications', id), {
                     read: true,
-                    ...(user?.id && !alreadyInReadBy ? { readBy: arrayUnion(user.id) } : {})
+                    ...(authUid && !alreadyInReadBy ? { readBy: arrayUnion(authUid) } : {})
                 });
             }
         } catch (err) {
@@ -249,23 +251,25 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
         }));
 
         try {
+            const authUid = auth.currentUser?.uid || user?.id;
             const batch = writeBatch(db);
             const unread = notifications.filter(n => !n.read && myTargets.has(n.targetUserId));
             let opCount = 0;
             unread.slice(0, 50).forEach(n => {
                 const isBroadcast = n.targetUserId === 'all_admins' || n.targetUserId === 'admin' || n.targetUserId.startsWith('ROLE:');
-                const alreadyInReadBy = Array.isArray((n as any).readBy) && user?.id && (n as any).readBy.includes(user.id);
+                const alreadyInReadBy = Array.isArray((n as any).readBy) && authUid && (n as any).readBy.includes(authUid);
                 if (isBroadcast) {
-                    if (user?.id && !alreadyInReadBy) {
+                    // #566: Always write auth.currentUser.uid into readBy to satisfy firestore.rules
+                    if (authUid && !alreadyInReadBy) {
                         batch.update(doc(db, 'notifications', n.id), {
-                            readBy: arrayUnion(user.id)
+                            readBy: arrayUnion(authUid)
                         });
                         opCount++;
                     }
                 } else {
                     batch.update(doc(db, 'notifications', n.id), {
                         read: true,
-                        ...(user?.id && !alreadyInReadBy ? { readBy: arrayUnion(user.id) } : {})
+                        ...(authUid && !alreadyInReadBy ? { readBy: arrayUnion(authUid) } : {})
                     });
                     opCount++;
                 }

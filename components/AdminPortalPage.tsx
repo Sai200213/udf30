@@ -929,7 +929,7 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
           );
         }
         return (
-          <div className="h-[calc(100vh-140px)]">
+          <div className="h-[calc(100dvh-140px)]">
             <EmployeeTimelinePage
               employeeId={currentTimelineId}
               onClose={() => {
@@ -1013,7 +1013,7 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
   }, [currentAdminView]);
 
   return (
-    <div className={`h-screen flex bg-gray-100 relative overflow-hidden ${native ? 'native-app' : ''}`}>
+    <div className={`h-screen-safe flex bg-gray-100 relative overflow-hidden ${native ? 'native-app' : ''}`}>
 
       {/* Mobile Overlay */}
       {isMobileMenuOpen && (
@@ -1057,7 +1057,8 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
             className={`p-1.5 rounded-md hover:bg-slate-800 text-slate-400 hover:text-white transition-colors ${(!isSidebarExpanded && !native) ? 'mx-auto' : ''}`}
             title={native ? "Close Menu" : (window.innerWidth < 1024 ? "Close Menu" : (isSidebarCollapsed ? "Expand Sidebar" : "Collapse Sidebar"))}
           >
-            {window.innerWidth < 1024 ? <X size={20} /> : (isSidebarCollapsed ? <Menu size={20} /> : <ChevronLeft size={20} />)}
+            <span className="lg:hidden"><X size={20} /></span>
+            <span className="hidden lg:inline">{isSidebarCollapsed ? <Menu size={20} /> : <ChevronLeft size={20} />}</span>
           </button>
         </div>
 
@@ -1200,7 +1201,7 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
           )}
         </div>
       </aside>
-      <main className={`flex-1 overflow-y-auto bg-gray-50/50 custom-scrollbar ${native ? 'p-0' : 'p-6 lg:p-8'}`}>
+      <main className={`flex-1 overflow-y-auto bg-gray-50/50 custom-scrollbar ${native ? 'p-0' : 'p-3 sm:p-6 lg:p-8'}`}>
         {/* Native Top Bar */}
         {native && (
           <div className="native-top-bar">
@@ -1280,7 +1281,7 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
                 </button>
 
                 {isNotificationOpen && (
-                  <div className="absolute right-0 mt-2 w-80 bg-white rounded-lg shadow-xl border border-gray-200 z-50 animate-in fade-in slide-in-from-top-2">
+                  <div className="absolute right-0 mt-2 w-[min(20rem,calc(100vw-1.5rem))] bg-white rounded-lg shadow-xl border border-gray-200 z-50 animate-in fade-in slide-in-from-top-2">
                     <div className="p-3 border-b flex justify-between items-center bg-gray-50 rounded-t-lg">
                       <h4 className="font-bold text-gray-700 text-sm">Notifications</h4>
                       {unreadCount > 0 && (

@@ -5,7 +5,7 @@ import Input from './common/Input';
 import Modal from './common/Modal';
 import SecureDocumentLink from '../src/components/common/SecureDocumentLink';
 import { getSecureURL } from '../src/services/storageService';
-import { updatePortalConfig } from '../src/services/adminService';
+import { updateBgvPortalConfig } from '../src/services/adminService';
 import { useData } from '../src/contexts/DataContext';
 import {
   subscribeToBgvRecords,
@@ -180,21 +180,29 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
     }
   }, [selectedCandidate]);
 
-  // Sites requiring BGV
+  // Sites requiring BGV (#589: filter strictly to authorized sites when lacking global scope)
+  const scopedSites = useMemo(() => {
+    if (hasScopeAll) return sites;
+    if (!allowedSiteIds || allowedSiteIds.length === 0) return [];
+    const allowedSet = new Set(allowedSiteIds);
+    return sites.filter(s => allowedSet.has(s.id));
+  }, [sites, hasScopeAll, allowedSiteIds]);
+
   const bgvMandatedSites = useMemo(() => {
-    return sites.filter(s => s.requiresBgv === true);
-  }, [sites]);
+    return scopedSites.filter(s => s.requiresBgv === true);
+  }, [scopedSites]);
 
   // Handle Syncing candidates from active employees using configured fields
   const handleSyncCandidates = async () => {
     setIsSyncing(true);
     try {
       const added = await syncBgvCandidates(
-        sites,
+        scopedSites,
         records,
         undefined,
         selectedExtractionFieldIds,
-        formSections
+        formSections,
+        hasScopeAll ? undefined : (allowedSiteIds || [])
       );
       if (added > 0) {
         onNotify(`Successfully enrolled ${added} active candidates for BGV clearance.`, 'success');
@@ -222,28 +230,32 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
         enableDisciplinary: true
       };
 
-      const updatedConfig: PortalConfig = {
-        ...currentConfig,
-        bgvConfig: {
-          extractedFieldIds: selectedExtractionFieldIds,
-          instructions: 'Configured by SuperAdmin for 3rd-party BGV clearance dossier extraction.'
-        }
+      const nextBgvConfig = {
+        extractedFieldIds: selectedExtractionFieldIds,
+        instructions: 'Configured by SuperAdmin for 3rd-party BGV clearance dossier extraction.'
       };
 
-      await updatePortalConfig(updatedConfig);
+      const updatedConfig: PortalConfig = {
+        ...currentConfig,
+        bgvConfig: nextBgvConfig
+      };
+
+      // #556: Write only bgvConfig & updatedAt so BGV_CONFIGURE_FIELDS users never touch unrelated portal toggles
+      await updateBgvPortalConfig(nextBgvConfig);
       if (setPortalConfig) setPortalConfig(updatedConfig);
 
       if (logAction) {
         logAction('UPDATE', 'SYSTEM', `Updated BGV dossier extraction fields: ${selectedExtractionFieldIds.length} fields selected`);
       }
 
-      // Automatically re-sync candidates to apply new field extraction
+      // Automatically re-sync candidates to apply new field extraction (#589: respect site scope)
       await syncBgvCandidates(
-        sites,
+        scopedSites,
         records,
         undefined,
         selectedExtractionFieldIds,
-        formSections
+        formSections,
+        hasScopeAll ? undefined : (allowedSiteIds || [])
       );
 
       onNotify(`Saved BGV extraction config with ${selectedExtractionFieldIds.length} field(s). Candidate dossiers refreshed!`, 'success');

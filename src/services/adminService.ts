@@ -214,6 +214,16 @@ export const updatePortalConfig = async (config: PortalConfig) => {
     await logSystemAction('UPDATE', 'SETTINGS', `Updated global portal settings and resource limits`);
 };
 
+// #556: Partial update strictly for BGV_CONFIGURE_FIELDS users (touches only bgvConfig & updatedAt)
+export const updateBgvPortalConfig = async (bgvConfig: NonNullable<PortalConfig['bgvConfig']>) => {
+    await setDoc(
+        doc(db, SETTINGS_COLLECTION, PORTAL_CONFIG_DOC_ID),
+        { bgvConfig, updatedAt: new Date().toISOString() },
+        { merge: true }
+    );
+    await logSystemAction('UPDATE', 'SETTINGS', `Updated BGV dossier extraction fields (${bgvConfig.extractedFieldIds?.length || 0} fields)`);
+};
+
 // --- Leave Policy ---
 export const subscribeToLeavePolicy = (callback: (policy: any | null) => void) => {
     return subscribeCachedConfig<any | null>(
@@ -374,14 +384,16 @@ export const subscribeToLegacyImports = (callback: (imports: LegacyImportedEmplo
     });
 };
 
-/** Bulk upload legacy employees from parsed CSV/Excel */
+/** Bulk upload legacy employees from parsed CSV/Excel (#498: capped at 450 & validates doc IDs) */
 export const bulkUploadLegacyImports = async (rows: LegacyImportedEmployee[]) => {
-    const BATCH_LIMIT = 490;
+    const BATCH_LIMIT = 450;
     for (let i = 0; i < rows.length; i += BATCH_LIMIT) {
         const batch = writeBatch(db);
         const chunk = rows.slice(i, i + BATCH_LIMIT);
         chunk.forEach(row => {
-            const ref = row.id ? doc(db, LEGACY_IMPORTS_COLLECTION, row.id) : doc(collection(db, LEGACY_IMPORTS_COLLECTION));
+            const rawId = typeof row.id === 'string' ? row.id.trim() : '';
+            const safeId = rawId && !rawId.includes('/') && !rawId.includes('..') && rawId.length <= 128 ? rawId : '';
+            const ref = safeId ? doc(db, LEGACY_IMPORTS_COLLECTION, safeId) : doc(collection(db, LEGACY_IMPORTS_COLLECTION));
             batch.set(ref, { ...row, id: ref.id });
         });
         await batch.commit();

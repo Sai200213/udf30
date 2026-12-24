@@ -108,15 +108,18 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
     return Array.from(new Set([...fromMeta, ...fromData])).filter(Boolean);
   };
 
-  // Real-time subscription to recycle bin
+  // Real-time subscription to recycle bin (#577: pass site scope matching firestore.rules EMPLOYEES_VIEW_SCOPE_ALL)
+  const rulesScopeSiteIds = (isSuperAdmin || hasPermission(Permission.EMPLOYEES_VIEW_SCOPE_ALL)) ? undefined : allowedSiteIds;
+  const rulesScopeKey = rulesScopeSiteIds === undefined ? '__ALL__' : rulesScopeSiteIds.join(',');
+
   useEffect(() => {
     setIsLoading(true);
     const unsubscribe = subscribeToRecycleBin((fetchedItems) => {
       setItems(fetchedItems);
       setIsLoading(false);
-    });
+    }, 100, rulesScopeSiteIds);
     return () => unsubscribe();
-  }, []);
+  }, [rulesScopeKey]);
 
   const getItemSiteIds = (item: RecycleBinItem): string[] => {
     return Array.from(new Set([
@@ -224,7 +227,7 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
   const handleConfirmEmpty = async () => {
     setIsEmptying(true);
     try {
-      const count = await emptyRecycleBin();
+      const count = await emptyRecycleBin(rulesScopeSiteIds);
       onNotify(`Permanently erased all ${count} items from the Recycle Bin.`, 'success');
       setIsEmptyModalOpen(false);
     } catch (err: any) {

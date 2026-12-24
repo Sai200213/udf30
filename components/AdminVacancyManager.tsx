@@ -85,6 +85,8 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
     });
 
     const [loading, setLoading] = useState(false);
+    const [deletingVacancyId, setDeletingVacancyId] = useState<string | null>(null);
+    const [isSavingVacancy, setIsSavingVacancy] = useState(false);
 
     // Filter sites based on permissions
     const visibleSites = React.useMemo(() => {
@@ -134,6 +136,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
     };
 
     const handleSaveVacancy = async () => {
+        if (isSavingVacancy) return;
         if (!selectedSiteId) return;
         if (!canPostVacancy) {
             alert("You do not have permission to post or edit vacancies.");
@@ -151,6 +154,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
             return;
         }
 
+        setIsSavingVacancy(true);
         try {
             const { id: _dropId, ...restVacancyForm } = vacancyForm as any;
             const payload = {
@@ -171,10 +175,13 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
             loadVacancies(selectedSiteId);
         } catch (error) {
             alert("Failed to save vacancy.");
+        } finally {
+            setIsSavingVacancy(false);
         }
     }
 
     const handleDeleteVacancy = async (id: string) => {
+        if (deletingVacancyId) return;
         if (!canManageVacancies) {
             alert("You do not have permission to delete vacancies.");
             return;
@@ -182,6 +189,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
         const vacToDelete = siteVacancies.find(v => v.id === id);
         if (!vacToDelete) return;
         if (confirm(`Are you sure you want to delete vacancy "${vacToDelete.title}"?`)) {
+            setDeletingVacancyId(id);
             try {
                 const { moveToRecycleBin } = await import('../src/services/recycleBinService');
                 const { showUndoToast } = await import('../src/utils/undoToast');
@@ -198,6 +206,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                     metadata: { siteId: vacToDelete.siteId, siteName: vacToDelete.siteName }
                 });
                 await deleteVacancy(id, adminUid, adminName);
+                setSiteVacancies(prev => prev.filter(v => v.id !== id));
                 loadVacancies(selectedSiteId!);
                 showUndoToast({
                     message: `Vacancy "${vacToDelete.title}" moved to Recycle Bin`,
@@ -209,6 +218,8 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
             } catch (err: any) {
                 console.error("Failed to delete vacancy:", err);
                 alert("Failed to delete vacancy: " + (err.message || "Unknown error"));
+            } finally {
+                setDeletingVacancyId(null);
             }
         }
     };
@@ -419,9 +430,10 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                                 )}
                                 {canManageVacancies && (
                                     <button
+                                        disabled={deletingVacancyId !== null}
                                         onClick={() => handleDeleteVacancy(vacancy.id)}
-                                        className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-full"
-                                        title="Delete Vacancy"
+                                        className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-full disabled:opacity-40 disabled:cursor-not-allowed"
+                                        title={deletingVacancyId === vacancy.id ? 'Deleting...' : 'Delete Vacancy'}
                                     >
                                         <Trash2 size={18} />
                                     </button>
@@ -463,7 +475,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                                 </div>
                             </div>
 
-                            <div className="grid grid-cols-3 gap-4">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                                 <div>
                                     <label className="block text-sm font-medium mb-1">Openings</label>
                                     <input type="number" min={1} className="w-full p-2 border rounded" value={vacancyForm.count || ''} onChange={e => setVacancyForm({ ...vacancyForm, count: e.target.value === '' ? 0 : parseInt(e.target.value, 10) || 0 })} />
@@ -498,8 +510,8 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                             </div>
 
                             <div className="flex justify-end pt-4">
-                                <button onClick={() => setIsVacancyModalOpen(false)} className="px-4 py-2 text-gray-600 mr-2">Cancel</button>
-                                <button onClick={handleSaveVacancy} className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700">Save Vacancy</button>
+                                <button disabled={isSavingVacancy} onClick={() => setIsVacancyModalOpen(false)} className="px-4 py-2 text-gray-600 mr-2 disabled:opacity-40">Cancel</button>
+                                <button disabled={isSavingVacancy} onClick={handleSaveVacancy} className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50">{isSavingVacancy ? 'Saving...' : 'Save Vacancy'}</button>
                             </div>
                         </div>
                     </div>

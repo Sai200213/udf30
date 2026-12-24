@@ -2639,7 +2639,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
 
   if (isInviteLoading || (needsInviteValidation && !referralInvite && !inviteError)) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
+      <div className="min-h-screen-safe bg-gray-50 flex items-center justify-center p-4">
         <div className="text-center">
           <Loader2 className="animate-spin text-blue-600 mx-auto mb-4" size={48} />
           <p className="text-gray-500 font-medium">Validating invitation details...</p>
@@ -2652,7 +2652,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
     const isNetwork = inviteError.toLowerCase().includes('network') || inviteError.toLowerCase().includes('connection');
     const isInactive = inviteError.toLowerCase().includes('inactive');
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
+      <div className="min-h-screen-safe bg-gray-50 flex items-center justify-center p-4">
         <div className="max-w-md w-full bg-white rounded-2xl shadow-xl p-8 text-center animate-in zoom-in duration-300">
           <div className="w-20 h-20 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center mx-auto mb-6">
             <XCircle size={48} className="text-amber-500" />
@@ -2678,7 +2678,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
 
   if (isSubmitted) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
+      <div className="min-h-screen-safe bg-gray-50 flex items-center justify-center p-4">
         <div className="max-w-md w-full bg-white rounded-2xl shadow-xl p-8 text-center animate-in zoom-in duration-300">
           <div className="w-20 h-20 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto mb-6">
             <CheckCircle size={48} />
@@ -2720,7 +2720,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
+      <div className="min-h-screen-safe bg-gray-50 flex items-center justify-center p-4">
         <div className="text-center">
           <Loader2 size={48} className="animate-spin text-blue-600 mx-auto mb-4" />
           <p className="text-gray-600 font-medium">Loading form data...</p>
@@ -2731,7 +2731,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
 
   if (activeSections.length === 0) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
+      <div className="min-h-screen-safe bg-gray-50 flex items-center justify-center p-4">
         <div className="max-w-md w-full bg-white rounded-2xl shadow-xl p-8 text-center animate-in zoom-in duration-300">
           <div className="w-20 h-20 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center mx-auto mb-6">
             <XCircle size={48} />
@@ -2765,7 +2765,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
 
   if (!hasSelectedAuth) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 flex items-center justify-center p-4">
+      <div className="min-h-screen-safe bg-gradient-to-br from-slate-50 to-slate-100 flex items-center justify-center p-4">
         <div className="max-w-md w-full bg-white rounded-2xl shadow-xl p-8 text-center animate-in zoom-in duration-300">
           <img src="/logo.png" alt="Logo" className="h-16 w-auto mx-auto mb-6" />
           <h2 className="text-2xl font-bold text-gray-900 mb-2">Welcome to the Team!</h2>
@@ -2854,7 +2854,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
 
 
   return (
-    <div className="min-h-screen bg-slate-50 py-6 sm:py-12 px-3 sm:px-6 lg:px-8 overflow-x-hidden">
+    <div className="min-h-screen-safe bg-slate-50 py-6 sm:py-12 px-3 sm:px-6 lg:px-8 overflow-x-hidden">
       <div className="w-full max-w-3xl mx-auto">
         {/* Session Restored Banner */}
         {wasRestoredFromSession && (

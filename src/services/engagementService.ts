@@ -58,89 +58,16 @@ export const getUserStreak = async (userId: string): Promise<UserStreak | null> 
 };
 
 export const updateOrCreateStreak = async (userId: string, userName: string): Promise<UserStreak & { points?: number }> => {
-    // 1. Prefer secure server-side streak & point calculation (Asia/Kolkata timezone enforced)
-    try {
-        const recordStreakFn = httpsCallable<{ userId: string; userName: string }, { success: boolean; streak: any }>(functions, 'recordDailyStreakServer');
-        const res = await recordStreakFn({ userId, userName });
-        if (res.data?.streak) {
-            log.log(`Server streak recorded for ${userName}: ${res.data.streak.streakCount} days, ${res.data.streak.points} pts`);
-            return res.data.streak;
-        }
-    } catch (serverErr) {
-        log.warn('Server recordDailyStreakServer failed or offline, falling back to local computation:', serverErr);
+    // #576: All user_engagement writes are strictly server-enforced; no denied client write fallback or fake streak return
+    const recordStreakFn = httpsCallable<{ userId: string; userName: string }, { success: boolean; streak: any }>(functions, 'recordDailyStreakServer');
+    const res = await recordStreakFn({ userId, userName });
+    if (res.data?.streak) {
+        log.log(`Server streak recorded for ${userName}: ${res.data.streak.streakCount} days, ${res.data.streak.points} pts`);
+        return res.data.streak;
     }
-
-    const today = getLocalDateString();
-    const yesterday = getLocalDateString(-1);
-    const docRef = doc(db, 'user_engagement', userId);
-    
-    try {
-        const currentStreak = await getUserStreak(userId) as any;
-        
-        // 1. Fetch streak points configuration from gamification_rules
-        let streakPoints = 1;
-        try {
-            const rulesRef = doc(db, 'settings', 'gamification_rules');
-            const rulesSnap = await getDoc(rulesRef);
-            if (rulesSnap.exists()) {
-                streakPoints = rulesSnap.data().streakPoints ?? 1;
-            }
-        } catch (e) {
-            console.error("Failed to load streak points rule:", e);
-        }
-
-        if (!currentStreak) {
-            // New user engagement record
-            const newStreak = {
-                userId,
-                userName,
-                streakCount: 1,
-                lastVisitDate: today,
-                points: streakPoints
-            };
-            await setDoc(docRef, newStreak);
-            log.log(`Created new streak for user ${userName}`);
-            return newStreak;
-        }
-        
-        const lastVisit = currentStreak.lastVisitDate;
-        let newCount = currentStreak.streakCount;
-        let currentPoints = currentStreak.points || 0;
-        
-        if (lastVisit === today) {
-            // Already visited today, keep streak and points the same
-            return currentStreak;
-        } else if (lastVisit === yesterday) {
-            // Consecutive visit, increment streak and award points
-            newCount += 1;
-            currentPoints += streakPoints;
-        } else {
-            // Broken streak, reset to 1 and award points
-            newCount = 1;
-            currentPoints += streakPoints;
-        }
-        
-        const updatedStreak = {
-            ...currentStreak,
-            userName, // update name if changed
-            streakCount: newCount,
-            lastVisitDate: today,
-            points: currentPoints
-        };
-        
-        await setDoc(docRef, updatedStreak, { merge: true });
-        log.log(`Updated streak for user ${userName} to ${newCount}, points to ${currentPoints}`);
-        return updatedStreak;
-    } catch (error) {
-        log.error('Error updating user streak:', error);
-        return {
-            userId,
-            userName,
-            streakCount: 1,
-            lastVisitDate: today,
-            points: 0
-        };
-    }
+    const existing = await getUserStreak(userId);
+    if (existing) return existing;
+    throw new Error('Could not record daily streak right now. Please try again.');
 };
 
 // 2. ATTENDANCE SERVICES
@@ -241,9 +168,22 @@ export const markAttendanceForDate = async (
     userName: string, 
     date: string, 
     status: 'P' | 'A' | 'W/O', 
-    idea = ''
+    idea = '',
+    siteId?: string
 ): Promise<boolean> => {
     try {
+        // #576: Persist siteId so site-scoped admins can read/manage attendance for their branch
+        let resolvedSiteId = (siteId || '').trim();
+        if (!resolvedSiteId) {
+            try {
+                const empSnap = await getDoc(doc(db, 'employees', userId));
+                if (empSnap.exists()) {
+                    const ed = empSnap.data() || {};
+                    resolvedSiteId = String(ed.currentSiteId || ed.siteId || '').trim();
+                }
+            } catch (_) {}
+        }
+
         // Deterministic document ID to prevent duplicate attendance on rapid double-taps (UDF-AUD-167)
         const cleanDocId = `${userId.replace(/\//g, '_')}_${date.replace(/[^0-9-]/g, '')}`;
         const attRef = doc(db, 'attendance', cleanDocId);
@@ -252,6 +192,7 @@ export const markAttendanceForDate = async (
             userName,
             date,
             status,
+            ...(resolvedSiteId ? { siteId: resolvedSiteId } : {}),
             idea: idea.trim(),
             timestamp: serverTimestamp()
         }, { merge: true });
@@ -536,48 +477,22 @@ export const updateRewardRedemptionStatus = async (
     fulfilledBy?: string,
     fulfillmentNotes?: string
 ): Promise<boolean> => {
+    if (status === 'pending') {
+        log.warn('[engagementService] Reverting redemption back to pending is not permitted.');
+        return false;
+    }
     try {
-        const docRef = doc(db, 'reward_redemptions', redemptionId);
-        const existingSnap = await getDoc(docRef);
-        const existingData = existingSnap.exists() ? existingSnap.data() : null;
-
-        const updates: any = {
+        // #457: Atomic server-enforced status transition and one-time point refund
+        const updateFn = httpsCallable<
+            { redemptionId: string; status: 'fulfilled' | 'rejected'; fulfillmentNotes?: string },
+            { success: boolean }
+        >(functions, 'updateRewardRedemptionServer');
+        const res = await updateFn({
+            redemptionId,
             status,
-            updatedAt: serverTimestamp()
-        };
-        if (fulfilledBy) updates.fulfilledBy = fulfilledBy;
-        if (fulfillmentNotes !== undefined) updates.fulfillmentNotes = fulfillmentNotes;
-        if (status === 'fulfilled' || status === 'rejected') {
-            updates.fulfilledAt = serverTimestamp();
-        }
-
-        // UDF-AUD-41: If redemption is being rejected, refund the spent points back to the user
-        if (status === 'rejected' && existingData && existingData.status !== 'rejected') {
-            const pointsToRefund = Number(existingData.pointsSpent || 0);
-            const targetUserId = existingData.userId || existingData.userUid;
-            if (pointsToRefund > 0 && targetUserId) {
-                const engagementRef = doc(db, 'user_engagement', targetUserId);
-                await updateDoc(engagementRef, {
-                    points: increment(pointsToRefund),
-                    lastUpdated: serverTimestamp()
-                });
-
-                // Audit log the refund in gamification_logs
-                await addDoc(collection(db, 'gamification_logs'), {
-                    userId: targetUserId,
-                    userUid: existingData.userUid || '',
-                    type: 'REWARD_REFUND',
-                    pointsAwarded: pointsToRefund,
-                    description: `Refunded ${pointsToRefund} pts for rejected redemption: ${existingData.rewardTitle || 'Reward'}`,
-                    date: getLocalDateString(),
-                    timestamp: serverTimestamp()
-                });
-                log.log(`[engagementService] Refunded ${pointsToRefund} points to ${targetUserId} for rejected reward.`);
-            }
-        }
-
-        await updateDoc(docRef, updates);
-        return true;
+            ...(fulfillmentNotes !== undefined ? { fulfillmentNotes } : {})
+        });
+        return Boolean(res.data?.success);
     } catch (error) {
         log.error('Error updating reward redemption status:', error);
         return false;

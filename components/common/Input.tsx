@@ -31,7 +31,7 @@ const Input: React.FC<InputProps> = ({ label, id, error, className, type, showPa
         <input
           id={id}
           type={inputType}
-          className={`block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm normal-case ${error ? 'border-red-500' : ''} ${className || ''} ${icon ? 'pl-10' : ''} ${isPasswordType && showPasswordToggle ? 'pr-10' : ''}`}
+          className={`block w-full px-3 py-2.5 sm:py-2 text-base sm:text-sm border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 normal-case ${error ? 'border-red-500' : ''} ${className || ''} ${icon ? 'pl-10' : ''} ${isPasswordType && showPasswordToggle ? 'pr-10' : ''}`}
           {...props}
         />
         {isPasswordType && showPasswordToggle && (

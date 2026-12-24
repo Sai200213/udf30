@@ -76,58 +76,66 @@ export const compressPdf = async (
         });
         const pdfJsDoc = await loadingTask.promise;
 
+        // #585: Cap rasterization at 25 pages, fix scale oversampling, and always destroy pdfJsDoc in finally
+        const MAX_PAGES = 25;
         const maxDim = options?.maxDimension ?? 2400;
         const quality = options?.quality ?? 0.92;
-
         const outputPdf = await PDFDocument.create();
 
-        for (let i = 1; i <= pdfJsDoc.numPages; i++) {
-            const page = await pdfJsDoc.getPage(i);
-            const unscaledViewport = page.getViewport({ scale: 1.0 });
+        try {
+            if (pdfJsDoc.numPages > MAX_PAGES) {
+                console.log(`[PDF_COMPRESS] Skipping rasterization (${pdfJsDoc.numPages} pages > ${MAX_PAGES} limit), keeping original.`);
+                return file;
+            }
 
-            // Calculate scale: fit maxDim while retaining aspect ratio; minimum 2.0x supersampling for razor-sharp text
-            const currentMax = Math.max(unscaledViewport.width, unscaledViewport.height);
-            const scale = currentMax > maxDim ? maxDim / currentMax : 2.0;
+            for (let i = 1; i <= pdfJsDoc.numPages; i++) {
+                const page = await pdfJsDoc.getPage(i);
+                const unscaledViewport = page.getViewport({ scale: 1.0 });
 
-            const viewport = page.getViewport({ scale });
+                // Fit within maxDim without supersampling near-maxDim pages (e.g. 2399px -> 2400px, not 4798px)
+                const currentMax = Math.max(unscaledViewport.width, unscaledViewport.height);
+                const scale = Math.min(2.0, maxDim / Math.max(currentMax, 1));
 
-            // Create off-screen canvas
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.floor(viewport.width);
-            canvas.height = Math.floor(viewport.height);
+                const viewport = page.getViewport({ scale });
 
-            const ctx = canvas.getContext('2d', { alpha: false });
-            if (!ctx) continue;
+                // Create off-screen canvas
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.floor(viewport.width);
+                canvas.height = Math.floor(viewport.height);
 
-            // Fill white background before rendering
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
+                const ctx = canvas.getContext('2d', { alpha: false });
+                if (!ctx) continue;
 
-            await page.render({
-                canvasContext: ctx,
-                canvas,
-                viewport
-            }).promise;
+                // Fill white background before rendering
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-            // Convert canvas to optimized JPEG
-            const jpegDataUrl = canvas.toDataURL('image/jpeg', quality);
-            const jpegBytes = dataUrlToUint8Array(jpegDataUrl);
+                await page.render({
+                    canvasContext: ctx,
+                    canvas,
+                    viewport
+                }).promise;
 
-            // Embed into clean new PDF
-            const embeddedJpg = await outputPdf.embedJpg(jpegBytes);
-            const newPage = outputPdf.addPage([unscaledViewport.width, unscaledViewport.height]);
-            newPage.drawImage(embeddedJpg, {
-                x: 0,
-                y: 0,
-                width: unscaledViewport.width,
-                height: unscaledViewport.height
-            });
-            canvas.width = 0;
-            canvas.height = 0;
-            page.cleanup();
+                // Convert canvas to optimized JPEG
+                const jpegDataUrl = canvas.toDataURL('image/jpeg', quality);
+                const jpegBytes = dataUrlToUint8Array(jpegDataUrl);
+
+                // Embed into clean new PDF
+                const embeddedJpg = await outputPdf.embedJpg(jpegBytes);
+                const newPage = outputPdf.addPage([unscaledViewport.width, unscaledViewport.height]);
+                newPage.drawImage(embeddedJpg, {
+                    x: 0,
+                    y: 0,
+                    width: unscaledViewport.width,
+                    height: unscaledViewport.height
+                });
+                canvas.width = 0;
+                canvas.height = 0;
+                page.cleanup();
+            }
+        } finally {
+            await pdfJsDoc.destroy().catch(() => {});
         }
-
-        await pdfJsDoc.destroy().catch(() => {});
 
         const compressedBytes = await outputPdf.save({ useObjectStreams: true });
         const compressedSizeKb = (compressedBytes.byteLength / 1024).toFixed(1);

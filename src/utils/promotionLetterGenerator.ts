@@ -23,11 +23,15 @@ const esc = (val: unknown): string =>
         .replace(/'/g, '&#39;');
 
 export function generatePromotionLetterHtml(data: PromotionLetterData): string {
-    const formattedDate = new Date(data.effectiveDate).toLocaleDateString('en-IN', {
-        day: 'numeric',
-        month: 'long',
-        year: 'numeric'
-    });
+    const parsedDate = data.effectiveDate ? new Date(data.effectiveDate) : null;
+    const formattedDate = (parsedDate && !Number.isNaN(parsedDate.getTime()))
+        ? parsedDate.toLocaleDateString('en-IN', {
+            day: 'numeric',
+            month: 'long',
+            year: 'numeric'
+        })
+        : 'N/A';
+    const safeFinalDesignation = String(data.finalDesignation ?? 'N/A').trim() || 'N/A';
 
     return `
 <!DOCTYPE html>
@@ -187,7 +191,7 @@ export function generatePromotionLetterHtml(data: PromotionLetterData): string {
     </div>
 
     <div class="subject">
-      SUBJECT: PROMOTION ORDER — ELEVATION TO ${esc(data.finalDesignation.toUpperCase())}
+      SUBJECT: PROMOTION ORDER — ELEVATION TO ${esc(safeFinalDesignation.toUpperCase())}
     </div>
 
     <p class="body-text">
@@ -195,7 +199,7 @@ export function generatePromotionLetterHtml(data: PromotionLetterData): string {
     </p>
 
     <p class="body-text">
-      We are pleased to inform you that in recognition of your consistent diligence, exemplary discipline, and valuable contribution to Unique Delta Force Security Services Pvt. Ltd., the Management is delighted to promote you to the cadre of <strong>${esc(data.finalDesignation)}</strong> with effect from <strong>${esc(formattedDate)}</strong>.
+      We are pleased to inform you that in recognition of your consistent diligence, exemplary discipline, and valuable contribution to Unique Delta Force Security Services Pvt. Ltd., the Management is delighted to promote you to the cadre of <strong>${esc(safeFinalDesignation)}</strong> with effect from <strong>${esc(formattedDate)}</strong>.
     </p>
 
     <p class="body-text">

@@ -16,15 +16,33 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Smooth transitions */
-* {
-  transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
-}
+/* Smooth transitions kept scoped via Tailwind transition-colors instead of universal * selector (M-10) */
 
 /* Focus styles */
 *:focus {
   outline: 2px solid #3b82f6;
   outline-offset: 2px;
+}
+
+/* Dynamic viewport height helpers for mobile browser URL bar safety (M-04) */
+@layer utilities {
+  .h-screen-safe {
+    height: 100vh;
+    height: 100dvh;
+  }
+  .min-h-screen-safe {
+    min-height: 100vh;
+    min-height: 100dvh;
+  }
+}
+
+/* Prevent iOS Safari auto-zoom on form focus without stretching inline links on mobile web (M-01 / M-05) */
+@media (max-width: 767px) {
+  input:not([type='checkbox']):not([type='radio']),
+  select,
+  textarea {
+    font-size: 16px;
+  }
 }
 
 /* Print styles */
@@ -150,10 +168,12 @@ body {
 }
 
 /* ============================================
-   NATIVE BOTTOM TAB BAR (Employee Dashboard)
+   MOBILE BOTTOM TAB BAR (Employee Dashboard)
+   Scoped to .native-app and .mobile-shell (M-01)
    ============================================ */
 
-.native-app .native-bottom-tabs {
+.native-app .native-bottom-tabs,
+.mobile-shell .native-bottom-tabs {
   position: fixed;
   bottom: 0;
   left: 0;
@@ -169,7 +189,8 @@ body {
   box-shadow: 0 -2px 16px rgba(0, 0, 0, 0.06);
 }
 
-.native-app .native-bottom-tabs button {
+.native-app .native-bottom-tabs button,
+.mobile-shell .native-bottom-tabs button {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -189,11 +210,13 @@ body {
   position: relative;
 }
 
-.native-app .native-bottom-tabs button.active {
+.native-app .native-bottom-tabs button.active,
+.mobile-shell .native-bottom-tabs button.active {
   color: #059669;
 }
 
-.native-app .native-bottom-tabs button.active::before {
+.native-app .native-bottom-tabs button.active::before,
+.mobile-shell .native-bottom-tabs button.active::before {
   content: '';
   position: absolute;
   top: 2px;
@@ -205,16 +228,18 @@ body {
   border-radius: 3px;
 }
 
-.native-app .native-bottom-tabs button svg {
+.native-app .native-bottom-tabs button svg,
+.mobile-shell .native-bottom-tabs button svg {
   width: 22px;
   height: 22px;
 }
 
 /* ============================================
-   NATIVE TOP HEADER BAR
+   MOBILE TOP HEADER BAR
    ============================================ */
 
-.native-app .native-top-bar {
+.native-app .native-top-bar,
+.mobile-shell .native-top-bar {
   position: sticky;
   top: 0;
   z-index: 100;
@@ -228,7 +253,8 @@ body {
   box-shadow: 0 1px 8px rgba(0, 0, 0, 0.04);
 }
 
-.native-app .native-top-bar h1 {
+.native-app .native-top-bar h1,
+.mobile-shell .native-top-bar h1 {
   font-size: 18px;
   font-weight: 700;
   color: #111827;
@@ -237,27 +263,32 @@ body {
 }
 
 .native-app .native-top-bar .top-bar-left,
-.native-app .native-top-bar .top-bar-right {
+.native-app .native-top-bar .top-bar-right,
+.mobile-shell .native-top-bar .top-bar-left,
+.mobile-shell .native-top-bar .top-bar-right {
   min-width: 40px;
   display: flex;
   align-items: center;
 }
 
-.native-app .native-top-bar .top-bar-right {
+.native-app .native-top-bar .top-bar-right,
+.mobile-shell .native-top-bar .top-bar-right {
   justify-content: flex-end;
 }
 
 /* ============================================
-   NATIVE CONTENT AREA ADJUSTMENTS
+   MOBILE CONTENT AREA ADJUSTMENTS
    ============================================ */
 
 /* Add padding for bottom tabs */
-.native-app .native-content-with-tabs {
+.native-app .native-content-with-tabs,
+.mobile-shell .native-content-with-tabs {
   padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
 }
 
-/* Compact content padding for native */
-.native-app .native-main-content {
+/* Compact content padding for mobile shell */
+.native-app .native-main-content,
+.mobile-shell .native-main-content {
   padding: 12px 16px !important;
 }
 
@@ -268,10 +299,11 @@ body {
 }
 
 /* ============================================
-   NATIVE "MORE" SHEET (Employee)
+   MOBILE "MORE" SHEET (Employee)
    ============================================ */
 
-.native-app .native-more-sheet-overlay {
+.native-app .native-more-sheet-overlay,
+.mobile-shell .native-more-sheet-overlay {
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.5);
@@ -279,7 +311,8 @@ body {
   animation: fadeIn 0.2s ease;
 }
 
-.native-app .native-more-sheet {
+.native-app .native-more-sheet,
+.mobile-shell .native-more-sheet {
   position: fixed;
   bottom: 0;
   left: 0;
@@ -291,11 +324,12 @@ body {
   padding: 8px 0 0;
   padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   animation: slideUp 0.25s ease-out;
-  max-height: 70vh;
+  max-height: 70dvh;
   overflow-y: auto;
 }
 
-.native-app .native-more-sheet .sheet-handle {
+.native-app .native-more-sheet .sheet-handle,
+.mobile-shell .native-more-sheet .sheet-handle {
   width: 40px;
   height: 4px;
   background: #d1d5db;
@@ -303,7 +337,8 @@ body {
   margin: 0 auto 12px;
 }
 
-.native-app .native-more-sheet .sheet-item {
+.native-app .native-more-sheet .sheet-item,
+.mobile-shell .native-more-sheet .sheet-item {
   display: flex;
   align-items: center;
   gap: 14px;
@@ -320,15 +355,18 @@ body {
   min-height: 48px;
 }
 
-.native-app .native-more-sheet .sheet-item:active {
+.native-app .native-more-sheet .sheet-item:active,
+.mobile-shell .native-more-sheet .sheet-item:active {
   background: #f3f4f6;
 }
 
-.native-app .native-more-sheet .sheet-item.danger {
+.native-app .native-more-sheet .sheet-item.danger,
+.mobile-shell .native-more-sheet .sheet-item.danger {
   color: #dc2626;
 }
 
-.native-app .native-more-sheet .sheet-divider {
+.native-app .native-more-sheet .sheet-divider,
+.mobile-shell .native-more-sheet .sheet-divider {
   height: 1px;
   background: #f3f4f6;
   margin: 4px 0;

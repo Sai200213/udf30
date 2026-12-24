@@ -22,15 +22,11 @@ const GOOGLE_CLIENT_ID = (import.meta as any).env?.VITE_GOOGLE_CLIENT_ID || '102
  * the Google Sign-In window WITHOUT terminating the user's primary
  * Custom Token session in the main Auth context.
  */
-const getSecondaryAuth = () => {
+const createSecondaryAuth = () => {
     const mainApp = getApp();
-    let secApp;
-    try {
-        secApp = getApp('GoogleLinkerApp');
-    } catch {
-        secApp = initializeApp(mainApp.options, 'GoogleLinkerApp');
-    }
-    return getAuth(secApp);
+    const appName = `GoogleLinkerApp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const secApp = initializeApp(mainApp.options, appName);
+    return { secApp, secAuth: getAuth(secApp) };
 };
 
 export interface SafeGoogleResult {
@@ -44,6 +40,7 @@ export interface SafeGoogleResult {
  * DOES NOT affect the main auth.currentUser session.
  */
 export const getGoogleCredentialSafely = async (): Promise<SafeGoogleResult> => {
+    const { secApp, secAuth } = createSecondaryAuth();
     if (Capacitor.isNativePlatform()) {
         try {
             await GoogleAuth.initialize({
@@ -54,7 +51,6 @@ export const getGoogleCredentialSafely = async (): Promise<SafeGoogleResult> => 
             if (!result.authentication?.idToken) throw new Error('No ID token');
 
             const credential = GoogleAuthProvider.credential(result.authentication.idToken);
-            const secAuth = getSecondaryAuth();
             await setPersistence(secAuth, inMemoryPersistence);
             const userCred = await signInWithCredential(secAuth, credential);
             if (!userCred.user.email) throw new Error('Google account did not return an email address.');
@@ -66,14 +62,12 @@ export const getGoogleCredentialSafely = async (): Promise<SafeGoogleResult> => 
             throw error;
         } finally {
             try {
-                const secApp = getApp('GoogleLinkerApp');
-                await getAuth(secApp).signOut().catch(() => {});
+                await secAuth.signOut().catch(() => {});
                 await deleteApp(secApp);
             } catch {}
         }
     } else {
         try {
-            const secAuth = getSecondaryAuth();
             await setPersistence(secAuth, inMemoryPersistence);
             const provider = new GoogleAuthProvider();
             provider.setCustomParameters({ prompt: 'select_account' });
@@ -87,8 +81,7 @@ export const getGoogleCredentialSafely = async (): Promise<SafeGoogleResult> => 
             throw error;
         } finally {
             try {
-                const secApp = getApp('GoogleLinkerApp');
-                await getAuth(secApp).signOut().catch(() => {});
+                await secAuth.signOut().catch(() => {});
                 await deleteApp(secApp);
             } catch {}
         }

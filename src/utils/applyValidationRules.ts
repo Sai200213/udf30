@@ -11,8 +11,9 @@ import log from "@/src/utils/logger";
  * Or call from a component/button.
  */
 
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, runTransaction } from 'firebase/firestore';
 import { db } from '../firebase/config';
+import { logSystemAction } from '../services/auditService';
 
 const SETTINGS_COLLECTION = 'settings';
 const FORM_SECTIONS_DOC_ID = 'form_sections';
@@ -99,79 +100,80 @@ export async function runMigration() {
 
     try {
         const docRef = doc(db, SETTINGS_COLLECTION, FORM_SECTIONS_DOC_ID);
-        const snap = await getDoc(docRef);
+        let updatedCount = 0;
+        let skippedCount = 0;
+        let missingDoc = false;
 
-        if (!snap.exists()) {
+        await runTransaction(db, async (tx) => {
+            const snap = await tx.get(docRef);
+            if (!snap.exists()) {
+                missingDoc = true;
+                return;
+            }
+            const sections = snap.data().sections || [];
+            updatedCount = 0;
+            skippedCount = 0;
+
+            const updatedSections = sections.map((section: any) => {
+                const updatedFields = (section.fields || []).map((field: any) => {
+                    // Skip Section Headers, Checkboxes, Information Text, or fields without a type
+                    if (!field.type || ['Section Header', 'Checkbox (multiple choices)', 'Information Text', 'Radio Buttons'].includes(field.type)) {
+                        skippedCount++;
+                        return field;
+                    }
+
+                    const getValidationRules = (fLabel: string) => {
+                        const lbl = (fLabel || '').toLowerCase().trim();
+                        let rule: any = EXACT_RULES[lbl];
+                        if (!rule && ['Text Input', 'Text Area'].includes(field.type)) {
+                            rule = getKeywordRule(lbl) || undefined;
+                        }
+                        return rule || {};
+                    };
+
+                    const rule = getValidationRules(field.label);
+                    const originalField = { ...field };
+
+                    if (rule.allowedPattern && (!field.allowedPattern || field.allowedPattern === 'any')) {
+                        field.allowedPattern = rule.allowedPattern;
+                    }
+                    if (['Text Input', 'Text Area'].includes(field.type)) {
+                        if (rule.minLength !== undefined && field.minLength === undefined) {
+                            field.minLength = rule.minLength;
+                        }
+                        if (rule.maxLength !== undefined && field.maxLength === undefined) {
+                            field.maxLength = rule.maxLength;
+                        }
+                    }
+                    if (field.type === 'Date Picker' && rule.minAge !== undefined && field.minAge === undefined) {
+                        field.minAge = rule.minAge;
+                    }
+                    if (field.type === 'File Upload' && field.maxFileSizeMB === undefined) {
+                        field.maxFileSizeMB = 5;
+                    }
+
+                    const hasChanged = JSON.stringify(originalField) !== JSON.stringify(field);
+                    if (hasChanged) {
+                        updatedCount++;
+                        log.log(`  ✅ ${field.label} (${field.type}): Updated rules`);
+                    } else {
+                        skippedCount++;
+                    }
+                    return field;
+                });
+                return { ...section, fields: updatedFields };
+            });
+
+            // Save atomically inside transaction to prevent overwriting concurrent Form Builder edits (#595)
+            tx.set(docRef, { sections: updatedSections }, { merge: true });
+        });
+
+        if (missingDoc) {
             console.error('❌ No form_sections document found in Firestore!');
             return { success: false, error: 'No form sections found' };
         }
 
-        const sections = snap.data().sections || [];
-        let updatedCount = 0;
-        let skippedCount = 0;
-
-        const updatedSections = sections.map((section: any) => {
-            const updatedFields = (section.fields || []).map((field: any) => {
-                // Skip Section Headers, Checkboxes, Information Text, or fields without a type
-                if (!field.type || ['Section Header', 'Checkbox (multiple choices)', 'Information Text', 'Radio Buttons'].includes(field.type)) {
-                    skippedCount++;
-                    return field;
-                }
-
-                const label = (field.label || '').toLowerCase().trim();
-
-                const getValidationRules = (fLabel: string) => {
-                    const lbl = (fLabel || '').toLowerCase().trim();
-                    let rule: any = EXACT_RULES[lbl];
-                    if (!rule && ['Text Input', 'Text Area'].includes(field.type)) {
-                        rule = getKeywordRule(lbl) || undefined;
-                    }
-                    return rule || {};
-                };
-
-                const rule = getValidationRules(field.label);
-                const originalField = { ...field }; // Keep a copy to check if changes were made
-
-                // Apply allowedPattern if not already set or set to any (UDF-AUD-280)
-                if (rule.allowedPattern && (!field.allowedPattern || field.allowedPattern === 'any')) {
-                    field.allowedPattern = rule.allowedPattern;
-                }
-
-                // Apply minLength and maxLength for Text Input and Text Area
-                if (['Text Input', 'Text Area'].includes(field.type)) {
-                    if (rule.minLength !== undefined && field.minLength === undefined) {
-                        field.minLength = rule.minLength;
-                    }
-                    if (rule.maxLength !== undefined && field.maxLength === undefined) {
-                        field.maxLength = rule.maxLength;
-                    }
-                }
-
-                // Apply minAge for Date Picker
-                if (field.type === 'Date Picker' && rule.minAge !== undefined && field.minAge === undefined) {
-                    field.minAge = rule.minAge;
-                }
-
-                // Apply default maxFileSizeMB for File Upload
-                if (field.type === 'File Upload' && field.maxFileSizeMB === undefined) {
-                    field.maxFileSizeMB = 5; // Default 5MB for all uploads to prevent runaway storage
-                }
-
-                // Check if the field was actually updated
-                const hasChanged = JSON.stringify(originalField) !== JSON.stringify(field);
-                if (hasChanged) {
-                    updatedCount++;
-                    log.log(`  ✅ ${field.label} (${field.type}): Updated rules`);
-                } else {
-                    skippedCount++;
-                }
-                return field;
-            });
-            return { ...section, fields: updatedFields };
-        });
-
-        // Save back to Firestore with merge to protect document metadata (UDF-AUD-280)
-        await setDoc(docRef, { sections: updatedSections }, { merge: true });
+        await logSystemAction('UPDATE', 'SETTINGS', `Applied validation rules migration (${updatedCount} updated, ${skippedCount} skipped)`).catch(() => {});
 
         log.log(`\n🎉 Migration complete!`);
         log.log(`   Updated: ${updatedCount} fields`);

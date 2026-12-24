@@ -20,18 +20,46 @@ const SAFE_URL_PATTERN = /^(https?:\/\/|\/(?!\/)|#|mailto:|tel:)/i;
 
 const SAFE_IFRAME_SRC = /^https:\/\/(www\.)?(youtube\.com\/embed\/|youtube-nocookie\.com\/embed\/|player\.vimeo\.com\/video\/)/i;
 
+const SAFE_IFRAME_ALLOW_TOKENS = new Set([
+  'accelerometer',
+  'autoplay',
+  'clipboard-write',
+  'encrypted-media',
+  'gyroscope',
+  'picture-in-picture',
+  'web-share',
+  'fullscreen'
+]);
+
+const UNSAFE_CLASS_BASE_RE = /^(fixed|sticky|absolute|inset(?:-[xy])?-.+|top-.+|bottom-.+|left-.+|right-.+|z-.+|pointer-events-.+|opacity-0|invisible|sr-only|w-screen|h-screen|min-h-screen|min-w-screen|translate-.+|scale-.+|transform)$/;
+
+function escapeHtmlText(raw: string): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeClasses(rawClass: string): string {
+  return rawClass
+    .split(/\s+/)
+    .filter(Boolean)
+    .filter((token) => {
+      // Strip responsive/state prefixes and !important flag before checking base utility
+      const base = token.split(':').pop()!.replace(/^!+/, '').replace(/^-/, '').toLowerCase();
+      return !UNSAFE_CLASS_BASE_RE.test(base);
+    })
+    .join(' ');
+}
+
 export const sanitizeHtml = (html: string): string => {
   if (!html) return '';
 
   if (typeof DOMParser === 'undefined') {
-    // Fallback for non-DOM / Node environment
-    return html.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-               .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
-               .replace(/<object\b[^<]*(?:(?!<\/object>)<[^<]*)*<\/object>/gi, '')
-               .replace(/<embed\b[^<]*(?:(?!<\/embed>)<[^<]*)*<\/embed>/gi, '')
-               .replace(/<svg\b[^<]*(?:(?!<\/svg>)<[^<]*)*<\/svg>/gi, '')
-               .replace(/\bon[a-z]+\s*=\s*(['"][^'"]*['"]|[^\s>]+)/gi, '')
-               .replace(/\b(href|src)\s*=\s*(['"]\s*javascript:[^'"]*['"]|javascript:[^\s>]+)/gi, '');
+    // #561: Strict escaping fallback in non-DOM / Node environments
+    return escapeHtmlText(html);
   }
 
   const parser = new DOMParser();
@@ -55,6 +83,7 @@ export const sanitizeHtml = (html: string): string => {
           el.remove();
           return;
         }
+        el.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation');
       }
 
       // Clean attributes
@@ -71,7 +100,54 @@ export const sanitizeHtml = (html: string): string => {
 
         // Only allow whitelisted attributes
         if (!ALLOWED_ATTRS.has(name)) {
-          el.removeAttribute(attr.name);
+          if (!(tagName === 'iframe' && name === 'sandbox')) {
+            el.removeAttribute(attr.name);
+          }
+          continue;
+        }
+
+        // Restrict iframe allow permissions strictly
+        if (name === 'allow') {
+          if (tagName !== 'iframe') {
+            el.removeAttribute(attr.name);
+            continue;
+          }
+          const safeAllow = value
+            .split(';')
+            .map(part => part.trim().toLowerCase().split(/\s+/)[0])
+            .filter(tok => SAFE_IFRAME_ALLOW_TOKENS.has(tok));
+          if (safeAllow.length > 0) {
+            el.setAttribute('allow', safeAllow.join('; '));
+          } else {
+            el.removeAttribute(attr.name);
+          }
+          continue;
+        }
+
+        if (name === 'frameborder' && value !== '0' && value !== '1') {
+          el.setAttribute('frameborder', '0');
+          continue;
+        }
+
+        // #561: Strip overlay/clickjacking/UI-redressing utility classes
+        if (name === 'class') {
+          const safeClass = sanitizeClasses(value);
+          if (safeClass) {
+            el.setAttribute('class', safeClass);
+          } else {
+            el.removeAttribute(attr.name);
+          }
+          continue;
+        }
+
+        // Restrict target to safe values only
+        if (name === 'target') {
+          const normTarget = value.toLowerCase();
+          if (normTarget !== '_blank' && normTarget !== '_self') {
+            el.removeAttribute(attr.name);
+            continue;
+          }
+          el.setAttribute('target', normTarget);
           continue;
         }
 
@@ -87,11 +163,11 @@ export const sanitizeHtml = (html: string): string => {
         if (name === 'id') {
           el.setAttribute('id', 'udf-content-' + value.replace(/[^a-zA-Z0-9_-]/g, ''));
         }
+      }
 
-        // Security hardening for external links
-        if (name === 'href' && el.getAttribute('target') === '_blank') {
-          el.setAttribute('rel', 'noopener noreferrer');
-        }
+      // Security hardening for external links (case-insensitive check after all attributes processed)
+      if (tagName === 'a' && (el.getAttribute('target') || '').trim().toLowerCase() === '_blank') {
+        el.setAttribute('rel', 'noopener noreferrer');
       }
     }
 
