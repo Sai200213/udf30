@@ -51,3 +51,17 @@ backups/
 # Understand-Anything Knowledge Graph Cache
 .ua/
 .understand-anything/
+
+# Personal docs, media, temp scripts, and internal audit/backup reports
+/*.pdf
+/*.jpeg
+/*.jpg
+/*.pptx
+/temp_posts.js
+/RESTORE_PROJECT.bat
+/snyk_report.json
+/*.md
+!/README.md
+!/BLOG_CREATION_PROCESS_BY_AI.md
+!/MASTER_MANUAL_TEST_PLAN.md
+
