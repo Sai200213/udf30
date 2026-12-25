@@ -5,7 +5,7 @@ import Button from './common/Button';
 import Modal from './common/Modal';
 import Textarea from './common/Textarea';
 import Input from './common/Input';
-import { CheckCircle, XCircle, Eye, Clock, History, Info, UserMinus, Calendar, Shield, Zap, RotateCcw, Trash2 } from 'lucide-react';
+import { CheckCircle, XCircle, Eye, Clock, History, Info, UserMinus, Calendar, Shield, Zap, RotateCcw, Trash2, Loader2 } from 'lucide-react';
 import { getEmployeeLookupMap } from '../src/services/employeeService';
 import { getEffectiveApprovalLevel, isRoleAssignedToSite } from '../src/utils/workflowHelper';
 import { useData } from '../src/contexts/DataContext';
@@ -73,15 +73,23 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
   // Fetch historical data on-demand when filter changes to Approved/Rejected or ALL (UDF-AUD-132, UDF-AUD-174)
   useEffect(() => {
     if (filterStatus === RequestStatus.APPROVED || filterStatus === RequestStatus.REJECTED || filterStatus === 'ALL') {
+      let cancelled = false;
       setIsLoadingHistorical(true);
       fetchResignationRequestsByStatus(filterStatus, allowedSiteIds, 200)
         .then(data => {
+          if (cancelled) return;
           setHistoricalRequests(data);
         })
-        .catch(err => console.error('Failed to fetch historical resignation data:', err))
-        .finally(() => setIsLoadingHistorical(false));
+        .catch(err => {
+          if (!cancelled) console.error('Failed to fetch historical resignation data:', err);
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoadingHistorical(false);
+        });
+      return () => { cancelled = true; };
     } else {
       setHistoricalRequests([]);
+      setIsLoadingHistorical(false);
     }
   }, [filterStatus, allowedSiteIds]);
 
@@ -93,6 +101,7 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
   };
 
   const closeDetailsModal = () => {
+    if (isProcessingAction) return;
     setIsModalOpen(false);
     setSelectedRequest(null);
     setAdminComments('');
@@ -119,9 +128,17 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex gap-2">
           {['ALL', RequestStatus.PENDING, RequestStatus.APPROVED, RequestStatus.REJECTED].map(s => {
-            const count = s === 'ALL' 
-              ? allCombinedRequests.length 
+            const pendingCount = (resignationRequests || []).filter(r => r.status === RequestStatus.PENDING).length;
+            const activeCount = s === 'ALL'
+              ? allCombinedRequests.length
               : allCombinedRequests.filter(r => r.status === s).length;
+            const label = s === 'ALL' ? 'Total' : s;
+            const showCount = s === RequestStatus.PENDING || (filterStatus === s && !isLoadingHistorical);
+            const countText = s === RequestStatus.PENDING
+              ? ` (${pendingCount})`
+              : showCount
+                ? ` (${activeCount}${historicalRequests.length >= 200 ? '+' : ''})`
+                : '';
             return (
               <Button
                 key={s}
@@ -129,7 +146,10 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
                 size="sm"
                 onClick={() => setFilterStatus(s as any)}
               >
-                {s === 'ALL' ? 'Total' : s} ({count})
+                {label}{countText}
+                {s !== RequestStatus.PENDING && filterStatus === s && isLoadingHistorical && (
+                  <Loader2 size={12} className="ml-1 animate-spin" />
+                )}
               </Button>
             );
           })}
@@ -171,7 +191,7 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
                 </span>
               </div>
               <p className="text-xs text-gray-600">
-                Relieving: <span className="font-bold text-blue-600">{new Date(req.relievingDate).toLocaleDateString()}</span>
+                Relieving: <span className="font-bold text-blue-600">{req.relievingDate && !Number.isNaN(new Date(req.relievingDate).getTime()) ? new Date(req.relievingDate).toLocaleDateString() : 'N/A'}</span>
               </p>
               <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-100">
                 <span className="text-xs text-gray-500 flex items-center truncate">
@@ -210,7 +230,7 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
                   <div className="text-xs text-gray-400">{req.employeeId}</div>
                 </td>
                 <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-600">{req.unit}</td>
-                <td className="px-4 py-3 whitespace-nowrap text-sm font-bold text-blue-600">{new Date(req.relievingDate).toLocaleDateString()}</td>
+                <td className="px-4 py-3 whitespace-nowrap text-sm font-bold text-blue-600">{req.relievingDate && !Number.isNaN(new Date(req.relievingDate).getTime()) ? new Date(req.relievingDate).toLocaleDateString() : 'N/A'}</td>
                 <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-500">
                   <span className="flex items-center">
                     <Clock size={14} className="mr-1 text-blue-400" />

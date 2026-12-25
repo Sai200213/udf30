@@ -30,10 +30,6 @@ const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
 }) => {
     const { stats, dashboardAnalytics, allowedSiteIds } = useData();
 
-    const mySitesCount = useMemo(() => {
-        return sites.filter(s => s.status === 'Active' && (isSuperAdmin || (allowedSiteIds || []).includes(s.id))).length;
-    }, [sites, isSuperAdmin, allowedSiteIds]);
-
     const hasPermission = (permission: Permission) => {
         if (isSuperAdmin) return true;
         if (userRole?.isDisabled === true) return false;
@@ -69,7 +65,7 @@ const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             else if (lr.status === RequestStatus.PENDING) counts[type].pending++;
         });
         return counts;
-    }, [(stats as any)?.leavesByType, leaveRequests]);
+    }, [isUnassignedStaff, (stats as any)?.leavesByType, leaveRequests]);
 
 
     const showSubmissions = hasPermission(Permission.SUBMISSIONS_VIEW);
@@ -100,9 +96,10 @@ const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             {hasAnyCardPermission ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-6">
                     {showSubmissions && (
-                        <div
+                        <button
+                            type="button"
                             onClick={() => navigateTo(AppView.ADMIN_PORTAL_SUBMISSION_REVIEW)}
-                            className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 cursor-pointer hover:shadow-md hover:border-blue-300 transition-all group"
+                            className="w-full text-left bg-white p-6 rounded-xl shadow-sm border border-gray-200 cursor-pointer hover:shadow-md hover:border-blue-300 transition-all group focus:outline-none focus:ring-2 focus:ring-blue-400"
                         >
                             <div className="flex justify-between items-start mb-4">
                                 <div className={`p-3 rounded-lg ${pendingSubmissionsCount > 0 ? 'bg-blue-100 text-blue-600' : 'bg-gray-100 text-gray-400'}`}>
@@ -112,13 +109,14 @@ const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                             </div>
                             <h3 className="text-3xl font-bold text-gray-800 mb-1">{pendingSubmissionsCount}</h3>
                             <p className="text-sm font-medium text-gray-500 group-hover:text-blue-600 transition-colors">Pending New Joiners</p>
-                        </div>
+                        </button>
                     )}
 
                     {showLeaves && (
-                        <div
+                        <button
+                            type="button"
                             onClick={() => navigateTo(AppView.ADMIN_PORTAL_LEAVE_MANAGEMENT)}
-                            className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 cursor-pointer hover:shadow-md hover:border-orange-300 transition-all group"
+                            className="w-full text-left bg-white p-6 rounded-xl shadow-sm border border-gray-200 cursor-pointer hover:shadow-md hover:border-orange-300 transition-all group focus:outline-none focus:ring-2 focus:ring-orange-400"
                         >
                             <div className="flex justify-between items-start mb-4">
                                 <div className={`p-3 rounded-lg ${pendingLeavesCount > 0 ? 'bg-orange-100 text-orange-600' : 'bg-gray-100 text-gray-400'}`}>
@@ -128,13 +126,14 @@ const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                             </div>
                             <h3 className="text-3xl font-bold text-gray-800 mb-1">{pendingLeavesCount}</h3>
                             <p className="text-sm font-medium text-gray-500 group-hover:text-orange-600 transition-colors">Leave Requests</p>
-                        </div>
+                        </button>
                     )}
 
                     {showUpdates && (
-                        <div
+                        <button
+                            type="button"
                             onClick={() => navigateTo(AppView.ADMIN_PORTAL_ACCOUNT_UPDATE_MANAGEMENT)}
-                            className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 cursor-pointer hover:shadow-md hover:border-purple-300 transition-all group"
+                            className="w-full text-left bg-white p-6 rounded-xl shadow-sm border border-gray-200 cursor-pointer hover:shadow-md hover:border-purple-300 transition-all group focus:outline-none focus:ring-2 focus:ring-purple-400"
                         >
                             <div className="flex justify-between items-start mb-4">
                                 <div className={`p-3 rounded-lg ${pendingUpdatesCount > 0 ? 'bg-purple-100 text-purple-600' : 'bg-gray-100 text-gray-400'}`}>
@@ -144,13 +143,14 @@ const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                             </div>
                             <h3 className="text-3xl font-bold text-gray-800 mb-1">{pendingUpdatesCount}</h3>
                             <p className="text-sm font-medium text-gray-500 group-hover:text-purple-600 transition-colors">Account Updates</p>
-                        </div>
+                        </button>
                     )}
 
                     {showResignations && (
-                        <div
+                        <button
+                            type="button"
                             onClick={() => navigateTo(AppView.ADMIN_PORTAL_RESIGNATION_MANAGEMENT)}
-                            className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 cursor-pointer hover:shadow-md hover:border-red-300 transition-all group"
+                            className="w-full text-left bg-white p-6 rounded-xl shadow-sm border border-gray-200 cursor-pointer hover:shadow-md hover:border-red-300 transition-all group focus:outline-none focus:ring-2 focus:ring-red-400"
                         >
                             <div className="flex justify-between items-start mb-4">
                                 <div className={`p-3 rounded-lg ${pendingResignationsCount > 0 ? 'bg-red-100 text-red-600' : 'bg-gray-100 text-gray-400'}`}>
@@ -160,13 +160,14 @@ const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                             </div>
                             <h3 className="text-3xl font-bold text-gray-800 mb-1">{pendingResignationsCount}</h3>
                             <p className="text-sm font-medium text-gray-500 group-hover:text-red-600 transition-colors">Resignation Requests</p>
-                        </div>
+                        </button>
                     )}
 
                     {showIncompleteProfiles && (
-                        <div
+                        <button
+                            type="button"
                             onClick={() => navigateTo(AppView.ADMIN_PORTAL_MASTER_EMPLOYEE_LIST)}
-                            className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 cursor-pointer hover:shadow-md hover:border-amber-300 transition-all group"
+                            className="w-full text-left bg-white p-6 rounded-xl shadow-sm border border-gray-200 cursor-pointer hover:shadow-md hover:border-amber-300 transition-all group focus:outline-none focus:ring-2 focus:ring-amber-400"
                         >
                             <div className="flex justify-between items-start mb-4">
                                 <div className={`p-3 rounded-lg ${pendingProfilesCount > 0 ? 'bg-amber-100 text-amber-600' : 'bg-gray-100 text-gray-400'}`}>
@@ -176,7 +177,7 @@ const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                             </div>
                             <h3 className="text-3xl font-bold text-gray-800 mb-1">{pendingProfilesCount}</h3>
                             <p className="text-sm font-medium text-gray-500 group-hover:text-amber-600 transition-colors">Incomplete Profiles</p>
-                        </div>
+                        </button>
                     )}
                 </div>
             ) : (

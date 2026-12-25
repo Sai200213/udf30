@@ -43,6 +43,13 @@ export const useFormBuilder = (initialSections: FormSection[] = []) => {
     setSections(prev => {
       // Sort first by .order matching visual display order (UDF-AUD-146, UDF-AUD-359)
       const sorted = [...prev].sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER));
+      if (
+        sourceIndex < 0 || sourceIndex >= sorted.length ||
+        destinationIndex < 0 || destinationIndex >= sorted.length ||
+        sourceIndex === destinationIndex
+      ) {
+        return sorted;
+      }
       const [removed] = sorted.splice(sourceIndex, 1);
       if (removed) {
         sorted.splice(destinationIndex, 0, removed);

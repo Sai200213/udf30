@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { SubmittedFormData, SubmissionStatus } from '../types';
 import { AppView } from '../App';
 import { ArrowLeft, ShieldCheck, UserCircle, Shield } from 'lucide-react';
@@ -23,6 +23,16 @@ const EmployeeLoginPage: React.FC<EmployeeLoginPageProps> = ({
   const [employeeId, setEmployeeId] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const unlockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (unlockTimerRef.current) {
+        clearTimeout(unlockTimerRef.current);
+        unlockSession();
+      }
+    };
+  }, [unlockSession]);
   const [loading, setLoading] = useState(false);
   const [showManual, setShowManual] = useState(false);
   
@@ -90,7 +100,8 @@ const EmployeeLoginPage: React.FC<EmployeeLoginPageProps> = ({
 
         onLoginSuccess(approvedEmployee);
         // Unlock after onLoginSuccess has set the user
-        setTimeout(() => unlockSession(), 500);
+        if (unlockTimerRef.current) clearTimeout(unlockTimerRef.current);
+        unlockTimerRef.current = setTimeout(() => { unlockTimerRef.current = null; unlockSession(); }, 500);
       } catch (err: any) {
         unlockSession(); // Release lock on error
         const msg = err?.message || err?.details || '';
@@ -155,7 +166,8 @@ const EmployeeLoginPage: React.FC<EmployeeLoginPageProps> = ({
             unlockSession();
           } else {
             onLoginSuccess(employeeData);
-            setTimeout(() => unlockSession(), 500);
+            if (unlockTimerRef.current) clearTimeout(unlockTimerRef.current);
+            unlockTimerRef.current = setTimeout(() => { unlockTimerRef.current = null; unlockSession(); }, 500);
           }
         } else {
           unlockSession();
@@ -213,6 +225,15 @@ const EmployeeLoginPage: React.FC<EmployeeLoginPageProps> = ({
     setResetErrorMsg('');
   }
 
+  useEffect(() => {
+    if (!showResetModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeResetModal();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showResetModal]);
+
   const navigateTo = (view: AppView) => {
     if (view === AppView.LANDING) {
       onNavigateToLanding();
@@ -223,7 +244,7 @@ const EmployeeLoginPage: React.FC<EmployeeLoginPageProps> = ({
 
   if (ssoRedirectUrl) {
     return (
-      <div className={`min-h-screen flex items-center justify-center bg-gray-50 py-12 px-4 sm:px-6 lg:px-8`}>
+      <div className={`min-h-screen-safe flex items-center justify-center bg-gray-50 py-12 px-4 sm:px-6 lg:px-8`}>
         <div className="max-w-md w-full space-y-8 bg-white p-10 rounded-xl shadow-lg text-center animate-in fade-in zoom-in duration-200">
           <div className="inline-block p-3 rounded-full bg-green-50 mb-4">
             <ShieldCheck size={48} className="text-green-500" />
@@ -245,7 +266,7 @@ const EmployeeLoginPage: React.FC<EmployeeLoginPageProps> = ({
 
   if (isPublicCandidate) {
     return (
-      <div className={`min-h-screen flex items-center justify-center bg-gray-50 py-12 px-4 sm:px-6 lg:px-8`}>
+      <div className={`min-h-screen-safe flex items-center justify-center bg-gray-50 py-12 px-4 sm:px-6 lg:px-8`}>
         <div className="max-w-md w-full space-y-8 bg-white p-10 rounded-xl shadow-lg text-center animate-in fade-in zoom-in duration-200">
           <div className="inline-block p-3 rounded-full bg-blue-50 mb-4">
             <UserCircle size={48} className="text-blue-600" />
@@ -279,11 +300,16 @@ const EmployeeLoginPage: React.FC<EmployeeLoginPageProps> = ({
   }
 
   return (
-    <div className={`min-h-screen flex items-center justify-center bg-gray-50 py-12 px-4 sm:px-6 lg:px-8 ${native ? 'native-login-page' : ''}`}>
+    <div className={`min-h-screen-safe flex items-center justify-center bg-gray-50 py-12 px-4 sm:px-6 lg:px-8 ${native ? 'native-login-page' : ''}`}>
 
       {/* Reset Password Modal */}
       {showResetModal && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Reset Password"
+        >
           <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-md animate-in fade-in zoom-in duration-200">
             <h3 className="text-xl font-bold mb-4 text-gray-800">Reset Password (Strict Mode)</h3>
 

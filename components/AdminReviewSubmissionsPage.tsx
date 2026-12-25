@@ -199,9 +199,15 @@ const CompactDuplicateBadges: React.FC<CompactDuplicateBadgesProps> = ({ matches
 
   const handleCopy = (text: string, key: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 1800);
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard.writeText(text)
+      .then(() => {
+        setCopiedKey(key);
+        setTimeout(() => setCopiedKey(null), 1800);
+      })
+      .catch(err => {
+        console.error('Failed to copy value:', err);
+      });
   };
 
   const toggleBadge = (idx: number, e: React.MouseEvent<HTMLButtonElement>) => {
@@ -242,7 +248,7 @@ const CompactDuplicateBadges: React.FC<CompactDuplicateBadgesProps> = ({ matches
             <button
               type="button"
               onClick={(e) => toggleBadge(idx, e)}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-bold transition-all border shadow-2xs cursor-pointer select-none ${badgeColor} ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-bold transition-all border shadow-sm cursor-pointer select-none ${badgeColor} ${
                 compact ? 'text-[10px] py-0.5 px-2' : 'text-xs'
               } ${isOpen ? 'ring-2 ring-offset-1 ring-amber-400 font-extrabold' : ''}`}
               title="Hover to view details, click to pin open"
@@ -559,9 +565,10 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
       photoPath = remapOnboardingPathToEmployeePath(photoPath, sub);
 
       if (photoPath) {
-        if (photoPath.startsWith('http') || photoPath.startsWith('data:')) {
+        if (/^https?:\/\//i.test(photoPath) || /^data:image\//i.test(photoPath)) {
           setResolvedPhotoUrl(photoPath);
         } else {
+          setResolvedPhotoUrl('');
           import('../src/services/storageService').then(({ getSecureURL }) => {
             getSecureURL(photoPath).then(url => {
               if (active && url) setResolvedPhotoUrl(url);
@@ -617,7 +624,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
     const isFieldHidden = (fieldId: string): boolean =>
-      !isSuperAdmin && userRole?.onboardingFieldVisibility?.[fieldId] === 'HIDDEN';
+      !effectiveIsSuperAdmin && userRole?.onboardingFieldVisibility?.[fieldId] === 'HIDDEN';
     const readPrintedField = (fieldId: string): string => {
       if (isFieldHidden(fieldId)) return 'Restricted';
       const val = getFieldValue(sub, fieldId);
@@ -677,13 +684,17 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
 
       photoPath = remapOnboardingPathToEmployeePath(photoPath, sub);
 
+      const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
       let photoUrl = '';
       if (photoPath) {
-        if (photoPath.startsWith('http') || photoPath.startsWith('data:')) {
+        if (/^https?:\/\//i.test(photoPath) || SAFE_DATA_IMAGE_RE.test(photoPath)) {
           photoUrl = photoPath;
-        } else {
+        } else if (!/^[a-z][a-z0-9+.-]*:/i.test(photoPath)) {
           const { getSecureURL } = await import('../src/services/storageService');
-          photoUrl = await getSecureURL(photoPath);
+          const resolved = await getSecureURL(photoPath);
+          if (resolved && (/^https?:\/\//i.test(resolved) || /^blob:/i.test(resolved) || SAFE_DATA_IMAGE_RE.test(resolved))) {
+            photoUrl = resolved;
+          }
         }
       }
 
@@ -1024,17 +1035,17 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
             </div>
           </div>
 
-          <script>
-            window.onload = function() {
-              setTimeout(function() {
-                window.print();
-              }, 500);
-            };
-          </script>
         </body>
         </html>
       `);
       printWindow.document.close();
+      // L-51: Trigger print from parent JS instead of inline <script> (works under strict CSP)
+      setTimeout(() => {
+        try {
+          printWindow.focus();
+          printWindow.print();
+        } catch {}
+      }, 500);
     } catch (err) {
       console.error("Print Error:", err);
       setDetailsModalNotice({ type: 'error', message: "Failed to build printable page." });
@@ -1060,6 +1071,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
   // Comment Editing State
   const [editingHistoryIndex, setEditingHistoryIndex] = useState<number | null>(null);
   const [editingCommentValue, setEditingCommentValue] = useState('');
+  const [isSavingComment, setIsSavingComment] = useState(false);
 
   // Pagination State
   const [paginatedData, setPaginatedData] = useState<SubmittedFormData[]>([]);
@@ -1082,7 +1094,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
     if (effectiveAllowedSiteIds.includes(submissionSiteVal)) return true;
 
     // Check Case B: Stores site name (legacy)
-    const site = sites.find(s => s.name.toLowerCase() === submissionSiteVal.toLowerCase() || s.id.toLowerCase() === submissionSiteVal.toLowerCase());
+    const site = sites.find(s => (s.name || '').toLowerCase() === submissionSiteVal.toLowerCase() || (s.id || '').toLowerCase() === submissionSiteVal.toLowerCase());
     if (site && effectiveAllowedSiteIds.includes(site.id)) return true;
 
     return false;
@@ -1158,9 +1170,13 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
   React.useEffect(() => {
     const currentLen = submittedForms?.length ?? 0;
     if (prevSubmittedFormsLenRef.current !== currentLen) {
+      const wasInitialLoad = prevSubmittedFormsLenRef.current === 0;
       prevSubmittedFormsLenRef.current = currentLen;
       prevFingerprintRef.current = submittedFormsFingerprint;
-      loadMoreData(true);
+      // L-34: Avoid redundant reset on initial hydration or wiping deep pagination (page 2+)
+      if (!wasInitialLoad && paginatedData.length <= 25 && filterStatus === SubmissionStatus.PENDING_REVIEW) {
+        loadMoreData(true);
+      }
       return;
     }
 
@@ -1185,7 +1201,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
     // If it's already approved/rejected, we don't show the "Review/Approve" primary button.
     if (submission.status !== SubmissionStatus.PENDING_REVIEW) return false;
 
-    if (isSuperAdmin) return true; // Super Admin Override for PENDING
+    if (effectiveIsSuperAdmin) return true; // Super Admin Override for PENDING
     if (!hasPermission(Permission.SUBMISSIONS_APPROVE) && !hasPermission(Permission.SUBMISSIONS_REJECT)) return false;
 
     const siteName = String(submission.data?.['52ae217b-2602-4337-a1cd-a1f9bd36a4b0'] || '');
@@ -1446,7 +1462,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
     const hasBlocking = hasActiveEmp || (isFinal && hasDupSub);
 
     return (
-      <div className={`p-4 rounded-xl border mb-3 shadow-xs transition-all ${
+      <div className={`p-4 rounded-xl border mb-3 shadow-sm transition-all ${
         hasBlocking
           ? 'bg-red-50/95 border-red-300'
           : hasDupSub
@@ -1612,8 +1628,27 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
         }
       }
 
+      if (customJoiningDate && customJoiningDate.trim()) {
+        const trimmedJoinDate = customJoiningDate.trim();
+        const dateMatch = trimmedJoinDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        const parsedJoinDate = dateMatch ? new Date(Number(dateMatch[1]), Number(dateMatch[2]) - 1, Number(dateMatch[3])) : null;
+        if (
+          !dateMatch ||
+          !parsedJoinDate ||
+          parsedJoinDate.getFullYear() !== Number(dateMatch[1]) ||
+          parsedJoinDate.getMonth() !== Number(dateMatch[2]) - 1 ||
+          parsedJoinDate.getDate() !== Number(dateMatch[3])
+        ) {
+          setApprovalModalNotice({ type: 'error', message: 'Joining date must be a valid YYYY-MM-DD date.' });
+          return;
+        }
+      }
+
       await onApprove(approvalTargetSubmission.id, customEmployeeId.trim(), adminComments, false, isBypassMode, profileData, customJoiningDate, customRecruiter);
-      const nextLevel = approvalTargetSubmission.currentLevel + 1;
+      const siteVal = String(approvalTargetSubmission.data?.[SITE_FIELD_ID] || '');
+      const siteObj = sites?.find(s => s.name === siteVal || s.id === siteVal);
+      const effectiveLevel = getEffectiveApprovalLevel(approvalTargetSubmission.currentLevel, siteObj, config, staffUsers, allRoles);
+      const nextLevel = effectiveLevel + 1;
       setPaginatedData(prev => prev.map(sub => 
         sub.id === approvalTargetSubmission.id 
           ? { ...sub, currentLevel: isFinal ? sub.currentLevel : nextLevel, status: isFinal ? SubmissionStatus.APPROVED : sub.status, employeeId: customEmployeeId.trim() || sub.employeeId }
@@ -1663,7 +1698,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
     const site = sites?.find(s => s.name === siteName || s.id === siteName);
     const effectiveLevel = getEffectiveApprovalLevel(approvalTargetSubmission.currentLevel, site, config, staffUsers, allRoles);
     
-    const levelToRevert = targetLevel !== undefined ? targetLevel : (isSuperAdmin ? revertTargetLevel : (effectiveLevel - 1));
+    const levelToRevert = targetLevel !== undefined ? targetLevel : (effectiveIsSuperAdmin ? revertTargetLevel : (effectiveLevel - 1));
 
     if (levelToRevert < 1) {
       setApprovalModalNotice({ type: 'error', message: "Cannot revert below Level 1." });
@@ -1687,20 +1722,33 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
   };
 
   const handleSaveEditedComment = async (index: number) => {
-    if (!onUpdateComment || !approvalTargetSubmission) return;
+    if (isSavingComment || !onUpdateComment || !approvalTargetSubmission) return;
+    const history = Array.isArray(approvalTargetSubmission.approvalHistory)
+      ? approvalTargetSubmission.approvalHistory
+      : [];
+    if (index < 0 || index >= history.length) return;
+    const isAuthor = history[index]?.actionBy === authUser?.name;
+    if (!hasPermission(Permission.SUBMISSIONS_EDIT_COMMENTS) || (!effectiveIsSuperAdmin && !isAuthor)) {
+      setApprovalModalNotice({ type: 'error', message: 'You do not have permission to edit this comment.' });
+      return;
+    }
     setApprovalModalNotice(null);
+    setIsSavingComment(true);
     try {
       await onUpdateComment(approvalTargetSubmission.id, index, editingCommentValue);
       // Update local state so it reflects immediately
       setApprovalTargetSubmission(prev => {
         if (!prev) return null;
-        const nextHistory = [...prev.approvalHistory];
+        const nextHistory = [...(prev.approvalHistory || [])];
+        if (index < 0 || index >= nextHistory.length) return prev;
         nextHistory[index] = { ...nextHistory[index], comments: editingCommentValue };
         return { ...prev, approvalHistory: nextHistory };
       });
       setEditingHistoryIndex(null);
     } catch (err: any) {
       setApprovalModalNotice({ type: 'error', message: `Failed to save comment: ${err.message}` });
+    } finally {
+      setIsSavingComment(false);
     }
   };
 
@@ -1783,7 +1831,14 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
               </span>
             );
           }
-          return <a href={val.driveUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-500 hover:underline">View in Drive</a>;
+          // H-50: Validate http(s) protocol before rendering driveUrl link
+          let safeDriveUrl: string | null = null;
+          try {
+            const parsed = new URL(val.driveUrl);
+            if (parsed.protocol === 'https:' || parsed.protocol === 'http:') safeDriveUrl = parsed.toString();
+          } catch {}
+          if (!safeDriveUrl) return <span className="text-xs text-gray-400 italic">Invalid Drive link</span>;
+          return <a href={safeDriveUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-500 hover:underline">View in Drive</a>;
         }
         return String(val);
       }
@@ -1791,14 +1846,15 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
       if (Array.isArray(val)) return val.join(', ') || <span className="italic text-gray-500">No selection</span>;
       
       const strVal = String(val);
+      const fieldLabelLower = (field.label || '').toLowerCase();
       const isSiteField = field.id === SITE_FIELD_ID ||
-        field.label.toLowerCase().includes('unit') ||
-        field.label.toLowerCase().includes('facility') ||
-        field.label.toLowerCase().includes('site');
+        fieldLabelLower.includes('unit') ||
+        fieldLabelLower.includes('facility') ||
+        fieldLabelLower.includes('site');
 
       if (isSiteField || sites?.some(s => s.id === strVal) || defaultSites?.some(s => s.id === strVal)) {
-        const foundSite = sites?.find(s => s.id === strVal || s.name.toLowerCase() === strVal.toLowerCase()) ||
-          defaultSites?.find(s => s.id === strVal || s.name.toLowerCase() === strVal.toLowerCase());
+        const foundSite = sites?.find(s => s.id === strVal || (s.name || '').toLowerCase() === strVal.toLowerCase()) ||
+          defaultSites?.find(s => s.id === strVal || (s.name || '').toLowerCase() === strVal.toLowerCase());
         if (foundSite) return foundSite.name;
       }
 
@@ -1866,7 +1922,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                 <Shield size={14} className="mr-2" /> Showing Assigned Sites Only
               </div>
             )}
-            {!hasManagePerm && !isSuperAdmin && (
+            {!hasManagePerm && !effectiveIsSuperAdmin && (
               <div className="bg-green-50 border border-green-200 text-green-700 px-3 py-1.5 rounded-md text-xs font-bold flex items-center">
                 <Info size={14} className="mr-2" /> READ-ONLY ACCESS
               </div>
@@ -2005,7 +2061,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                 {isFinalStep(sub) ? 'Final Approval' : 'Review / Approve'}
               </Button>
             )}
-            {isSuperAdmin && sub.status !== SubmissionStatus.PENDING_REVIEW && (
+            {effectiveIsSuperAdmin && sub.status !== SubmissionStatus.PENDING_REVIEW && (
               <Button variant="secondary" size="sm" onClick={() => openApprovalModal(sub)} title="Manage Record">
                 <Settings size={14} />
               </Button>
@@ -2134,7 +2190,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
       {isApprovalModalOpen && approvalTargetSubmission && (
         <Modal
           isOpen={isApprovalModalOpen}
-          onClose={() => { setApprovalModalNotice(null); setIsApprovalModalOpen(false); }}
+          onClose={() => { if (!isSubmittingApproval && !isReverting && !isSavingApprovalRecruiter && !isSavingComment) { setApprovalModalNotice(null); setIsApprovalModalOpen(false); } }}
           title={(() => {
             const siteName = String(approvalTargetSubmission.data?.['52ae217b-2602-4337-a1cd-a1f9bd36a4b0'] || '');
             const site = sites?.find(s => s.name === siteName || s.id === siteName);
@@ -2154,7 +2210,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                 <button type="button" onClick={() => setApprovalModalNotice(null)} className="font-bold opacity-70 hover:opacity-100">✕</button>
               </div>
             )}
-            {isSuperAdmin && approvalTargetSubmission.status === SubmissionStatus.PENDING_REVIEW && (
+            {effectiveIsSuperAdmin && approvalTargetSubmission.status === SubmissionStatus.PENDING_REVIEW && (
               <div className="flex items-center text-xs text-amber-600 bg-amber-50 p-2 rounded mb-2">
                 <Zap size={14} className="mr-1 text-blue-400" />
                 <span>Super Admin Override Enabled</span>
@@ -2186,8 +2242,8 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
               const name = getApplicantName(sub.data, sub.originalFormSections) || 'N/A';
               const designation = String(getFieldValue(sub, 'db307195-cf54-4a6e-9056-f3974b050c4d') || 'N/A');
               const rawSite = String(getFieldValue(sub, '52ae217b-2602-4337-a1cd-a1f9bd36a4b0') || sub.siteName || sub.siteId || '');
-              const foundSite = sites?.find(s => s.id === rawSite || s.name.toLowerCase() === rawSite.toLowerCase()) ||
-                defaultSites?.find(s => s.id === rawSite || s.name.toLowerCase() === rawSite.toLowerCase());
+              const foundSite = sites?.find(s => s.id === rawSite || (s.name || '').toLowerCase() === rawSite.toLowerCase()) ||
+                defaultSites?.find(s => s.id === rawSite || (s.name || '').toLowerCase() === rawSite.toLowerCase());
               const siteDisplay = foundSite?.name || rawSite || 'N/A';
               const phone = String(getFieldValue(sub, 'eb3617dc-9f1d-475d-a2db-005b6bc2500c') || 'N/A');
               const submissionDate = sub.submissionDate ? formatDate(sub.submissionDate) : (sub.timestamp ? formatDate(sub.timestamp) : 'N/A');
@@ -2253,7 +2309,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                 <div className="space-y-3">
                   {approvalTargetSubmission.approvalHistory.map((h, i) => {
                     const isAuthor = h.actionBy === authUser?.name;
-                    const canEditComment = hasPermission(Permission.SUBMISSIONS_EDIT_COMMENTS) && (isSuperAdmin || isAuthor);
+                    const canEditComment = hasPermission(Permission.SUBMISSIONS_EDIT_COMMENTS) && (effectiveIsSuperAdmin || isAuthor);
                     const isEditing = editingHistoryIndex === i;
 
                     const isRevert = h.status === 'Reverted' || (h.comments && h.comments.includes('[Reverted'));
@@ -2313,15 +2369,17 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                             <div className="flex space-x-1.5 justify-end">
                               <button
                                 onClick={() => setEditingHistoryIndex(null)}
-                                className="px-2 py-0.5 text-[10px] font-medium border rounded bg-gray-50 hover:bg-gray-100 text-gray-600"
+                                disabled={isSavingComment}
+                                className="px-2 py-0.5 text-[10px] font-medium border rounded bg-gray-50 hover:bg-gray-100 text-gray-600 disabled:opacity-50"
                               >
                                 Cancel
                               </button>
                               <button
                                 onClick={() => handleSaveEditedComment(i)}
-                                className="px-2 py-0.5 text-[10px] font-medium border rounded bg-blue-600 hover:bg-blue-700 text-white"
+                                disabled={isSavingComment}
+                                className="px-2 py-0.5 text-[10px] font-medium border rounded bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50"
                               >
-                                Save
+                                {isSavingComment ? 'Saving...' : 'Save'}
                               </button>
                             </div>
                           </div>
@@ -2336,7 +2394,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
             )}
 
             <div className="pt-4 border-t border-gray-100 space-y-4">
-              {isSuperAdmin && !isFinalStep(approvalTargetSubmission) && (
+              {effectiveIsSuperAdmin && !isFinalStep(approvalTargetSubmission) && (
                 <div className="flex items-center space-x-2 bg-blue-50 p-3 rounded-md border border-blue-100 mb-2">
                   <input
                     type="checkbox"
@@ -2451,10 +2509,10 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                             type="button"
                             size="sm"
                             variant="primary"
-                            className="bg-purple-600 hover:bg-purple-700 text-xs px-3 py-2.5 shrink-0 font-bold shadow-xs whitespace-nowrap"
+                            className="bg-purple-600 hover:bg-purple-700 text-xs px-3 py-2.5 shrink-0 font-bold shadow-sm whitespace-nowrap"
                             disabled={isSavingApprovalRecruiter}
                             onClick={async () => {
-                              if (!approvalTargetSubmission) return;
+                              if (isSavingApprovalRecruiter || !approvalTargetSubmission) return;
                               setIsSavingApprovalRecruiter(true);
                               try {
                                 const { updateSubmissionRecruiter } = await import('../src/services/employeeService');
@@ -2608,7 +2666,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                                   </p>
                                 </div>
                                 <div className="flex items-center gap-2 shrink-0">
-                                  <span className={`text-xs font-bold px-2.5 py-1 rounded-full border shadow-xs ${
+                                  <span className={`text-xs font-bold px-2.5 py-1 rounded-full border shadow-sm ${
                                     selectedPendingFields.length > 0
                                       ? 'bg-amber-100 text-amber-900 border-amber-300'
                                       : 'bg-red-100 text-red-700 border-red-300'
@@ -2621,13 +2679,13 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                               {/* Search and Filter View Bar */}
                               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                                 {/* Filter View Tabs */}
-                                <div className="flex items-center bg-white p-0.5 rounded-lg border border-slate-200 text-xs shrink-0 shadow-xs">
+                                <div className="flex items-center bg-white p-0.5 rounded-lg border border-slate-200 text-xs shrink-0 shadow-sm">
                                   <button
                                     type="button"
                                     onClick={() => setPendingFieldViewFilter('SUGGESTED')}
                                     className={`px-2.5 py-1 rounded-md font-semibold transition-colors flex items-center gap-1 ${
                                       pendingFieldViewFilter === 'SUGGESTED'
-                                        ? 'bg-amber-500 text-white shadow-xs'
+                                        ? 'bg-amber-500 text-white shadow-sm'
                                         : 'text-slate-600 hover:text-slate-900'
                                     }`}
                                   >
@@ -2638,7 +2696,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                                     onClick={() => setPendingFieldViewFilter('ALL')}
                                     className={`px-2.5 py-1 rounded-md font-semibold transition-colors flex items-center gap-1 ${
                                       pendingFieldViewFilter === 'ALL'
-                                        ? 'bg-amber-500 text-white shadow-xs'
+                                        ? 'bg-amber-500 text-white shadow-sm'
                                         : 'text-slate-600 hover:text-slate-900'
                                     }`}
                                   >
@@ -2649,7 +2707,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                                     onClick={() => setPendingFieldViewFilter('SELECTED')}
                                     className={`px-2.5 py-1 rounded-md font-semibold transition-colors flex items-center gap-1 ${
                                       pendingFieldViewFilter === 'SELECTED'
-                                        ? 'bg-amber-500 text-white shadow-xs'
+                                        ? 'bg-amber-500 text-white shadow-sm'
                                         : 'text-slate-600 hover:text-slate-900'
                                     }`}
                                   >
@@ -2665,7 +2723,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                                     value={pendingFieldSearch}
                                     onChange={e => setPendingFieldSearch(e.target.value)}
                                     placeholder="Search by field name, section, or value..."
-                                    className="w-full pl-8 pr-7 py-1 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500 placeholder:text-slate-400 shadow-xs"
+                                    className="w-full pl-8 pr-7 py-1 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500 placeholder:text-slate-400 shadow-sm"
                                   />
                                   {pendingFieldSearch && (
                                     <button
@@ -2722,7 +2780,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                                         key={field.id}
                                         className={`flex items-start gap-2.5 p-2 rounded-lg border cursor-pointer transition-all text-xs select-none ${
                                           isChecked
-                                            ? 'bg-amber-50/90 border-amber-400 text-amber-950 font-medium shadow-xs ring-1 ring-amber-400/30'
+                                            ? 'bg-amber-50/90 border-amber-400 text-amber-950 font-medium shadow-sm ring-1 ring-amber-400/30'
                                             : 'bg-white border-slate-200 hover:border-slate-300 text-slate-700 hover:bg-slate-50/50'
                                         }`}
                                       >
@@ -2803,11 +2861,11 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                   const effectiveLevel = getEffectiveApprovalLevel(approvalTargetSubmission.currentLevel, site, config, staffUsers, allRoles);
                   return (
                     <>
-                      {hasPermission(Permission.SUBMISSIONS_REVERT_DECISION) && (isSuperAdmin || effectiveLevel > 1) && (
+                      {hasPermission(Permission.SUBMISSIONS_REVERT_DECISION) && (effectiveIsSuperAdmin || effectiveLevel > 1) && (
                         <div className="flex-grow flex flex-col space-y-1">
                           <label className="text-[10px] font-bold text-amber-600 uppercase">Revert to Level</label>
                           <div className="flex gap-2">
-                            {isSuperAdmin ? (
+                            {effectiveIsSuperAdmin ? (
                               <PremiumSelect
                                 options={config?.levels.map(l => {
                                   const roleAssigned = isRoleAssignedToSite(l.roleId, site, staffUsers, allRoles, Permission.SUBMISSIONS_VIEW_SCOPE_ALL);
@@ -2827,10 +2885,10 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                             <Button
                               variant="secondary"
                               disabled={isReverting || isSubmittingApproval}
-                              onClick={() => handleRevert(isSuperAdmin ? revertTargetLevel : effectiveLevel - 1)}
+                              onClick={() => handleRevert(effectiveIsSuperAdmin ? revertTargetLevel : effectiveLevel - 1)}
                               className="bg-amber-100 text-amber-700 hover:bg-amber-200 border-amber-300 font-semibold disabled:opacity-50"
                             >
-                              {isReverting ? 'Reverting...' : (isSuperAdmin ? 'Revert' : `Revert to Level ${effectiveLevel - 1}`)}
+                              {isReverting ? 'Reverting...' : (effectiveIsSuperAdmin ? 'Revert' : `Revert to Level ${effectiveLevel - 1}`)}
                             </Button>
                           </div>
                         </div>
@@ -2890,7 +2948,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
       )}
 
       {isDetailsModalOpen && selectedSubmissionForDetails && (
-        <Modal isOpen={isDetailsModalOpen} onClose={() => { setDetailsModalNotice(null); setIsDetailsModalOpen(false); }} title="Submission Record" size="lg">
+        <Modal isOpen={isDetailsModalOpen} onClose={() => { if (!isFormSyncing && !isDriveSyncing && !isSavingRecruiter && !isPrinting) { setDetailsModalNotice(null); setIsDetailsModalOpen(false); } }} title="Submission Record" size="lg">
           {/* ... existing details content ... */}
           <div className="space-y-4 max-h-[70vh] overflow-y-auto pr-2">
             {detailsModalNotice && (
@@ -2986,6 +3044,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                     disabled={isFormSyncing}
                     className="bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-xs shadow-sm disabled:opacity-50"
                     onClick={async () => {
+                      if (isFormSyncing) return;
                       const isAlreadySynced = (selectedSubmissionForDetails as any).googleFormSyncStatus === 'synced';
                       if (isAlreadySynced) {
                         const confirmResync = window.confirm(
@@ -3023,6 +3082,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                     disabled={isDriveSyncing}
                     className="bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-xs shadow-sm disabled:opacity-50"
                     onClick={async () => {
+                      if (isDriveSyncing) return;
                       setIsDriveSyncing(true);
                       try {
                         const { syncDriveFolder } = await import('../src/services/employeeService');
@@ -3157,7 +3217,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                         className="bg-purple-600 hover:bg-purple-700 text-xs px-2.5 py-1"
                         disabled={isSavingRecruiter}
                         onClick={async () => {
-                          if (!selectedSubmissionForDetails) return;
+                          if (isSavingRecruiter || !selectedSubmissionForDetails) return;
                           setIsSavingRecruiter(true);
                           try {
                             const { updateSubmissionRecruiter } = await import('../src/services/employeeService');
@@ -3207,7 +3267,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                     <Button
                       size="sm"
                       variant="secondary"
-                      className="bg-white hover:bg-purple-100 text-purple-700 border border-purple-300 text-xs px-2.5 py-1 font-bold shadow-xs flex items-center gap-1"
+                      className="bg-white hover:bg-purple-100 text-purple-700 border border-purple-300 text-xs px-2.5 py-1 font-bold shadow-sm flex items-center gap-1"
                       onClick={() => {
                         setDetailsSelectedRecruiterId((selectedSubmissionForDetails as any).recruitedBy || '');
                         setIsEditingDetailsRecruiter(true);

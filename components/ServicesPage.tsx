@@ -59,7 +59,7 @@ const ServicesPage: React.FC = () => {
 
     if (loading) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-slate-50">
+            <div className="min-h-screen-safe flex items-center justify-center bg-slate-50">
                 <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
             </div>
         );
@@ -68,7 +68,7 @@ const ServicesPage: React.FC = () => {
     const services = config?.services || [];
 
     return (
-        <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+        <div className="min-h-screen-safe bg-slate-50 flex flex-col font-sans">
             <PublicHeader />
 
             {/* Banner Section */}
@@ -91,7 +91,7 @@ const ServicesPage: React.FC = () => {
                     {services.map((service) => (
                         <div
                             key={service.id}
-                            className="bg-white rounded-2xl border border-slate-200 p-8 shadow-xs hover:shadow-md hover:border-slate-300 transition-all duration-300 flex items-start space-x-5"
+                            className="bg-white rounded-2xl border border-slate-200 p-8 shadow-sm hover:shadow-md hover:border-slate-300 transition-all duration-300 flex items-start space-x-5"
                         >
                             <div className="bg-blue-50 p-4 rounded-2xl flex-shrink-0">
                                 {renderIcon(service.icon)}

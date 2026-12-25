@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Lock, Link as LinkIcon, ShieldCheck, AlertTriangle, CheckCircle, X } from 'lucide-react';
 
 interface SecuritySettingsModalProps {
@@ -23,6 +23,13 @@ const SecuritySettingsModal: React.FC<SecuritySettingsModalProps> = ({
     const [newPassword, setNewPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
     const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+    const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+        };
+    }, []);
     const [msg, setMsg] = useState('');
 
     useEffect(() => {
@@ -39,9 +46,9 @@ const SecuritySettingsModal: React.FC<SecuritySettingsModalProps> = ({
     if (!isOpen) return null;
 
     const handleChangePassword = async () => {
-        if (newPassword.length < 6) {
+        if (newPassword.length < 8) {
             setStatus('error');
-            setMsg('New password must be at least 6 characters.');
+            setMsg('New password must be at least 8 characters.');
             return;
         }
         if (newPassword !== confirmPassword) {
@@ -56,7 +63,8 @@ const SecuritySettingsModal: React.FC<SecuritySettingsModalProps> = ({
             await changePassword(employeeId, currentPassword, newPassword);
             setStatus('success');
             setMsg('Password changed successfully! Your account is now secure.');
-            setTimeout(() => onClose(), 2500);
+            if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+            closeTimerRef.current = setTimeout(() => onClose(), 2500);
         } catch (err: any) {
             setStatus('error');
             setMsg(err.message || 'Password change failed.');
@@ -84,13 +92,23 @@ const SecuritySettingsModal: React.FC<SecuritySettingsModalProps> = ({
             setMsg(activeTab === 'change_google'
                 ? `Google account changed to ${googleResult.email}!`
                 : `Google account (${googleResult.email}) linked! You can now use Google to log in.`);
-            setTimeout(() => onClose(), 2500);
+            if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+            closeTimerRef.current = setTimeout(() => onClose(), 2500);
         } catch (err: any) {
             console.error(err);
             setStatus('error');
             setMsg(err.message || 'Failed to link Google account.');
         }
     };
+
+    useEffect(() => {
+        if (!isOpen || isForced) return;
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') onClose();
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [isOpen, isForced, onClose]);
 
     const handleSubmit = () => {
         if (activeTab === 'change_password') {
@@ -105,7 +123,12 @@ const SecuritySettingsModal: React.FC<SecuritySettingsModalProps> = ({
         : currentPassword;
 
     return (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={isForced ? 'Secure Your Account' : 'Security Settings'}
+        >
             <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md animate-in fade-in zoom-in duration-200 overflow-hidden">
 
                 {/* Header */}
@@ -191,11 +214,11 @@ const SecuritySettingsModal: React.FC<SecuritySettingsModalProps> = ({
                                         id="forced-new-password"
                                         name="newPassword"
                                         type="password"
-                                        placeholder="At least 6 characters"
+                                        placeholder="At least 8 characters"
                                         className="w-full px-3 py-2.5 border border-gray-200 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 text-sm transition-all"
                                         value={newPassword}
                                         onChange={(e) => setNewPassword(e.target.value)}
-                                        minLength={6}
+                                        minLength={8}
                                     />
                                 </div>
                                 <div>

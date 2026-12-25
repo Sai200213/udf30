@@ -34,6 +34,20 @@ const AdminDraftsManagementPage: React.FC<AdminDraftsManagementPageProps> = ({
         return Boolean(userRole?.permissions?.includes(p));
     };
     const hasDraftScopeAll = isSuperAdmin || hasPerm(Permission.SUBMISSIONS_VIEW_SCOPE_ALL) || hasPerm(Permission.MANAGE_SITES) || hasPerm('MANAGE_ALL_SITES' as Permission);
+    const canDeleteDrafts = hasPerm(Permission.DELETE_SUBMISSION);
+
+    const getDraftSiteId = (draft: DraftSubmission): string => {
+        const src: any = draft.data || (draft as any).profileData || {};
+        const inner = src.data || src;
+        return String(
+            (draft as any).siteId ||
+            src.siteId ||
+            inner.siteId ||
+            inner['5f36ee22-a654-47f0-bd87-9f2dc1f8cc3d'] ||
+            inner['52ae217b-2602-4337-a1cd-a1f9bd36a4b0'] ||
+            ''
+        ).trim();
+    };
 
     // Build lookup set of candidates who already submitted (pending review or approved)
     const submittedIdentifierSet = useMemo(() => {
@@ -48,7 +62,7 @@ const AdminDraftsManagementPage: React.FC<AdminDraftsManagementPageProps> = ({
         return set;
     }, [submittedForms]);
 
-    // Partition drafts: truly unsubmitted drafts vs. stale drafts belonging to already-submitted personnel
+    // Partition drafts: truly unsubmitted drafts vs. stale drafts belonging to already-submitted personnel (C-07: scope stale list to allowed sites)
     const { unsubmittedDrafts, staleSubmittedDrafts } = useMemo(() => {
         const unsubmitted: DraftSubmission[] = [];
         const stale: DraftSubmission[] = [];
@@ -58,16 +72,20 @@ const AdminDraftsManagementPage: React.FC<AdminDraftsManagementPageProps> = ({
             const ownerLower = (d.ownerUid || '').toLowerCase();
             const isAlreadySubmitted = submittedIdentifierSet.has(draftIdLower) || (ownerLower && submittedIdentifierSet.has(ownerLower));
             if (isAlreadySubmitted) {
-                stale.push(d);
+                const draftSiteId = getDraftSiteId(d);
+                if (hasDraftScopeAll || (Array.isArray(allowedSiteIds) && draftSiteId && allowedSiteIds.includes(draftSiteId))) {
+                    stale.push(d);
+                }
             } else {
                 unsubmitted.push(d);
             }
         });
 
         return { unsubmittedDrafts: unsubmitted, staleSubmittedDrafts: stale };
-    }, [drafts, submittedIdentifierSet]);
+    }, [drafts, submittedIdentifierSet, hasDraftScopeAll, allowedSiteIds]);
 
     const handleCleanStaleDrafts = async () => {
+        if (!canDeleteDrafts || isCleaningStale || staleSubmittedDrafts.length === 0) return;
         if (!window.confirm(`Clean up ${staleSubmittedDrafts.length} stale draft(s)? These candidates have already submitted and are in the review pipeline or active roster.`)) return;
 
         setIsCleaningStale(true);
@@ -89,6 +107,8 @@ const AdminDraftsManagementPage: React.FC<AdminDraftsManagementPageProps> = ({
     };
 
     const handlePurgeOldDrafts = async () => {
+        // H-46: Enforce SuperAdmin + busy guard at entry
+        if (!isSuperAdmin || isPurging) return;
         if (!window.confirm("PURGE ABANDONED DRAFTS: Are you sure you want to permanently delete all drafts inactive for more than 30 days? This will erase their database records and storage files.")) return;
 
         setIsPurging(true);
@@ -102,21 +122,6 @@ const AdminDraftsManagementPage: React.FC<AdminDraftsManagementPageProps> = ({
         } finally {
             setIsPurging(false);
         }
-    };
-
-    const canDeleteDrafts = hasPerm(Permission.DELETE_SUBMISSION);
-
-    const getDraftSiteId = (draft: DraftSubmission): string => {
-        const src: any = draft.data || (draft as any).profileData || {};
-        const inner = src.data || src;
-        return String(
-            (draft as any).siteId ||
-            src.siteId ||
-            inner.siteId ||
-            inner['5f36ee22-a654-47f0-bd87-9f2dc1f8cc3d'] ||
-            inner['52ae217b-2602-4337-a1cd-a1f9bd36a4b0'] ||
-            ''
-        ).trim();
     };
 
     const getDraftName = (draft: DraftSubmission) => {
@@ -161,9 +166,15 @@ const AdminDraftsManagementPage: React.FC<AdminDraftsManagementPageProps> = ({
         const name = getDraftName(draft).toLowerCase();
         const id = draft.id.toLowerCase();
         return name.includes(searchTerm.toLowerCase()) || id.includes(searchTerm.toLowerCase());
-    }).sort((a, b) => new Date(b.lastUpdated).getTime() - new Date(a.lastUpdated).getTime());
+    }).sort((a, b) => {
+        const tb = new Date(b.lastUpdated).getTime();
+        const ta = new Date(a.lastUpdated).getTime();
+        return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+    });
 
     const handleDelete = async (id: string) => {
+        // H-47: Enforce delete permission + busy guard at entry
+        if (!canDeleteDrafts || isDeleting) return;
         if (!window.confirm("Are you sure you want to permanently delete this draft? This cannot be undone.")) return;
 
         setIsDeleting(id);
@@ -180,7 +191,8 @@ const AdminDraftsManagementPage: React.FC<AdminDraftsManagementPageProps> = ({
 
     const formatDate = (dateStr: string) => {
         try {
-            return new Date(dateStr).toLocaleString();
+            const d = new Date(dateStr);
+            return Number.isNaN(d.getTime()) ? 'Unknown' : d.toLocaleString();
         } catch (e) {
             return 'Unknown';
         }
@@ -254,7 +266,49 @@ const AdminDraftsManagementPage: React.FC<AdminDraftsManagementPageProps> = ({
                 )}
             </div>
 
-            <div className="bg-white shadow-md rounded-xl overflow-x-auto border border-gray-200">
+            {/* Mobile Card List (M-52) */}
+            <div className="block md:hidden space-y-3">
+                {filteredDrafts.length === 0 ? (
+                    <div className="bg-white rounded-xl border border-gray-200 px-6 py-12 text-center shadow-sm">
+                        <div className="flex flex-col items-center justify-center text-gray-400">
+                            <LayoutDashboard size={40} className="mb-2 opacity-20" />
+                            <p className="italic text-sm">No matching drafts found.</p>
+                        </div>
+                    </div>
+                ) : (
+                    filteredDrafts.map(draft => (
+                        <div key={draft.id} className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm space-y-2.5">
+                            <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                    <div className="text-sm font-bold text-gray-900 break-words">{getDraftName(draft)}</div>
+                                    <div className="text-[11px] font-mono text-gray-400 break-all">{draft.id}</div>
+                                </div>
+                                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-100 text-amber-700 border border-amber-200 shrink-0">
+                                    Step {draft.sectionIndex + 1}
+                                </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-100">
+                                <span className="text-xs text-gray-500">{formatDate(draft.lastUpdated)}</span>
+                                {canDeleteDrafts ? (
+                                    <Button
+                                        variant="danger"
+                                        size="sm"
+                                        onClick={() => handleDelete(draft.id)}
+                                        disabled={isDeleting === draft.id}
+                                        className="bg-red-50 text-red-600 hover:bg-red-600 hover:text-white border-red-100"
+                                    >
+                                        {isDeleting === draft.id ? 'Deleting...' : <><Trash2 size={14} className="mr-1" /> Delete</>}
+                                    </Button>
+                                ) : (
+                                    <span className="text-xs text-gray-400 font-medium">Read Only</span>
+                                )}
+                            </div>
+                        </div>
+                    ))
+                )}
+            </div>
+
+            <div className="hidden md:block bg-white shadow-md rounded-xl overflow-x-auto border border-gray-200">
                 <table className="min-w-full divide-y divide-gray-200">
                     <thead className="bg-gray-50">
                         <tr>

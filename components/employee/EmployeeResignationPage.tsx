@@ -1,5 +1,5 @@
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { ResignationRequest, SubmittedFormData, RequestStatus, FormSection, Role, WorkflowConfig } from '../../types';
 import Button from '../common/Button';
 import Input from '../common/Input';
@@ -28,6 +28,7 @@ const EmployeeResignationPage: React.FC<EmployeeResignationPageProps> = ({
   const [reason, setReason] = useState('');
   const [supportingDoc, setSupportingDoc] = useState<File | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const isSubmittingRef = useRef(false);
   const [selectedSiteId, setSelectedSiteId] = useState('');
 
   // State for the notice period popup
@@ -64,6 +65,7 @@ const EmployeeResignationPage: React.FC<EmployeeResignationPageProps> = ({
     setResignationDate(dateVal);
     if (dateVal) {
       const rDate = new Date(`${dateVal}T00:00:00+05:30`);
+      if (Number.isNaN(rDate.getTime())) return;
       rDate.setDate(rDate.getDate() + 30); // 30 Days Notice
       setCalculatedRelievingDate(rDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }));
       setIsNoticeModalOpen(true);
@@ -84,6 +86,7 @@ const EmployeeResignationPage: React.FC<EmployeeResignationPageProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current) return;
 
     if (activeDeployments.length > 1 && !selectedSiteId) {
       alert("Please select which site you are resigning from.");
@@ -107,6 +110,7 @@ const EmployeeResignationPage: React.FC<EmployeeResignationPageProps> = ({
     const selectedSiteObj = sites?.find(s => s.id === finalSiteId);
     const finalUnitValue = selectedSiteObj ? selectedSiteObj.name : unitValue;
 
+    isSubmittingRef.current = true;
     try {
       await onSubmitRequest({
         employeeId,
@@ -127,6 +131,8 @@ const EmployeeResignationPage: React.FC<EmployeeResignationPageProps> = ({
     } catch (error) {
       console.error("Resignation submission failed:", error);
       alert("Failed to submit resignation. Please check your connection and try again.");
+    } finally {
+      isSubmittingRef.current = false;
     }
   };
 
@@ -198,7 +204,7 @@ const EmployeeResignationPage: React.FC<EmployeeResignationPageProps> = ({
                 <select
                   value={selectedSiteId}
                   onChange={e => setSelectedSiteId(e.target.value)}
-                  className="mt-1 block w-full rounded-md border-gray-350 shadow-sm focus:border-red-500 focus:ring-red-500 sm:text-sm py-2 px-3 border font-medium text-gray-800 bg-white"
+                  className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-red-500 focus:ring-red-500 sm:text-sm py-2 px-3 border font-medium text-gray-800 bg-white"
                   required
                 >
                   <option value="">-- Choose Site --</option>

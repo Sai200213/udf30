@@ -85,14 +85,14 @@ const BusinessSolutionsPage: React.FC = () => {
 
     if (loading) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-slate-50">
+            <div className="min-h-screen-safe flex items-center justify-center bg-slate-50">
                 <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
             </div>
         );
     }
 
     return (
-        <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+        <div className="min-h-screen-safe bg-slate-50 flex flex-col font-sans">
             <SEOHead
                 title="B2B Corporate Security Solutions | Unique Delta Force"
                 description="Enterprise corporate guarding, industrial facility management, armed escorts, and electronic surveillance."
@@ -229,7 +229,7 @@ const BusinessSolutionsPage: React.FC = () => {
                         <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-4">
                             {certificationsList.map((cert, index) => (
                                 <div key={index} className="bg-slate-50 border border-slate-200 p-5 rounded-2xl flex items-start space-x-4">
-                                    <div className="bg-white p-2 rounded-xl border border-slate-200 text-blue-600 shadow-2xs">
+                                    <div className="bg-white p-2 rounded-xl border border-slate-200 text-blue-600 shadow-sm">
                                         <Award size={20} />
                                     </div>
                                     <div>
@@ -260,7 +260,7 @@ const BusinessSolutionsPage: React.FC = () => {
                                     Our guards are physically ready and tactfully trained. The Delta academy has digital classrooms, a firefighting practice rig, obstacle tracks, a swimming pool, and a driving track to train guards in emergency services, martial arts, and rescue procedures.
                                 </p>
                             </div>
-                            <div className="lg:col-span-5 bg-white/10 backdrop-blur-xs p-6 rounded-2xl border border-white/10 space-y-4">
+                            <div className="lg:col-span-5 bg-white/10 backdrop-blur-sm p-6 rounded-2xl border border-white/10 space-y-4">
                                 <h4 className="font-bold text-sm">Course Modules Included:</h4>
                                 <ul className="space-y-2 text-xs text-blue-100 font-bold">
                                     <li className="flex items-center"><ArrowRight size={12} className="mr-2 text-blue-400" /> Physical fitness & combat defense</li>
@@ -314,7 +314,7 @@ const BusinessSolutionsPage: React.FC = () => {
                         </div>
 
                         <form
-                            className="space-y-4 bg-white p-6 rounded-2xl border border-slate-200 shadow-2xs"
+                            className="space-y-4 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm"
                             onSubmit={async (e) => {
                                 e.preventDefault();
                                 if (submitting) return;

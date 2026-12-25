@@ -42,43 +42,49 @@ async function clearStaleEncryptedEntries(): Promise<void> {
   } catch {}
 }
 
-// --- Crypto Utils ---
+// --- Crypto Utils (M-24: memoized non-extractable key init prevents concurrent overwrite race) ---
+let cachedKeyPromise: Promise<CryptoKey> | null = null;
 async function getOrGenerateKey(): Promise<CryptoKey> {
-  // PRIVACY HARDENING: Exclusively store key in sessionStorage so it disappears when tab closes.
-  // Proactively purge any legacy key previously stored in localStorage to protect shared/kiosk PCs.
-  try {
-    localStorage.removeItem('__fs_key');
-  } catch {}
-
-  let keyStr = sessionStorage.getItem('__fs_key');
-  let rawKey: Uint8Array | null = null;
-  
-  if (keyStr) {
+  if (cachedKeyPromise) return cachedKeyPromise;
+  cachedKeyPromise = (async () => {
     try {
-      const binString = atob(keyStr);
-      rawKey = Uint8Array.from(binString, (m) => m.codePointAt(0)!);
-    } catch {
-      keyStr = null;
-      rawKey = null;
+      localStorage.removeItem('__fs_key');
+    } catch {}
+
+    let keyStr = sessionStorage.getItem('__fs_key');
+    let rawKey: Uint8Array | null = null;
+
+    if (keyStr) {
+      try {
+        const binString = atob(keyStr);
+        rawKey = Uint8Array.from(binString, (m) => m.codePointAt(0)!);
+      } catch {
+        keyStr = null;
+        rawKey = null;
+      }
     }
-  }
-  
-  if (!keyStr || !rawKey) {
-    // Clear stale IndexedDB ciphertexts encrypted under a lost/previous tab key (UDF-AUD-279)
-    await clearStaleEncryptedEntries();
-    rawKey = window.crypto.getRandomValues(new Uint8Array(32));
-    const binString = Array.from(rawKey, (byte) => String.fromCodePoint(byte)).join("");
-    const encoded = btoa(binString);
-    sessionStorage.setItem('__fs_key', encoded);
-  }
-  
-  return await window.crypto.subtle.importKey(
-    'raw',
-    rawKey.buffer as ArrayBuffer,
-    'AES-GCM',
-    true,
-    ['encrypt', 'decrypt']
-  );
+
+    if (!keyStr || !rawKey) {
+      // Clear stale IndexedDB entries encrypted under a lost/previous tab key (UDF-AUD-279)
+      await clearStaleEncryptedEntries();
+      rawKey = window.crypto.getRandomValues(new Uint8Array(32));
+      const binString = Array.from(rawKey, (byte) => String.fromCodePoint(byte)).join("");
+      const encoded = btoa(binString);
+      sessionStorage.setItem('__fs_key', encoded);
+    }
+
+    return await window.crypto.subtle.importKey(
+      'raw',
+      rawKey.buffer as ArrayBuffer,
+      'AES-GCM',
+      false,
+      ['encrypt', 'decrypt']
+    );
+  })().catch((err) => {
+    cachedKeyPromise = null;
+    throw err;
+  });
+  return cachedKeyPromise;
 }
 
 async function encryptBuffer(buffer: ArrayBuffer): Promise<{ ciphertext: ArrayBuffer, iv: ArrayBuffer }> {
@@ -215,12 +221,12 @@ export async function getFileFromSession(fieldId: string): Promise<File | null> 
 
     if (!result) return null;
 
-    let decryptedBuffer: ArrayBuffer;
-    if (result.iv) {
-        decryptedBuffer = await decryptBuffer(result.buffer, result.iv);
-    } else {
-        decryptedBuffer = result.buffer; // Legacy fallback for previously unencrypted files
+    if (!result.iv) {
+      // M-24: Reject & remove legacy unencrypted PII blobs from IndexedDB
+      await removeFileFromSession(fieldId);
+      return null;
     }
+    const decryptedBuffer = await decryptBuffer(result.buffer, result.iv);
 
     // Reconstruct a File from the stored ArrayBuffer + metadata
     return new File([decryptedBuffer], result.name, {
@@ -274,12 +280,11 @@ export async function getAllFilesFromSession(): Promise<Record<string, File>> {
       const result = results[i];
       if (result) {
         try {
-          let decryptedBuffer: ArrayBuffer;
-          if (result.iv) {
-            decryptedBuffer = await decryptBuffer(result.buffer, result.iv);
-          } else {
-            decryptedBuffer = result.buffer; // Legacy fallback
+          if (!result.iv) {
+            await removeFileFromSession(String(key));
+            continue;
           }
+          const decryptedBuffer = await decryptBuffer(result.buffer, result.iv);
           
           files[String(key)] = new File([decryptedBuffer], result.name, {
             type: result.type,

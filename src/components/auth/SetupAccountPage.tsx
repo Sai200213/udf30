@@ -57,8 +57,8 @@ const SetupAccountPage: React.FC = () => {
         e.preventDefault();
         setError('');
 
-        if (newPassword.length < 6) {
-            setError('Password must be at least 6 characters.');
+        if (newPassword.length < 8) {
+            setError('Password must be at least 8 characters.');
             return;
         }
 
@@ -93,7 +93,7 @@ const SetupAccountPage: React.FC = () => {
     };
 
     return (
-        <div className="min-h-screen flex items-center justify-center bg-gray-50 py-12 px-4 sm:px-6 lg:px-8 font-sans">
+        <div className="min-h-screen-safe flex items-center justify-center bg-gray-50 py-12 px-4 sm:px-6 lg:px-8 font-sans">
             <div className="max-w-xl w-full space-y-8 bg-white p-10 rounded-2xl shadow-xl border border-gray-100">
                 <div className="text-center">
                     <div className="mx-auto h-20 w-20 bg-blue-50 rounded-full flex items-center justify-center mb-6">
@@ -159,7 +159,7 @@ const SetupAccountPage: React.FC = () => {
                                 value={newPassword}
                                 onChange={e => setNewPassword(e.target.value)}
                                 required
-                                placeholder="Min 6 characters"
+                                placeholder="Min 8 characters"
                             />
                         </div>
                         <div>

@@ -157,8 +157,11 @@ export const SecureImage: React.FC<SecureImageProps> = ({ path: rawPath, classNa
       return;
     }
     
-    if (path.startsWith('http') || path.startsWith('data:')) {
+    const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+    if (/^https?:\/\//i.test(path) || SAFE_DATA_IMAGE_RE.test(path)) {
       if (isMounted) setUrl(path);
+    } else if (/^[a-z][a-z0-9+.-]*:/i.test(path)) {
+      if (isMounted) setUrl(null);
     } else {
       getSecureURL(path)
         .then(signedUrl => {

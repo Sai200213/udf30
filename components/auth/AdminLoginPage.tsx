@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import Button from '../common/Button';
 import Input from '../common/Input';
 import { ArrowLeft } from 'lucide-react';
@@ -24,6 +24,7 @@ const AdminLoginPage: React.FC<AdminLoginPageProps> = (props) => {
 
     const handlePasswordReset = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (resetStatus === 'loading') return;
         setResetStatus('loading');
         try {
             const { sendPasswordReset } = await import('../../src/services/authService');
@@ -34,11 +35,24 @@ const AdminLoginPage: React.FC<AdminLoginPageProps> = (props) => {
         }
     };
 
+    useEffect(() => {
+        if (!showResetModal) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape' && resetStatus !== 'loading') {
+                setShowResetModal(false);
+                setResetStatus('idle');
+                setResetEmail('');
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [showResetModal, resetStatus]);
+
 
     const native = isNativeApp();
 
     return (
-        <div className={`min-h-screen flex items-center justify-center bg-gray-50 py-12 px-4 sm:px-6 lg:px-8 ${native ? 'native-login-page' : ''}`}>
+        <div className={`min-h-screen-safe flex items-center justify-center bg-gray-50 py-12 px-4 sm:px-6 lg:px-8 ${native ? 'native-login-page' : ''}`}>
             <div className={`max-w-md w-full space-y-8 bg-white p-10 relative ${native ? 'native-login-card' : 'rounded-xl shadow-lg'}`}>
                 {!native && (
                     <Button onClick={() => navigate('/')} variant="ghost" size="sm" className="absolute top-4 left-4 text-gray-600 hover:text-gray-800">
@@ -95,7 +109,12 @@ const AdminLoginPage: React.FC<AdminLoginPageProps> = (props) => {
 
                 {/* Forgot Password Modal */}
                 {showResetModal && (
-                    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+                    <div
+                        className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label="Reset Password"
+                    >
                         <div className="bg-white p-6 rounded-lg shadow-xl w-full max-w-sm">
                             <h3 className="text-lg font-bold mb-4">Reset Password</h3>
                             {resetStatus === 'success' ? (

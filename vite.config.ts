@@ -82,9 +82,21 @@ export default defineConfig(({ mode }) => {
         },
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'masked-icon.svg'],
         manifest: {
-          name: 'HR Security Portal',
-          short_name: 'HR Portal',
-          description: 'Security Personnel & HR Management System',
+          name: (env.VITE_APP_TARGET || process.env.VITE_APP_TARGET) === 'admin'
+            ? 'UDF Admin Portal'
+            : (env.VITE_APP_TARGET || process.env.VITE_APP_TARGET) === 'employee'
+              ? 'UDF Employee Portal'
+              : 'Unique Delta Force Security',
+          short_name: (env.VITE_APP_TARGET || process.env.VITE_APP_TARGET) === 'admin'
+            ? 'UDF Admin'
+            : (env.VITE_APP_TARGET || process.env.VITE_APP_TARGET) === 'employee'
+              ? 'UDF Employee'
+              : 'UDF Security',
+          description: (env.VITE_APP_TARGET || process.env.VITE_APP_TARGET) === 'admin'
+            ? 'HR & Operations Administration Portal'
+            : (env.VITE_APP_TARGET || process.env.VITE_APP_TARGET) === 'employee'
+              ? 'Employee Self-Service & Attendance Portal'
+              : 'Security Personnel Services & Careers',
           theme_color: '#1e3a8a',
           background_color: '#f3f4f6',
           display: 'standalone',

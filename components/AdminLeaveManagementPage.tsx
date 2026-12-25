@@ -27,9 +27,9 @@ interface AdminLeaveManagementPageProps {
     authUser: User | null;
     leaveBalances: LeaveBalance[];
     leavePolicy: LeavePolicy;
-    onUpdateLeavePolicy?: (policy: LeavePolicy) => void;
+    onUpdateLeavePolicy?: (policy: LeavePolicy) => void | Promise<void>;
     onRevert?: (requestId: string, level: number) => void;
-    onDelete?: (requestId: string) => void;
+    onDelete?: (requestId: string) => void | Promise<void>;
     allowedSiteIds?: string[];
 }
 
@@ -199,6 +199,7 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
     };
 
     const closeDetailsModal = () => {
+        if (isProcessingAction) return;
         setIsDetailsModalOpen(false);
         setSelectedRequest(null);
         setAdminComments('');
@@ -253,10 +254,20 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
         }
     };
 
-    const savePolicy = () => {
-        if (onUpdateLeavePolicy) {
-            onUpdateLeavePolicy(localPolicy);
+    const savePolicy = async () => {
+        if (!onUpdateLeavePolicy) return;
+        const hasInvalidQuota = (localPolicy?.leaveTypes ?? []).some(
+            lt => typeof lt.defaultQuota !== 'number' || Number.isNaN(lt.defaultQuota) || lt.defaultQuota < 0
+        );
+        if (hasInvalidQuota) {
+            alert("Leave quota (Days / Yr) cannot be negative or invalid.");
+            return;
+        }
+        try {
+            await onUpdateLeavePolicy(localPolicy);
             alert("Leave policy updated successfully.");
+        } catch (err: any) {
+            alert(`Failed to update leave policy: ${err?.message || 'Unknown error'}`);
         }
     };
 
@@ -283,14 +294,25 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                 <>
                     <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
                         <div className="flex gap-2">
-                            {['ALL', RequestStatus.PENDING, RequestStatus.APPROVED, RequestStatus.REJECTED].map(s => (
-                                <Button key={s} variant={filterStatus === s ? 'primary' : 'secondary'} size="sm" onClick={() => setFilterStatus(s as any)}>
-                                    {s === 'ALL' ? 'Total' : s} ({s === 'ALL' ? allRequests.length : allRequests.filter(r => r.status === s).length})
-                                    {(s === RequestStatus.APPROVED || s === RequestStatus.REJECTED) && filterStatus === s && isLoadingHistorical && (
-                                        <Loader2 size={12} className="ml-1 animate-spin" />
-                                    )}
-                                </Button>
-                            ))}
+                            {['ALL', RequestStatus.PENDING, RequestStatus.APPROVED, RequestStatus.REJECTED].map(s => {
+                                const pendingCount = (leaveRequests || []).filter(r => r.status === RequestStatus.PENDING).length;
+                                const activeCount = s === 'ALL' ? allRequests.length : allRequests.filter(r => r.status === s).length;
+                                const label = s === 'ALL' ? 'Total' : s;
+                                const showCount = s === RequestStatus.PENDING || (filterStatus === s && !isLoadingHistorical);
+                                const countText = s === RequestStatus.PENDING
+                                    ? ` (${pendingCount})`
+                                    : showCount
+                                        ? ` (${activeCount}${historicalHasMore ? '+' : ''})`
+                                        : '';
+                                return (
+                                    <Button key={s} variant={filterStatus === s ? 'primary' : 'secondary'} size="sm" onClick={() => setFilterStatus(s as any)}>
+                                        {label}{countText}
+                                        {s !== RequestStatus.PENDING && filterStatus === s && isLoadingHistorical && (
+                                            <Loader2 size={12} className="ml-1 animate-spin" />
+                                        )}
+                                    </Button>
+                                );
+                            })}
                         </div>
                     </div>
 
@@ -442,7 +464,7 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                                 <div className="flex items-center space-x-3 w-56 justify-end">
                                     <div className="flex items-center space-x-2">
                                         <span className="text-xs text-gray-500 whitespace-nowrap">Days / Yr:</span>
-                                        <Input type="number" value={lt.defaultQuota} onChange={(e) => handlePolicyChange(lt.typeId, 'defaultQuota', parseInt(e.target.value) || 0)} className="w-20 text-center font-mono font-bold" />
+                                        <Input type="number" min={0} value={lt.defaultQuota} onChange={(e) => handlePolicyChange(lt.typeId, 'defaultQuota', Math.max(0, parseInt(e.target.value, 10) || 0))} className="w-20 text-center font-mono font-bold" />
                                     </div>
                                     <button onClick={() => handleDeleteLeaveType(lt.typeId)} className="text-red-400 hover:text-red-600 p-1.5 rounded hover:bg-red-50 transition-colors" title="Delete Leave Type" type="button">
                                         <Trash2 size={18} />
@@ -480,12 +502,17 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                                 <Button
                                     variant="danger"
                                     size="sm"
-                                    onClick={() => {
+                                    onClick={async () => {
                                         if (onDelete && selectedRequest) {
+                                            if (!window.confirm('Are you sure you want to permanently delete this leave record?')) return;
                                             const idToDelete = selectedRequest.id;
-                                            onDelete(idToDelete);
-                                            setHistoricalRequests(prev => prev.filter(r => r.id !== idToDelete));
-                                            closeDetailsModal();
+                                            try {
+                                                await onDelete(idToDelete);
+                                                setHistoricalRequests(prev => prev.filter(r => r.id !== idToDelete));
+                                                closeDetailsModal();
+                                            } catch (err: any) {
+                                                alert(`Failed to delete leave record: ${err?.message || 'Unknown error'}`);
+                                            }
                                         }
                                     }}
                                     className="!bg-red-50 !text-red-600 hover:!bg-red-600 hover:!text-white border-red-200"

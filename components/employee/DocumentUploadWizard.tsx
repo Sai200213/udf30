@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { SubmittedFormData, FormSection, FieldType, FormField } from '../../types';
 import Button from '../common/Button';
 import { Upload, FileText, CheckCircle, AlertCircle, Loader2, ChevronRight, ChevronLeft, User, FileUp, ClipboardList } from 'lucide-react';
@@ -32,6 +32,7 @@ const DocumentUploadWizard: React.FC<DocumentUploadWizardProps> = ({
 
     const [uploads, setUploads] = useState<Record<string, { file: File | null; status: 'idle' | 'uploading' | 'success' | 'error'; error?: string; url?: string }>>({});
     const [isFinishing, setIsFinishing] = useState(false);
+    const isFinishingRef = useRef(false);
     const [globalError, setGlobalError] = useState<string | null>(null);
     const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
 
@@ -75,6 +76,45 @@ const DocumentUploadWizard: React.FC<DocumentUploadWizardProps> = ({
     };
 
     const handleFileChange = (fieldId: string, file: File | null) => {
+        if (!file) {
+            setUploads(prev => ({ ...prev, [fieldId]: { file: null, status: 'idle' } }));
+            return;
+        }
+        const field = documentFields.find(f => f.id === fieldId);
+        const isImage = file.type.startsWith('image/') || /\.(jpg|jpeg|png|webp)$/i.test(file.name);
+        const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+        if (!isImage && !isPdf) {
+            setUploads(prev => ({
+                ...prev,
+                [fieldId]: { file: null, status: 'error', error: 'Only JPG, PNG, WEBP images and PDF files are allowed.' }
+            }));
+            return;
+        }
+        if (field?.allowedFileTypes && field.allowedFileTypes.trim()) {
+            const allowed = field.allowedFileTypes.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+            const ext = '.' + (file.name.split('.').pop() || '').toLowerCase();
+            const mime = (file.type || '').toLowerCase();
+            const matches = allowed.some(rule => {
+                if (rule.startsWith('.')) return ext === rule;
+                if (rule.endsWith('/*')) return mime.startsWith(rule.slice(0, -2));
+                return mime === rule || ext === '.' + rule;
+            });
+            if (!matches) {
+                setUploads(prev => ({
+                    ...prev,
+                    [fieldId]: { file: null, status: 'error', error: `Allowed file types: ${field.allowedFileTypes}` }
+                }));
+                return;
+            }
+        }
+        const maxMB = field?.maxFileSizeMB && field.maxFileSizeMB > 0 ? Math.min(field.maxFileSizeMB, 15) : 15;
+        if (file.size > maxMB * 1024 * 1024) {
+            setUploads(prev => ({
+                ...prev,
+                [fieldId]: { file: null, status: 'error', error: `File size exceeds ${maxMB}MB limit.` }
+            }));
+            return;
+        }
         setUploads(prev => ({
             ...prev,
             [fieldId]: { file, status: 'idle' }
@@ -207,17 +247,19 @@ const DocumentUploadWizard: React.FC<DocumentUploadWizardProps> = ({
     };
 
     const handleFinish = async () => {
-        if (isFinishing) return;
+        if (isFinishingRef.current || isFinishing) return;
         if (hasActiveUploads) {
             setGlobalError('Please wait for all uploads to finish before completing your profile.');
             return;
         }
+        isFinishingRef.current = true;
         setIsFinishing(true);
         setGlobalError(null);
         try {
             await onComplete(formData);
         } catch (err: any) {
             setGlobalError(err.message || 'Failed to complete profile. Please try again.');
+            isFinishingRef.current = false;
             setIsFinishing(false);
         }
     };
@@ -309,7 +351,7 @@ const DocumentUploadWizard: React.FC<DocumentUploadWizardProps> = ({
                                             ) : field.type === FieldType.RADIO ? (
                                                 <div className="flex flex-wrap gap-2.5 mt-1">
                                                     {field.options?.map(opt => (
-                                                        <label key={opt} className={`flex items-center space-x-2 px-3 py-2 rounded-xl border text-sm cursor-pointer transition-all ${formData[field.id] === opt ? 'border-emerald-600 bg-emerald-50 text-emerald-900 font-medium shadow-xs' : 'border-gray-200 bg-white hover:bg-gray-50 text-gray-700'}`}>
+                                                        <label key={opt} className={`flex items-center space-x-2 px-3 py-2 rounded-xl border text-sm cursor-pointer transition-all ${formData[field.id] === opt ? 'border-emerald-600 bg-emerald-50 text-emerald-900 font-medium shadow-sm' : 'border-gray-200 bg-white hover:bg-gray-50 text-gray-700'}`}>
                                                             <input
                                                                 type="radio"
                                                                 name={field.id}
@@ -329,7 +371,7 @@ const DocumentUploadWizard: React.FC<DocumentUploadWizardProps> = ({
                                                             const currentArr = Array.isArray(formData[field.id]) ? formData[field.id] : (formData[field.id] ? [formData[field.id]] : []);
                                                             const isChecked = currentArr.includes(opt);
                                                             return (
-                                                                <label key={opt} className={`flex items-center space-x-2 px-3 py-2 rounded-xl border text-sm cursor-pointer transition-all ${isChecked ? 'border-emerald-600 bg-emerald-50 text-emerald-900 font-medium shadow-xs' : 'border-gray-200 bg-white hover:bg-gray-50 text-gray-700'}`}>
+                                                                <label key={opt} className={`flex items-center space-x-2 px-3 py-2 rounded-xl border text-sm cursor-pointer transition-all ${isChecked ? 'border-emerald-600 bg-emerald-50 text-emerald-900 font-medium shadow-sm' : 'border-gray-200 bg-white hover:bg-gray-50 text-gray-700'}`}>
                                                                     <input
                                                                         type="checkbox"
                                                                         checked={isChecked}
@@ -391,16 +433,16 @@ const DocumentUploadWizard: React.FC<DocumentUploadWizardProps> = ({
                             const uploadStatus = uploads[field.id]?.status || 'idle';
 
                             return (
-                                <div key={field.id} className={`p-4 border rounded-xl transition-all ${hasExisting ? 'bg-green-50/50 border-green-150' : 'bg-gray-50/30 border-gray-200'}`}>
+                                <div key={field.id} className={`p-4 border rounded-xl transition-all ${hasExisting ? 'bg-green-50/50 border-green-100' : 'bg-gray-50/30 border-gray-200'}`}>
                                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                                         <div className="flex items-start gap-3">
-                                            <div className={`p-2 rounded-full ${hasExisting ? 'bg-green-100 text-green-600' : 'bg-blue-100 text-blue-650'}`}>
+                                            <div className={`p-2 rounded-full ${hasExisting ? 'bg-green-100 text-green-600' : 'bg-blue-100 text-blue-600'}`}>
                                                 <FileText size={20} />
                                             </div>
                                             <div>
                                                 <h4 className="font-semibold text-gray-800 text-sm">{field.label}</h4>
                                                 {hasExisting ? (
-                                                    <p className="text-xs text-green-655 flex items-center mt-1">
+                                                    <p className="text-xs text-green-600 flex items-center mt-1">
                                                         <CheckCircle size={12} className="mr-1" /> Document uploaded and saved
                                                     </p>
                                                 ) : (
@@ -416,12 +458,17 @@ const DocumentUploadWizard: React.FC<DocumentUploadWizardProps> = ({
                                             <input
                                                 type="file"
                                                 id={`file-${field.id}`}
+                                                accept={field.allowedFileTypes?.trim() || '.jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf'}
                                                 className="hidden"
-                                                onChange={(e) => handleFileChange(field.id, e.target.files?.[0] || null)}
+                                                onChange={(e) => {
+                                                    handleFileChange(field.id, e.target.files?.[0] || null);
+                                                    e.target.value = '';
+                                                }}
                                             />
                                             <label
                                                 htmlFor={`file-${field.id}`}
-                                                className="cursor-pointer px-3.5 py-2 border border-gray-300 rounded-xl text-xs font-semibold hover:bg-white bg-gray-50 transition-all select-none shadow-sm"
+                                                className="cursor-pointer px-3.5 py-2 border border-gray-300 rounded-xl text-xs font-semibold hover:bg-white bg-gray-50 transition-all select-none shadow-sm max-w-[160px] sm:max-w-[220px] truncate inline-block align-middle"
+                                                title={uploads[field.id]?.file?.name || 'Choose File'}
                                             >
                                                 {uploads[field.id]?.file ? uploads[field.id].file?.name : 'Choose File'}
                                             </label>
@@ -466,13 +513,13 @@ const DocumentUploadWizard: React.FC<DocumentUploadWizardProps> = ({
                         <p className="text-gray-500 text-sm mt-1">Please review all your details. Once submitted, your profile will be sent to HR for final activation approval.</p>
                     </div>
 
-                    <div className="bg-gray-50/50 rounded-xl border border-gray-150 p-6 space-y-6 max-h-[400px] overflow-y-auto custom-scrollbar">
+                    <div className="bg-gray-50/50 rounded-xl border border-gray-100 p-6 space-y-6 max-h-[400px] overflow-y-auto custom-scrollbar">
                         {formSections.map(section => (
                             <div key={section.id} className="border-b border-gray-200/60 last:border-none pb-4 last:pb-0">
                                 <h3 className="text-xs font-bold text-emerald-800 uppercase tracking-widest mb-3">{section.name || section.title}</h3>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2 text-sm">
                                      {section.fields
-                                        .filter(f => f.type !== FieldType.HEADER && f.type !== FieldType.INFO_TEXT)
+                                        .filter(f => f.type !== FieldType.HEADER && f.type !== FieldType.INFO_TEXT && isFieldVisible(f))
                                         .map(field => {
                                         const val = formData[field.id];
                                         let displayVal = val;

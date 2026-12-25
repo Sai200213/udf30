@@ -567,6 +567,57 @@
                 { "fieldPath": "siteId", "order": "ASCENDING" },
                 { "fieldPath": "deletedAt", "order": "DESCENDING" }
             ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "isActive", "order": "ASCENDING" },
+                { "fieldPath": "isBlocked", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "assignedSiteIds", "arrayConfig": "CONTAINS" },
+                { "fieldPath": "isActive", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "assignedSiteIds", "arrayConfig": "CONTAINS" },
+                { "fieldPath": "needsProfileCompletion", "order": "ASCENDING" },
+                { "fieldPath": "isActive", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "assignedSiteIds", "arrayConfig": "CONTAINS" },
+                { "fieldPath": "isRelieved", "order": "ASCENDING" },
+                { "fieldPath": "isActive", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "assignedSiteIds", "arrayConfig": "CONTAINS" },
+                { "fieldPath": "isBlocked", "order": "ASCENDING" },
+                { "fieldPath": "isActive", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "assignedSiteIds", "arrayConfig": "CONTAINS" },
+                { "fieldPath": "deletedAt", "order": "DESCENDING" }
+            ]
         }
     ],
     "fieldOverrides": []

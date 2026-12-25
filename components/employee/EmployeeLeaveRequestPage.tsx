@@ -1,5 +1,5 @@
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { LeaveRequest, RequestStatus, Role, WorkflowConfig, LeaveBalance, LeavePolicy, LeaveType } from '../../types';
 import Button from '../common/Button';
 import Input from '../common/Input';
@@ -32,6 +32,7 @@ const EmployeeLeaveRequestPage: React.FC<EmployeeLeaveRequestPageProps> = ({
   const [supportingDoc, setSupportingDoc] = useState<File | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const isSubmittingRef = useRef(false);
 
   // Set default leave type on load
   useEffect(() => {
@@ -110,6 +111,7 @@ const EmployeeLeaveRequestPage: React.FC<EmployeeLeaveRequestPageProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current) return;
     setFormError(null);
 
     if (activeDeployments.length > 1 && !selectedSiteId) {
@@ -154,6 +156,7 @@ const EmployeeLeaveRequestPage: React.FC<EmployeeLeaveRequestPageProps> = ({
       ? selectedSiteId 
       : (activeDeployments[0]?.siteId || currentSiteId || (sites && sites.length === 1 ? sites[0].id : '') || 'UNASSIGNED');
 
+    isSubmittingRef.current = true;
     try {
       await onSubmitRequest({ employeeId, leaveType, startDate, endDate, reason, supportingDoc, siteId: finalSiteId });
       // Reset form on success
@@ -167,6 +170,8 @@ const EmployeeLeaveRequestPage: React.FC<EmployeeLeaveRequestPageProps> = ({
     } catch (error) {
       console.error("Leave request submission failed:", error);
       setFormError('Failed to submit request. Please check your connection and try again.');
+    } finally {
+      isSubmittingRef.current = false;
     }
   };
 

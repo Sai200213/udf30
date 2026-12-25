@@ -184,6 +184,8 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
 
   // Handle Restore
   const executeRestore = async (item: RecycleBinItem, restoreSiteLinks = true) => {
+    // M-38: Early busy-return guards
+    if (restoringId || isPurging || isEmptying) return;
     setRestoringId(item.id);
     try {
       const res = await restoreFromRecycleBin(item.id, { restoreSiteLinks });
@@ -207,7 +209,7 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
 
   // Handle Permanent Delete
   const handleConfirmPurge = async () => {
-    if (!itemToPurge) return;
+    if (!itemToPurge || isPurging || restoringId || isEmptying) return;
     setIsPurging(true);
     try {
       await permanentDeleteFromRecycleBin(itemToPurge.id);
@@ -223,6 +225,7 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
 
   // Handle Empty Recycle Bin
   const handleConfirmEmpty = async () => {
+    if (isEmptying || isPurging || restoringId) return;
     setIsEmptying(true);
     try {
       const count = await emptyRecycleBin(rulesScopeSiteIds);
@@ -252,7 +255,7 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
   return (
     <div className="space-y-6">
       {/* 1. Header Banner */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-xl border border-gray-200 shadow-xs">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-xl border border-gray-200 shadow-sm">
         <div>
           <h2 className="text-lg font-black text-gray-900 tracking-tight flex items-center gap-2">
             <Trash2 size={22} className="text-rose-600" /> Recycle Bin & Universal Undo Vault
@@ -276,7 +279,7 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
 
       {/* 2. Key Metrics Cards */}
       <div className={stats.employees > 0 ? 'grid grid-cols-2 sm:grid-cols-4 gap-4' : 'grid grid-cols-1 sm:grid-cols-3 gap-4'}>
-        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-xs flex items-center justify-between">
+        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Total in Trash</p>
             <p className="text-2xl font-black text-gray-900 mt-1">{stats.total}</p>
@@ -286,7 +289,7 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
           </div>
         </div>
 
-        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-xs flex items-center justify-between">
+        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Deleted Sites</p>
             <p className="text-2xl font-black text-indigo-900 mt-1">{stats.sites}</p>
@@ -296,7 +299,7 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
           </div>
         </div>
 
-        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-xs flex items-center justify-between">
+        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Deleted Staff</p>
             <p className="text-2xl font-black text-blue-900 mt-1">{stats.staff}</p>
@@ -307,7 +310,7 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
         </div>
 
         {stats.employees > 0 && (
-          <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-xs flex items-center justify-between">
+          <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center justify-between">
             <div>
               <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Deleted Employees</p>
               <p className="text-2xl font-black text-emerald-900 mt-1">{stats.employees}</p>
@@ -320,7 +323,7 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
       </div>
 
       {/* 3. Search and Type Filter Bar */}
-      <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-xs flex flex-col md:flex-row gap-3 items-center justify-between">
+      <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex flex-col md:flex-row gap-3 items-center justify-between">
         {/* Search */}
         <div className="relative w-full md:w-80">
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
@@ -351,7 +354,7 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
               onClick={() => setSelectedType(tab.id)}
               className={`px-3 py-1 text-xs font-bold rounded-lg transition-colors ${
                 selectedType === tab.id
-                  ? 'bg-slate-900 text-white shadow-2xs'
+                  ? 'bg-slate-900 text-white shadow-sm'
                   : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
               }`}
             >
@@ -362,7 +365,7 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
       </div>
 
       {/* 4. Recycle Bin Table */}
-      <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
         {isLoading ? (
           <div className="p-12 text-center text-gray-400 flex flex-col items-center justify-center gap-2">
             <Loader2 size={28} className="animate-spin text-blue-600" />
@@ -383,7 +386,55 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
             </div>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+          {/* Mobile Card List (M-52) */}
+          <div className="block md:hidden divide-y divide-gray-100">
+            {filteredItems.map(item => {
+              const typeConf = TYPE_CONFIG[item.itemType] || TYPE_CONFIG.SITE;
+              const daysLeft = getDaysRemaining(item.expiresAt || (item as any).autoPurgeAt);
+              const isRestoring = restoringId === item.id;
+              const t = String(item.itemType || '').toUpperCase();
+              const canRestoreItem = isSuperAdmin ||
+                (t === 'EMPLOYEE' && hasPermission(Permission.DELETE_EMPLOYEE)) ||
+                (t === 'SUBMISSION' && hasPermission(Permission.DELETE_SUBMISSION)) ||
+                (t === 'VACANCY' && hasPermission(Permission.VACANCIES_MANAGE)) ||
+                (t === 'INVITE' && (hasPermission(Permission.INVITES_DELETE) || hasPermission(Permission.INVITES_MANAGE))) ||
+                (t === 'SITE' && (hasPermission(Permission.MANAGE_SITES) || hasPermission('MANAGE_ALL_SITES' as Permission))) ||
+                (t === 'DESIGNATION' && hasPermission(Permission.MANAGE_SYSTEM));
+              return (
+                <div key={item.id} className="p-4 space-y-2.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold text-gray-900 break-words">{item.name || (item as any).title || 'Unnamed Item'}</div>
+                      <div className="text-[11px] text-gray-400 font-mono">ID: {item.originalId}</div>
+                    </div>
+                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border shrink-0 ${typeConf.bgColor} ${typeConf.color}`}>
+                      {typeConf.icon}{typeConf.label}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500">
+                    <span>By {item.deletedByName || 'Admin'}</span>
+                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-bold ${daysLeft <= 3 ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'bg-gray-100 text-gray-600'}`}>
+                      <Clock size={10} /> {daysLeft} days left
+                    </span>
+                  </div>
+                  <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
+                    {canRestoreItem && (
+                      <button onClick={() => handleRestore(item)} disabled={isRestoring} className="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 font-bold px-2.5 py-1.5 rounded-lg border border-emerald-200 text-xs">
+                        {isRestoring ? <Loader2 size={13} className="animate-spin" /> : <RotateCcw size={13} />} Restore
+                      </button>
+                    )}
+                    {isSuperAdmin && (
+                      <button onClick={() => { setItemToPurge(item); setIsPurgeModalOpen(true); }} className="inline-flex items-center gap-1 bg-rose-50 text-rose-700 font-bold px-2 py-1.5 rounded-lg border border-rose-200 text-xs" title="Permanently erase">
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-gray-50/80 border-b border-gray-200 text-[11px] font-black text-gray-500 uppercase tracking-wider">
@@ -497,6 +548,7 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
 
@@ -504,13 +556,13 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
       {isPurgeModalOpen && itemToPurge && (
         <Modal
           isOpen={isPurgeModalOpen}
-          onClose={() => { setIsPurgeModalOpen(false); setItemToPurge(null); }}
+          onClose={() => { if (!isPurging) { setIsPurgeModalOpen(false); setItemToPurge(null); } }}
           title="Permanently Erase Record?"
           footer={
             <div className="flex justify-end gap-2">
               <Button
                 variant="secondary"
-                onClick={() => { setIsPurgeModalOpen(false); setItemToPurge(null); }}
+                onClick={() => { if (!isPurging) { setIsPurgeModalOpen(false); setItemToPurge(null); } }}
                 disabled={isPurging}
               >
                 Cancel
@@ -544,13 +596,13 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
       {isEmptyModalOpen && (
         <Modal
           isOpen={isEmptyModalOpen}
-          onClose={() => setIsEmptyModalOpen(false)}
+          onClose={() => { if (!isEmptying) setIsEmptyModalOpen(false); }}
           title="Empty Entire Recycle Bin?"
           footer={
             <div className="flex justify-end gap-2">
               <Button
                 variant="secondary"
-                onClick={() => setIsEmptyModalOpen(false)}
+                onClick={() => { if (!isEmptying) setIsEmptyModalOpen(false); }}
                 disabled={isEmptying}
               >
                 Cancel

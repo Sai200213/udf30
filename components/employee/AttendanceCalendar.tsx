@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { getEmployeeAttendanceForMonth, markAttendanceForDate, getLocalDateString, AttendanceRecord } from '../../src/services/engagementService';
 import { CalendarCheck, ChevronLeft, ChevronRight, CheckCircle, Info, X } from 'lucide-react';
 
@@ -18,6 +18,24 @@ const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({ userId, userNam
     const [ideaText, setIdeaText] = useState('');
     const [saving, setSaving] = useState(false);
     const [message, setMessage] = useState('');
+    const loadReqIdRef = useRef(0);
+    const savingRef = useRef(false);
+    const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!isModalOpen || saving) return;
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setIsModalOpen(false);
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [isModalOpen, saving]);
 
     const todayStr = useMemo(() => getLocalDateString(), []);
     const currentYear = currentDate.getFullYear();
@@ -33,15 +51,20 @@ const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({ userId, userNam
     }, [userId, currentYear, currentMonth]);
 
     const loadAttendance = async () => {
+        const reqId = ++loadReqIdRef.current;
         setLoading(true);
         try {
             // Month in DB query is 1-indexed, so currentMonth + 1
             const monthRecords = await getEmployeeAttendanceForMonth(userId, currentYear, currentMonth + 1);
+            if (reqId !== loadReqIdRef.current) return;
             setRecords(monthRecords);
         } catch (err) {
+            if (reqId !== loadReqIdRef.current) return;
             console.error("Failed to load attendance records:", err);
         } finally {
-            setLoading(false);
+            if (reqId === loadReqIdRef.current) {
+                setLoading(false);
+            }
         }
     };
 
@@ -96,6 +119,8 @@ const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({ userId, userNam
     };
 
     const handleSaveAttendance = async () => {
+        if (savingRef.current || saving) return;
+        savingRef.current = true;
         setSaving(true);
         setMessage('');
         try {
@@ -120,7 +145,8 @@ const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({ userId, userNam
                     }
                 }
 
-                setTimeout(() => {
+                if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+                closeTimerRef.current = setTimeout(() => {
                     setIsModalOpen(false);
                     setMessage('');
                 }, 1000);
@@ -131,6 +157,7 @@ const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({ userId, userNam
             console.error("Error saving attendance:", err);
             setMessage('Something went wrong.');
         } finally {
+            savingRef.current = false;
             setSaving(false);
         }
     };
@@ -165,7 +192,7 @@ const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({ userId, userNam
                 <div className="flex items-center space-x-1 bg-slate-50 border border-slate-200 p-1 rounded-xl">
                     <button 
                         onClick={handlePrevMonth} 
-                        className="p-1.5 hover:bg-white hover:shadow-xs rounded-lg text-slate-600 transition-all"
+                        className="p-1.5 hover:bg-white hover:shadow-sm rounded-lg text-slate-600 transition-all"
                     >
                         <ChevronLeft size={16} />
                     </button>
@@ -174,7 +201,7 @@ const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({ userId, userNam
                     </span>
                     <button 
                         onClick={handleNextMonth} 
-                        className="p-1.5 hover:bg-white hover:shadow-xs rounded-lg text-slate-600 transition-all"
+                        className="p-1.5 hover:bg-white hover:shadow-sm rounded-lg text-slate-600 transition-all"
                     >
                         <ChevronRight size={16} />
                     </button>
@@ -269,7 +296,7 @@ const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({ userId, userNam
                         </div>
 
                         {/* Month stats summary */}
-                        <div className="grid grid-cols-3 gap-3 bg-slate-50 border border-slate-150 p-3 rounded-2xl text-center">
+                        <div className="grid grid-cols-3 gap-3 bg-slate-50 border border-slate-100 p-3 rounded-2xl text-center">
                             <div>
                                 <span className="text-xs font-semibold text-slate-400 block">Present</span>
                                 <span className="text-lg font-black text-emerald-700">{stats.pCount}</span>
@@ -289,11 +316,17 @@ const AttendanceCalendar: React.FC<AttendanceCalendarProps> = ({ userId, userNam
 
             {/* Attendance Marking Modal */}
             {isModalOpen && (
-                <div className="fixed inset-0 bg-slate-950/60 flex items-center justify-center z-50 p-4 animate-in fade-in duration-200">
+                <div
+                    className="fixed inset-0 bg-slate-950/60 flex items-center justify-center z-50 p-4 animate-in fade-in duration-200"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Mark Today's Attendance"
+                >
                     <div className="bg-white rounded-3xl border max-w-md w-full shadow-2xl p-6 relative">
                         <button
-                            onClick={() => setIsModalOpen(false)}
-                            className="absolute top-4 right-4 p-1 rounded-full hover:bg-slate-100 text-slate-400"
+                            disabled={saving}
+                            onClick={() => { if (!saving) setIsModalOpen(false); }}
+                            className="absolute top-4 right-4 p-1 rounded-full hover:bg-slate-100 text-slate-400 disabled:opacity-40"
                         >
                             <X size={18} />
                         </button>

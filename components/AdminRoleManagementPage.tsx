@@ -293,6 +293,8 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
 
   // User Overrides Modal States
   const [editingUserOverrides, setEditingUserOverrides] = useState<StaffUser | null>(null);
+  const [isSavingOverrides, setIsSavingOverrides] = useState(false);
+  const [isMutatingRole, setIsMutatingRole] = useState(false);
 
   // Sub-Modal Configurator States
   const [activeModuleForConfig, setActiveModuleForConfig] = useState<{
@@ -356,6 +358,8 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
 
   // Action handlers
   const addRole = async () => {
+    // M-36: Double-submit guard
+    if (isMutatingRole) return;
     if (!isSuperAdmin) {
       onNotify('Only Super Admins can create roles.', 'error');
       return;
@@ -374,6 +378,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
     };
     const prevRoles = roles;
     const updated = [...roles, newRole];
+    setIsMutatingRole(true);
     try {
       await updateRoles(updated);
       setRoles(updated);
@@ -384,6 +389,8 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
       setRoles(prevRoles);
       console.error("Failed to save new role to Firestore:", err);
       onNotify("Failed to save new role to server.", 'error');
+    } finally {
+      setIsMutatingRole(false);
     }
   };
   const toggleFieldPrivacyForScope = (fieldId: string, state: 'VISIBLE' | 'READ_ONLY' | 'HIDDEN', scope: 'ONBOARDING' | 'DIRECTORY') => {
@@ -425,33 +432,36 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
   };
 
   const saveRoleEdit = async () => {
-    if (editingRole) {
-      if (!isSuperAdmin) {
-        onNotify('Only Super Admins can edit roles.', 'error');
-        return;
-      }
-      if (editingRole.id === 'role-super-admin' || editingRole.name.toLowerCase() === 'super admin' || editingRole.name.toLowerCase() === 'superadmin') {
-        onNotify('The Super Admin role cannot be edited.', 'error');
-        return;
-      }
-      const prevRoles = roles;
-      const updated = roles.map(r => r.id === editingRole.id ? editingRole : r);
-      try {
-        await updateRoles(updated);
-        setRoles(updated);
-        setIsEditModalOpen(false);
-        setEditingRole(null);
-        onNotify("Role default permissions updated and saved to server.", 'success');
-        if (logAction) logAction('UPDATE', 'ROLES', `Updated default permissions for role: ${editingRole.name}`);
-      } catch (err: any) {
-        setRoles(prevRoles);
-        console.error("Failed to update role in Firestore:", err);
-        onNotify("Failed to save role updates to server: " + (err.message || 'Unknown error'), 'error');
-      }
+    if (!editingRole || isMutatingRole) return;
+    if (!isSuperAdmin) {
+      onNotify('Only Super Admins can edit roles.', 'error');
+      return;
+    }
+    if (editingRole.id === 'role-super-admin' || editingRole.name.toLowerCase() === 'super admin' || editingRole.name.toLowerCase() === 'superadmin') {
+      onNotify('The Super Admin role cannot be edited.', 'error');
+      return;
+    }
+    const prevRoles = roles;
+    const updated = roles.map(r => r.id === editingRole.id ? editingRole : r);
+    setIsMutatingRole(true);
+    try {
+      await updateRoles(updated);
+      setRoles(updated);
+      setIsEditModalOpen(false);
+      setEditingRole(null);
+      onNotify("Role default permissions updated and saved to server.", 'success');
+      if (logAction) logAction('UPDATE', 'ROLES', `Updated default permissions for role: ${editingRole.name}`);
+    } catch (err: any) {
+      setRoles(prevRoles);
+      console.error("Failed to update role in Firestore:", err);
+      onNotify("Failed to save role updates to server: " + (err.message || 'Unknown error'), 'error');
+    } finally {
+      setIsMutatingRole(false);
     }
   };
 
   const toggleRoleStatus = async (id: string) => {
+    if (isMutatingRole) return;
     if (!isSuperAdmin) {
       onNotify('Only Super Admins can change role status.', 'error');
       return;
@@ -469,6 +479,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
     });
     const targetRole = updated.find(r => r.id === id);
     const newState = targetRole?.isDisabled;
+    setIsMutatingRole(true);
     try {
       await updateRoles(updated);
       setRoles(updated);
@@ -477,6 +488,8 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
     } catch (err: any) {
       setRoles(prevRoles);
       onNotify("Failed to update role status on server.", 'error');
+    } finally {
+      setIsMutatingRole(false);
     }
   };
 
@@ -499,7 +512,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
   };
 
   const confirmDelete = async () => {
-    if (!roleToDelete) return;
+    if (!roleToDelete || isMutatingRole) return;
     if (!isSuperAdmin) {
       onNotify('Only Super Admins can delete roles.', 'error');
       return;
@@ -507,6 +520,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
     const roleName = roles.find(r => r.id === roleToDelete)?.name || 'Unknown';
     const prevRoles = roles;
     const updated = roles.filter(r => r.id !== roleToDelete);
+    setIsMutatingRole(true);
     try {
       await updateRoles(updated);
       setRoles(updated);
@@ -517,6 +531,8 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
     } catch (err: any) {
       setRoles(prevRoles);
       onNotify("Failed to delete role on server.", 'error');
+    } finally {
+      setIsMutatingRole(false);
     }
   };
 
@@ -751,23 +767,26 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
   };
 
   const saveUserOverrides = async () => {
-    if (editingUserOverrides) {
-      const updatedUser = editingUserOverrides;
-      try {
-        await updateStaffUserOverridesServer({
-          uid: updatedUser.id,
-          permissionOverrides: updatedUser.permissionOverrides || {},
-          allowedPrefillFieldIds: updatedUser.allowedPrefillFieldIds || []
-        });
-        await refreshStaffClaims(updatedUser.id);
-        setStaffUsers(prev => prev.map(s => s.id === updatedUser.id ? updatedUser : s));
-        onNotify(`Permission overrides updated for ${updatedUser.name} and saved to server.`, 'success');
-        if (logAction) logAction('UPDATE', 'STAFF', `Updated permission overrides for staff account: ${updatedUser.name}`);
-      } catch (err: any) {
-        console.error("Failed to save user overrides:", err);
-        onNotify("Failed to save user overrides to server: " + (err.message || 'Unknown error'), 'error');
-      }
+    if (!editingUserOverrides || isSavingOverrides) return;
+    const updatedUser = editingUserOverrides;
+    setIsSavingOverrides(true);
+    try {
+      await updateStaffUserOverridesServer({
+        uid: updatedUser.id,
+        permissionOverrides: updatedUser.permissionOverrides || {},
+        allowedPrefillFieldIds: updatedUser.allowedPrefillFieldIds || []
+      });
+      await refreshStaffClaims(updatedUser.id);
+      setStaffUsers(prev => prev.map(s => s.id === updatedUser.id ? updatedUser : s));
+      onNotify(`Permission overrides updated for ${updatedUser.name} and saved to server.`, 'success');
+      if (logAction) logAction('UPDATE', 'STAFF', `Updated permission overrides for staff account: ${updatedUser.name}`);
+      // H-23: Only close modal after server confirms save succeeded
       setEditingUserOverrides(null);
+    } catch (err: any) {
+      console.error("Failed to save user overrides:", err);
+      onNotify("Failed to save user overrides to server: " + (err.message || 'Unknown error'), 'error');
+    } finally {
+      setIsSavingOverrides(false);
     }
   };
 
@@ -809,7 +828,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
           className={`px-3 py-1 rounded-md text-[10px] font-bold transition-all ${
             currentState === 'ALLOW' 
               ? 'bg-green-500 text-white shadow-sm' 
-              : 'text-gray-450 hover:text-green-600'
+              : 'text-gray-400 hover:text-green-600'
           }`}
         >
           Allow
@@ -820,7 +839,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
           className={`px-3 py-1 rounded-md text-[10px] font-bold transition-all ${
             currentState === 'DENY' 
               ? 'bg-red-500 text-white shadow-sm' 
-              : 'text-gray-450 hover:text-red-650'
+              : 'text-gray-400 hover:text-red-600'
           }`}
         >
           Deny
@@ -1025,12 +1044,12 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
       {isEditModalOpen && editingRole && (
         <Modal
           isOpen={isEditModalOpen}
-          onClose={() => { setIsEditModalOpen(false); setEditingRole(null); }}
+          onClose={() => { if (!isMutatingRole) { setIsEditModalOpen(false); setEditingRole(null); } }}
           title={`Edit Role: ${editingRole.name}`}
           size="lg"
           footer={
             <>
-              <Button variant="secondary" onClick={() => { setIsEditModalOpen(false); setEditingRole(null); }} className="mr-2">Cancel</Button>
+              <Button variant="secondary" disabled={isMutatingRole} onClick={() => { if (!isMutatingRole) { setIsEditModalOpen(false); setEditingRole(null); } }} className="mr-2">Cancel</Button>
               <Button variant="primary" onClick={saveRoleEdit}>Save Changes</Button>
             </>
           }
@@ -1130,7 +1149,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
                       </div>
                       <p className="text-gray-500 text-xs line-clamp-2">Manage global options, client ID libraries, form builder questions, workflows levels, and audit logs.</p>
                     </div>
-                    <div className="mt-4 pt-2 border-t border-gray-150 flex items-center justify-between text-[10px] text-red-650 font-semibold uppercase">
+                    <div className="mt-4 pt-2 border-t border-gray-100 flex items-center justify-between text-[10px] text-red-600 font-semibold uppercase">
                       <span>Reserved for Super Admins</span>
                       <span className="text-red-700 flex items-center">Configure <ChevronRight size={12} className="ml-0.5" /></span>
                     </div>
@@ -1147,13 +1166,15 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
       {editingUserOverrides && (
         <Modal
           isOpen={!!editingUserOverrides}
-          onClose={() => setEditingUserOverrides(null)}
+          onClose={() => { if (!isSavingOverrides) setEditingUserOverrides(null); }}
           title={`Configure Custom Overrides: ${editingUserOverrides.name}`}
           size="lg"
           footer={
             <>
-              <Button variant="primary" onClick={saveUserOverrides}>Save Overrides</Button>
-              <Button variant="secondary" onClick={() => setEditingUserOverrides(null)} className="mr-2">Cancel</Button>
+              <Button variant="primary" onClick={saveUserOverrides} disabled={isSavingOverrides}>
+                {isSavingOverrides ? 'Saving...' : 'Save Overrides'}
+              </Button>
+              <Button variant="secondary" onClick={() => setEditingUserOverrides(null)} disabled={isSavingOverrides} className="mr-2">Cancel</Button>
               <div className="flex-1 sm:flex sm:justify-start">
                 <Button 
                   variant="danger" 
@@ -1247,7 +1268,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
                         <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
                           isCustom 
                             ? 'bg-blue-100 text-blue-800 border border-blue-200' 
-                            : 'bg-gray-100 text-gray-650 border border-gray-200'
+                            : 'bg-gray-100 text-gray-600 border border-gray-200'
                         }`}>
                           {status}
                         </span>
@@ -1396,7 +1417,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
                               className={`p-2.5 rounded-lg border text-xs font-bold text-center transition-all ${
                                 localAccessLevel === opt.value
                                   ? 'bg-blue-600 border-blue-600 text-white shadow-md'
-                                  : 'bg-white border-gray-200 text-gray-650 hover:bg-gray-55'
+                                  : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-55'
                               }`}
                             >
                               {opt.label}
@@ -1418,7 +1439,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
                               className={`flex-1 p-2.5 rounded-lg border text-xs font-bold text-center transition-all ${
                                 localAccessLevel === opt.value
                                   ? 'bg-blue-600 border-blue-600 text-white shadow-md'
-                                  : 'bg-white border-gray-200 text-gray-650 hover:bg-gray-55'
+                                  : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-55'
                               }`}
                             >
                               {opt.label}
@@ -1546,7 +1567,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
                                   const isHidden = currentState === 'HIDDEN';
 
                                   return (
-                                    <div key={field.id} className="flex items-center justify-between bg-white p-2 rounded border border-gray-150">
+                                    <div key={field.id} className="flex items-center justify-between bg-white p-2 rounded border border-gray-100">
                                       <span className="text-xs font-medium text-gray-700 truncate flex-1 mr-2" title={field.label}>{field.label}</span>
                                       <div className="flex bg-gray-50 rounded-md p-0.5 border border-gray-200">
                                         <button
@@ -1611,7 +1632,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
                                     <label
                                       key={field.id}
                                       className={`flex items-center space-x-3 p-2.5 rounded-lg border cursor-pointer transition-all ${
-                                        isChecked ? 'bg-white border-emerald-300 shadow-sm' : 'bg-white border-gray-150 hover:bg-gray-55'
+                                        isChecked ? 'bg-white border-emerald-300 shadow-sm' : 'bg-white border-gray-100 hover:bg-gray-55'
                                       }`}
                                     >
                                       <input
@@ -1620,7 +1641,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
                                         onChange={() => toggleAllowedPrefillField(field.id)}
                                         className="h-4 w-4 text-emerald-600 rounded focus:ring-emerald-500 cursor-pointer"
                                       />
-                                      <span className="text-xs font-bold text-gray-650 truncate" title={field.label}>
+                                      <span className="text-xs font-bold text-gray-600 truncate" title={field.label}>
                                         {field.label}
                                       </span>
                                     </label>
@@ -1644,11 +1665,11 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
       {isConfirmModalOpen && (
         <Modal
           isOpen={isConfirmModalOpen}
-          onClose={() => { setIsConfirmModalOpen(false); setRoleToDelete(null); }}
+          onClose={() => { if (!isMutatingRole) { setIsConfirmModalOpen(false); setRoleToDelete(null); } }}
           title="Delete Role"
           footer={
             <>
-              <Button variant="secondary" onClick={() => { setIsConfirmModalOpen(false); setRoleToDelete(null); }} className="mr-2">Cancel</Button>
+              <Button variant="secondary" disabled={isMutatingRole} onClick={() => { if (!isMutatingRole) { setIsConfirmModalOpen(false); setRoleToDelete(null); } }} className="mr-2">Cancel</Button>
               <Button variant="danger" onClick={confirmDelete}>Delete Role</Button>
             </>
           }

@@ -169,7 +169,7 @@ export function generatePromotionLetterHtml(data: PromotionLetterData): string {
   </style>
 </head>
 <body>
-  <button class="print-btn no-print" onclick="window.print()">🖨️ Print / Save PDF</button>
+  <div class="print-btn no-print" style="font-size:12px;cursor:default;">Press Ctrl+P / Cmd+P to Print or Save PDF</div>
   <div class="letter-container">
     <div class="header">
       <h1 class="company-name">UNIQUE DELTA FORCE SECURITY SERVICES PVT LTD</h1>
@@ -270,12 +270,21 @@ export function printPromotionLetter(data: PromotionLetterData): boolean {
     const html = generatePromotionLetterHtml(data);
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     const blobUrl = URL.createObjectURL(blob);
-    const printWin = window.open(blobUrl, '_blank', 'noopener,noreferrer,width=850,height=1100');
+    // M-22: Drop inline onclick (blocked by CSP) and invoke print() directly from parent JS while nulling opener
+    const printWin = window.open(blobUrl, '_blank', 'width=850,height=1100');
     setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
     if (!printWin) {
         console.warn("Popup blocked while attempting to open promotion letter print preview.");
         return false;
     }
+    try { printWin.opener = null; } catch {}
+    try {
+        printWin.addEventListener('load', () => {
+            setTimeout(() => {
+                try { printWin.print(); } catch {}
+            }, 250);
+        });
+    } catch {}
     return true;
 }
 

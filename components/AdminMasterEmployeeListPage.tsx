@@ -151,6 +151,8 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
   const [newIdValue, setNewIdValue] = useState('');
   const [isUpdatingEmployeeId, setIsUpdatingEmployeeId] = useState(false);
   const [isApprovingProfile, setIsApprovingProfile] = useState(false);
+  const [isMarkingProfileComplete, setIsMarkingProfileComplete] = useState(false);
+  const [isSendingNudge, setIsSendingNudge] = useState(false);
   const [newJoiningDateValue, setNewJoiningDateValue] = useState('');
   const [updateOriginalJoinDate, setUpdateOriginalJoinDate] = useState(true);
   const [isUpdatingJoiningDate, setIsUpdatingJoiningDate] = useState(false);
@@ -159,6 +161,11 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
 
   // Relieve Modal State
   const [isRelieveModalOpen, setIsRelieveModalOpen] = useState(false);
+  const [isRelieving, setIsRelieving] = useState(false);
+  const [relievingAssignmentId, setRelievingAssignmentId] = useState<string | null>(null);
+  const [isSyncingDrive, setIsSyncingDrive] = useState(false);
+  const [isRestoring, setIsRestoring] = useState(false);
+  const [isDeletingRecord, setIsDeletingRecord] = useState(false);
   const [relieveDate, setRelieveDate] = useState('');
   const [relieveReason, setRelieveReason] = useState<'Resignation' | 'Termination' | 'Absconding' | 'ContractEnded' | 'Other'>('Resignation');
 
@@ -197,16 +204,18 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
   const [isPromoting, setIsPromoting] = useState(false);
 
   const hasPermission = useCallback((permission: Permission) => {
-    if (isSuperAdmin) return true;
+    if (effectiveIsSuperAdmin) return true;
     if (userRole?.isDisabled === true) return false;
     if (authUser?.permissionOverrides?.[permission] === true) return true;
     if (authUser?.permissionOverrides?.[permission] === false) return false;
     return userRole?.permissions.includes(permission) || false;
-  }, [isSuperAdmin, authUser, userRole]);
+  }, [effectiveIsSuperAdmin, authUser, userRole]);
 
   const hasViewScopeAll = effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_VIEW_SCOPE_ALL);
   const canPromote = isSuperAdmin || effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_ACTION_PROMOTE) || hasPermission(Permission.EMPLOYEES_EDIT_PROFILE) || hasPermission(Permission.EMPLOYEES_MANAGE_DEPLOYMENTS);
   const canRelieve = isSuperAdmin || effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_ACTION_RELIEVE) || hasPermission(Permission.RESIGNATIONS_APPROVE);
+  const canManageDeployments = isSuperAdmin || effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_MANAGE_DEPLOYMENTS);
+  const canManageClientIds = isSuperAdmin || effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_MANAGE_CLIENT_IDS);
 
   // Auth Management State
   const [isAuthUpdating, setIsAuthUpdating] = useState(false);
@@ -224,7 +233,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
 
   const isFieldHiddenByRbac = useCallback((id: string) => {
-    if (isSuperAdmin) return false;
+    if (effectiveIsSuperAdmin) return false;
     if (userRole?.fieldVisibility) {
       return userRole.fieldVisibility[id] === 'HIDDEN';
     }
@@ -233,10 +242,10 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
       return !essential.includes(id) && !userRole.visibleMasterListFields.includes(id);
     }
     return false;
-  }, [isSuperAdmin, userRole]);
+  }, [effectiveIsSuperAdmin, userRole]);
 
   const hasTabPermission = useCallback((tab: 'ACTIVE' | 'PENDING' | 'RELIEVED' | 'RECYCLE_BIN') => {
-    if (isSuperAdmin) return true;
+    if (effectiveIsSuperAdmin) return true;
     switch (tab) {
       case 'ACTIVE':
         return hasPermission(Permission.EMPLOYEES_TAB_ACTIVE);
@@ -334,7 +343,11 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
       else next.add(colId);
       // Persist to localStorage scoped to logged-in user
       const userKey = `masterListColumnPrefs_${authUser?.id || 'default'}`;
-      localStorage.setItem(userKey, JSON.stringify(Array.from(next)));
+      try {
+        localStorage.setItem(userKey, JSON.stringify(Array.from(next)));
+      } catch (e) {
+        console.warn('Could not persist column visibility preference:', e);
+      }
       return next;
     });
     setHasCustomColumns(true);
@@ -360,7 +373,16 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
   }, [isFieldHiddenByRbac, userVisibleColumns, hasCustomColumns, hasPermission]);
 
   const handleSaveJoiningDate = async () => {
-    if (!managementTarget || !newJoiningDateValue) return;
+    // H-42: Enforce RBAC, busy lock, and strict YYYY-MM-DD format
+    if (!(hasPermission(Permission.EMPLOYEES_EDIT_PROFILE) || hasPermission(Permission.EMPLOYEES_CORRECT_ID) || isSuperAdmin)) {
+      alert('You do not have permission to edit joining dates.');
+      return;
+    }
+    if (isUpdatingJoiningDate || !managementTarget || !newJoiningDateValue) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(newJoiningDateValue)) {
+      alert('Joining date must be in YYYY-MM-DD format.');
+      return;
+    }
     setIsUpdatingJoiningDate(true);
     try {
       const { updateEmployeeJoiningDate } = await import('../src/services/employeeService');
@@ -406,6 +428,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
   };
 
   const handleSaveRecruiter = async () => {
+    if (isUpdatingRecruiter) return;
     if (!managementTarget || !effectiveIsSuperAdmin) return;
     setIsUpdatingRecruiter(true);
     try {
@@ -479,9 +502,13 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
       setCompanyStats({ total: 0, googleAuth: 0, manualAuth: 0, pending: 0 });
       return;
     }
+    let cancelled = false;
     getEmployeeStatsCounts(hasViewScopeAll ? undefined : effectiveAllowedSiteIds).then(counts => {
-      setCompanyStats(counts);
-    }).catch(() => { });
+      if (!cancelled) setCompanyStats(counts);
+    }).catch(err => {
+      if (!cancelled) console.warn('Failed to fetch employee stats counts:', err);
+    });
+    return () => { cancelled = true; };
   }, [hasViewScopeAll, effectiveAllowedSiteIds]);
 
   const currentRequestId = useRef(0);
@@ -503,14 +530,19 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
     setError(null);
     try {
       let currentLastDoc: QueryDocumentSnapshot | undefined = undefined;
+      let prevBaseHistory: QueryDocumentSnapshot[] = [];
 
       if (direction === 'next') {
         currentLastDoc = lastDoc;
       } else if (direction === 'prev') {
-        const history = [...pageHistory];
-        history.pop(); // Remove current
-        currentLastDoc = history.pop(); // Get previous
-        setPageHistory(history);
+        // H-34: Slice cursor history cleanly to target page (currentPage - 1) without double-popping
+        if (currentPage <= 2) {
+          currentLastDoc = undefined;
+          prevBaseHistory = [];
+        } else {
+          prevBaseHistory = pageHistory.slice(0, currentPage - 2);
+          currentLastDoc = prevBaseHistory[prevBaseHistory.length - 1];
+        }
       } else {
         setPageHistory([]);
         setLastDoc(undefined);
@@ -548,6 +580,9 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
       if (direction === 'next') {
         setCurrentPage(prev => prev + 1);
         if (result.lastDoc) setPageHistory(prev => [...prev, result.lastDoc]);
+      } else if (direction === 'prev') {
+        setCurrentPage(prev => Math.max(1, prev - 1));
+        setPageHistory(result.lastDoc ? [...prevBaseHistory, result.lastDoc] : prevBaseHistory);
       } else if (direction === 'initial' && result.lastDoc) {
         setPageHistory([result.lastDoc]);
       }
@@ -671,7 +706,9 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
 
       const dateA = (a as any).joiningDate || a.timestamp || '';
       const dateB = (b as any).joiningDate || b.timestamp || '';
-      return new Date(dateB).getTime() - new Date(dateA).getTime();
+      const timeA = new Date(dateA).getTime();
+      const timeB = new Date(dateB).getTime();
+      return (Number.isNaN(timeB) ? 0 : timeB) - (Number.isNaN(timeA) ? 0 : timeA);
     });
   }, [searchTerm, selectedSite, allFormFields, safeSites, columnFilters, sortConfig, hasViewScopeAll, effectiveAllowedSiteIds]);
 
@@ -719,27 +756,26 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
         more = Boolean(res.hasMore && cursor);
       }
       const combined = allFetched.length > 0 ? filterAndSortEmployeeList(allFetched) : filteredEmployees;
+      if (more) {
+        alert(`Export limit reached: only the first ${allFetched.length} matching records were exported. Narrow your site or search filter to export the rest.`);
+      }
       onExport(combined);
-    } catch (err) {
-      console.error('[MasterList] Multi-page export failed, falling back to loaded rows:', err);
-      onExport(filteredEmployees);
+    } catch (err: any) {
+      console.error('[MasterList] Multi-page export failed:', err);
+      const exportLoadedOnly = window.confirm(
+        `Could not fetch all matching records (${err?.message || 'network or permission error'}).\n\nClick OK to export only the ${filteredEmployees.length} currently loaded rows, or Cancel to abort.`
+      );
+      if (exportLoadedOnly) {
+        onExport(filteredEmployees);
+      }
     } finally {
       setIsExporting(false);
     }
   }, [onExport, hasViewScopeAll, effectiveAllowedSiteIds, hasMore, currentPage, filteredEmployees, debouncedSearchTerm, safeSites, selectedSite, viewMode, filterAndSortEmployeeList]);
 
-  // Derived Stats
-  const stats = useMemo(() => {
-    return {
-      totalActive: employees.filter(e => e.status === SubmissionStatus.APPROVED || (e as any).isActive).length,
-      googleAuth: employees.filter(e => (e as any).authProvider === 'google').length,
-      manualAuth: employees.filter(e => (e as any).authProvider !== 'google').length,
-      pending: employees.filter(e => (e as any).needsProfileCompletion).length
-    };
-  }, [employees]);
-
   const canExport = isSuperAdmin || hasPermission(Permission.EXPORT_DATA);
   const canDelete = isSuperAdmin || hasPermission(Permission.DELETE_EMPLOYEE);
+  const [isBulkProcessing, setIsBulkProcessing] = useState(false);
   const canViewSensitive = isSuperAdmin || hasPermission(Permission.VIEW_SENSITIVE_INFO) || hasPermission(Permission.EMPLOYEES_VIEW_SENSITIVE_INFO);
 
   const isSensitiveField = (label: string) => {
@@ -778,25 +814,32 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
   };
 
   const handleBulkAction = async (action: 'SOFT_DELETE' | 'PERMANENT_DELETE') => {
+    if (!canDelete || isBulkProcessing) return;
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
+
+    const handler = action === 'SOFT_DELETE' ? onBulkSoftDelete : onBulkDelete;
+    if (!handler) {
+      alert('Bulk delete action is not available.');
+      return;
+    }
 
     const confirmMsg = action === 'SOFT_DELETE'
       ? `Move ${ids.length} employees to Recycle Bin?`
       : `PERMANENTLY DELETE ${ids.length} records? This cannot be undone.`;
 
     if (window.confirm(confirmMsg)) {
+      const idSet = new Set(ids);
+      setIsBulkProcessing(true);
       try {
-        if (action === 'SOFT_DELETE' && onBulkSoftDelete) {
-          await onBulkSoftDelete(ids);
-        } else if (action === 'PERMANENT_DELETE' && onBulkDelete) {
-          await onBulkDelete(ids);
-        }
-        // Remove from local state for immediate feedback
-        setPaginatedData(prev => prev.filter(emp => !selectedIds.has(emp.id) && !selectedIds.has(emp.employeeId || '')));
+        await handler(ids);
+        // Remove from local state using captured idSet only after confirmed success
+        setPaginatedData(prev => prev.filter(emp => !idSet.has(emp.id) && !idSet.has(emp.employeeId || '')));
         setSelectedIds(new Set());
       } catch (err) {
         console.error("Bulk action failed:", err);
+      } finally {
+        setIsBulkProcessing(false);
       }
     }
   };
@@ -840,14 +883,15 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
   }, []);
 
   const handleConfirmPromotion = async () => {
-    if (!promoteTarget) return;
+    // H-43: Enforce RBAC, busy guard, and case-insensitive same-designation check
+    if (!canPromote || isPromoting || !promoteTarget) return;
     const finalDesignation = (promoteNewDesignation === '__CUSTOM__' ? promoteCustomDesignation : promoteNewDesignation).trim();
     if (!finalDesignation) {
       alert("Please select or enter the new designation.");
       return;
     }
-    const currentDesig = (promoteTarget as any).designation || (promoteTarget as any).profileData?.designation || (promoteTarget.data as any)?.designation || 'Staff';
-    if (finalDesignation === currentDesig) {
+    const currentDesig = String((promoteTarget as any).designation || (promoteTarget as any).profileData?.designation || (promoteTarget.data as any)?.designation || 'Staff').trim();
+    if (finalDesignation.toLowerCase() === currentDesig.toLowerCase()) {
       alert(`The employee is already assigned the designation "${currentDesig}". Please choose a different designation.`);
       return;
     }
@@ -1098,18 +1142,20 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
             {canDelete && (viewMode === 'RECYCLE_BIN' || viewMode === 'PENDING') ? (
               <Button
                 variant="danger"
+                disabled={isBulkProcessing}
                 className="bg-red-500 hover:bg-red-600 border-none font-bold shadow-lg"
                 onClick={() => handleBulkAction('PERMANENT_DELETE')}
               >
-                <Trash2 size={16} className="mr-2" /> {viewMode === 'RECYCLE_BIN' ? 'Bulk Purge Records' : 'Directly Delete Records'}
+                <Trash2 size={16} className="mr-2" /> {isBulkProcessing ? 'Processing...' : (viewMode === 'RECYCLE_BIN' ? 'Bulk Purge Records' : 'Directly Delete Records')}
               </Button>
             ) : canDelete ? (
               <Button
                 variant="secondary"
+                disabled={isBulkProcessing}
                 className="bg-orange-500 hover:bg-orange-600 border-none text-white font-bold shadow-lg"
                 onClick={() => handleBulkAction('SOFT_DELETE')}
               >
-                <Trash2 size={16} className="mr-2" /> Move to Recycle Bin
+                <Trash2 size={16} className="mr-2" /> {isBulkProcessing ? 'Processing...' : 'Move to Recycle Bin'}
               </Button>
             ) : null}
           </div>
@@ -1199,7 +1245,15 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                         </div>
                       </div>
                       <button
-                        onClick={() => { setManagementTarget(emp); setNewIdValue(emp.employeeId || ''); setIsManagementModalOpen(true); }}
+                        onClick={() => {
+                          setManagementTarget(emp);
+                          setNewIdValue(emp.employeeId || '');
+                          setActiveTab('DETAILS');
+                          setNewManualPassword('');
+                          setManualGoogleEmail('');
+                          setNewAuthEmail('');
+                          setIsManagementModalOpen(true);
+                        }}
                         className="p-2 rounded-full bg-gray-50 hover:bg-gray-100 text-gray-500 hover:text-blue-600 transition-colors shrink-0 min-h-[40px] min-w-[40px] flex items-center justify-center"
                         aria-label={`Manage ${emp.applicantName || 'employee'}`}
                       >
@@ -1305,7 +1359,15 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                         </td>
                       )}
                       <td className="px-4 py-4 whitespace-nowrap text-center">
-                        <button onClick={() => { setManagementTarget(emp); setNewIdValue(emp.employeeId || ''); setIsManagementModalOpen(true); }} className="p-1.5 rounded-full hover:bg-gray-100 text-gray-400 hover:text-blue-600 transition-colors"><Settings size={18} /></button>
+                        <button onClick={() => {
+                          setManagementTarget(emp);
+                          setNewIdValue(emp.employeeId || '');
+                          setActiveTab('DETAILS');
+                          setNewManualPassword('');
+                          setManualGoogleEmail('');
+                          setNewAuthEmail('');
+                          setIsManagementModalOpen(true);
+                        }} className="p-1.5 rounded-full hover:bg-gray-100 text-gray-400 hover:text-blue-600 transition-colors"><Settings size={18} /></button>
                       </td>
                       {isVisible('name') && (
                         <td className="px-6 py-4 whitespace-nowrap">
@@ -1317,7 +1379,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                 {((safeEmp as any).employmentHistory?.length > 0 || (safeEmp as any).previousEmployeeId || (safeEmp as any).importedVia === 'rejoin') && <span className="ml-2 text-[10px] bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded font-black uppercase">Rejoined</span>}
                                 {((safeEmp as any).resignationStatus === 'Notice Period' || (safeEmp as any).pendingRelievingDate) && (
                                   <span className="ml-2 text-[10px] bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded font-black uppercase">
-                                    Notice Period (Until {new Date((safeEmp as any).pendingRelievingDate || (safeEmp as any).relievingDate).toLocaleDateString()})
+                                    Notice Period (Until {(() => { const d = new Date((safeEmp as any).pendingRelievingDate || (safeEmp as any).relievingDate); return Number.isNaN(d.getTime()) ? 'N/A' : d.toLocaleDateString(); })()})
                                   </span>
                                 )}
                               </div>
@@ -1347,7 +1409,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                 )}
                                 {(safeEmp as any).profileCompletionStatus === 'INCOMPLETE' || (safeEmp as any).needsProfileCompletion ? (
                                   <div className="flex flex-col gap-0.5 mt-0.5">
-                                    <span className="text-[9px] bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded font-black uppercase flex items-center shadow-xs">
+                                    <span className="text-[9px] bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded font-black uppercase flex items-center shadow-sm">
                                       <AlertTriangle size={8} className="mr-1 text-amber-600" /> Incomplete Profile
                                     </span>
                                     {(safeEmp as any).pendingProfileFields?.length > 0 && (
@@ -1467,7 +1529,14 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                   <h3 className="text-xl font-black text-slate-800 uppercase tracking-tight flex items-center"><Database size={20} className="mr-2 text-blue-600" /> Management</h3>
                   <p className="text-xs text-slate-500 font-bold mt-1">Actions for {managementTarget.applicantName || 'Personnel'}</p>
                 </div>
-                <button onClick={() => setIsManagementModalOpen(false)} className="p-2 hover:bg-white rounded-full text-gray-400 hover:text-gray-600"><X size={20} /></button>
+                <button
+                  disabled={isUpdatingEmployeeId || isApprovingProfile || isUpdatingJoiningDate || isUpdatingRecruiter || isSavingClientIds || isAuthUpdating || isAssigning || isRelieving || isSyncingDrive || isRestoring || isDeletingRecord || isMarkingProfileComplete || isSendingNudge || Boolean(relievingAssignmentId)}
+                  onClick={() => {
+                    if (isUpdatingEmployeeId || isApprovingProfile || isUpdatingJoiningDate || isUpdatingRecruiter || isSavingClientIds || isAuthUpdating || isAssigning || isRelieving || isSyncingDrive || isRestoring || isDeletingRecord || isMarkingProfileComplete || isSendingNudge || Boolean(relievingAssignmentId)) return;
+                    setIsManagementModalOpen(false);
+                  }}
+                  className="p-2 hover:bg-white rounded-full text-gray-400 hover:text-gray-600 disabled:opacity-40"
+                ><X size={20} /></button>
               </div>
 
               {/* Tab Switcher */}
@@ -1519,11 +1588,11 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                       <div className="grid grid-cols-2 gap-4 mt-2 pt-2 border-t border-blue-100/50">
                         <div>
                           <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Original Join</p>
-                          <p className="text-xs font-bold text-slate-700">{(managementTarget as any).originalJoiningDate ? new Date((managementTarget as any).originalJoiningDate).toLocaleDateString() : (managementTarget as any).joiningDate ? new Date((managementTarget as any).joiningDate).toLocaleDateString() : 'N/A'}</p>
+                          <p className="text-xs font-bold text-slate-700">{(() => { const raw = (managementTarget as any).originalJoiningDate || (managementTarget as any).joiningDate; if (!raw) return 'N/A'; const d = new Date(raw); return Number.isNaN(d.getTime()) ? 'N/A' : d.toLocaleDateString(); })()}</p>
                         </div>
                         <div>
                           <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Active From</p>
-                          <p className="text-xs font-bold text-slate-700">{(managementTarget as any).joiningDate ? new Date((managementTarget as any).joiningDate).toLocaleDateString() : 'N/A'}</p>
+                          <p className="text-xs font-bold text-slate-700">{(() => { const raw = (managementTarget as any).joiningDate; if (!raw) return 'N/A'; const d = new Date(raw); return Number.isNaN(d.getTime()) ? 'N/A' : d.toLocaleDateString(); })()}</p>
                         </div>
                       </div>
                     </div>
@@ -1549,7 +1618,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                           {(managementTarget as any).employmentHistory.slice().reverse().map((stint: any, idx: number) => (
                             <div key={idx} className="p-2 bg-slate-50 rounded-lg border border-slate-100 flex justify-between items-center text-[10px]">
                               <div>
-                                <p className="font-black text-slate-700">{new Date(stint.joiningDate).toLocaleDateString()} — {new Date(stint.relievingDate).toLocaleDateString()}</p>
+                                <p className="font-black text-slate-700">{(() => { const d1 = new Date(stint.joiningDate); const d2 = new Date(stint.relievingDate); return `${Number.isNaN(d1.getTime()) ? 'N/A' : d1.toLocaleDateString()} — ${Number.isNaN(d2.getTime()) ? 'N/A' : d2.toLocaleDateString()}`; })()}</p>
                                 <p className="text-slate-500 font-bold">{stint.relievingReason}</p>
                               </div>
                               <span className="px-1.5 py-0.5 bg-slate-200 text-slate-600 rounded font-black uppercase">PAST</span>
@@ -1578,7 +1647,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                   <span className="text-blue-700 font-black">→ {prm.toDesignation}</span>
                                 </p>
                                 <p className="text-[9px] text-slate-500 mt-0.5">
-                                  Effective: {new Date(prm.effectiveDate).toLocaleDateString()} {prm.siteName ? `• ${prm.siteName}` : ''}
+                                  Effective: {(() => { const d = new Date(prm.effectiveDate); return Number.isNaN(d.getTime()) ? 'N/A' : d.toLocaleDateString(); })()} {prm.siteName ? `• ${prm.siteName}` : ''}
                                 </p>
                               </div>
                               <span className="text-[9px] font-mono bg-white px-1.5 py-0.5 rounded border border-blue-200 text-blue-700 font-bold">
@@ -1597,15 +1666,23 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                           <Input value={newIdValue} onChange={e => setNewIdValue(e.target.value)} placeholder="e.g. HY123456" className="font-mono font-bold flex-1" />
                           <Button variant="primary" className="bg-amber-600 hover:bg-amber-700 disabled:opacity-50" disabled={isUpdatingEmployeeId || !newIdValue.trim()} onClick={async () => {
                             if (isUpdatingEmployeeId) return;
+                            // H-44: Validate Employee ID format, wrap in try/catch, and sync managementTarget
                             const normalizedId = newIdValue.trim().toUpperCase();
-                            if (normalizedId && onUpdateId) {
+                            if (!/^[A-Z0-9_-]{3,32}$/.test(normalizedId)) {
+                              alert('Employee ID must be 3–32 characters (letters, numbers, hyphens, or underscores only).');
+                              return;
+                            }
+                            if (onUpdateId) {
                               setIsUpdatingEmployeeId(true);
                               try {
                                 const succeeded = await onUpdateId(managementTarget.id, managementTarget.employeeId || '', normalizedId);
                                 if (succeeded !== false) {
                                   setPaginatedData(prev => prev.map(emp => emp.id === managementTarget.id ? { ...emp, employeeId: normalizedId } : emp));
+                                  setManagementTarget(prev => prev ? { ...prev, employeeId: normalizedId } : null);
                                   setIsManagementModalOpen(false);
                                 }
+                              } catch (err: any) {
+                                alert(`Failed to update Employee ID: ${err?.message || 'Unknown error'}`);
                               } finally {
                                 setIsUpdatingEmployeeId(false);
                               }
@@ -1622,7 +1699,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                             <Calendar size={12} /> Edit Official Joining Date
                           </label>
                           <span className="text-[9px] font-bold text-slate-400">
-                            Current: {(managementTarget as any).joiningDate ? new Date((managementTarget as any).joiningDate).toLocaleDateString() : 'N/A'}
+                            Current: {(() => { const raw = (managementTarget as any).joiningDate; if (!raw) return 'N/A'; const d = new Date(raw); return Number.isNaN(d.getTime()) ? 'N/A' : d.toLocaleDateString(); })()}
                           </span>
                         </div>
                         <div className="flex gap-2 items-center">
@@ -1684,7 +1761,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                             </select>
                             <Button
                               variant="primary"
-                              className="bg-purple-600 hover:bg-purple-700 shrink-0 text-xs px-3 shadow-xs"
+                              className="bg-purple-600 hover:bg-purple-700 shrink-0 text-xs px-3 shadow-sm"
                               disabled={isUpdatingRecruiter}
                               onClick={handleSaveRecruiter}
                             >
@@ -1730,16 +1807,28 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                           <Button
                             variant="secondary"
                             size="sm"
-                            className="bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-xs shadow-sm"
+                            className="bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-xs shadow-sm disabled:opacity-50"
+                            disabled={isSyncingDrive}
                             onClick={async () => {
-                              if (onSyncDrive) {
+                              // H-41: Busy guard, try/catch, and update status only after verified sync success
+                              if (isSyncingDrive || !onSyncDrive) return;
+                              setIsSyncingDrive(true);
+                              try {
                                 const targetId = managementTarget.employeeId || managementTarget.id;
-                                await onSyncDrive(targetId);
+                                const res: any = await onSyncDrive(targetId);
+                                if (res === false || (res && typeof res === 'object' && res.success === false)) {
+                                  throw new Error(res?.message || 'Drive sync did not complete.');
+                                }
                                 setPaginatedData(prev => prev.map(emp => emp.id === managementTarget.id ? { ...emp, driveBackupStatus: 'completed' } : emp));
+                                setManagementTarget(prev => prev ? { ...prev, driveBackupStatus: 'completed' } as any : null);
+                              } catch (err: any) {
+                                alert(`Drive backup failed: ${err?.message || 'Unknown error'}`);
+                              } finally {
+                                setIsSyncingDrive(false);
                               }
                             }}
                           >
-                            <RefreshCw size={12} className="mr-1.5" /> {(managementTarget as any).driveBackupStatus === 'completed' ? 'Re-Sync' : 'Backup Now'}
+                            <RefreshCw size={12} className={`mr-1.5 ${isSyncingDrive ? 'animate-spin' : ''}`} /> {isSyncingDrive ? 'Syncing...' : ((managementTarget as any).driveBackupStatus === 'completed' ? 'Re-Sync' : 'Backup Now')}
                           </Button>
                         </div>
                       )}
@@ -1749,20 +1838,47 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                       {viewMode === 'RECYCLE_BIN' ? (
                         <>
                           {(isSuperAdmin || hasPermission(Permission.EMPLOYEES_ACTION_RESTORE)) && (
-                            <Button variant="secondary" className="w-full bg-green-50 text-green-700 font-bold" onClick={async () => {
-                              const targetId = managementTarget.employeeId || managementTarget.id;
-                              if (onRestore && targetId) {
-                                await onRestore(targetId);
-                                setPaginatedData(prev => prev.filter(emp => emp.id !== managementTarget.id));
-                                setIsManagementModalOpen(false);
-                              }
-                            }}><RotateCcw size={16} className="mr-2" /> Restore</Button>
+                            <Button
+                              variant="secondary"
+                              disabled={isRestoring || isDeletingRecord}
+                              className="w-full bg-green-50 text-green-700 font-bold disabled:opacity-50"
+                              onClick={async () => {
+                                // H-40: Busy guard, try/catch, close only after success
+                                const targetId = managementTarget.employeeId || managementTarget.id;
+                                if (isRestoring || isDeletingRecord || !onRestore || !targetId) return;
+                                setIsRestoring(true);
+                                try {
+                                  await onRestore(targetId);
+                                  setPaginatedData(prev => prev.filter(emp => emp.id !== managementTarget.id));
+                                  setIsManagementModalOpen(false);
+                                } catch (err: any) {
+                                  alert(`Restore failed: ${err?.message || 'Unknown error'}`);
+                                } finally {
+                                  setIsRestoring(false);
+                                }
+                              }}
+                            ><RotateCcw size={16} className="mr-2" /> {isRestoring ? 'Restoring...' : 'Restore'}</Button>
                           )}
                           {(isSuperAdmin || hasPermission(Permission.DELETE_EMPLOYEE)) && (
-                            <Button variant="danger" className="w-full font-bold" onClick={async () => {
-                              setIsManagementModalOpen(false);
-                              if (onDelete) await onDelete(managementTarget.id);
-                            }}><Trash2 size={16} className="mr-2" /> Purge</Button>
+                            <Button
+                              variant="danger"
+                              disabled={isDeletingRecord || isRestoring}
+                              className="w-full font-bold disabled:opacity-50"
+                              onClick={async () => {
+                                // H-40: Busy guard, try/catch, close only after delete completes
+                                if (isDeletingRecord || isRestoring || !onDelete) return;
+                                setIsDeletingRecord(true);
+                                try {
+                                  await onDelete(managementTarget.id);
+                                  setPaginatedData(prev => prev.filter(emp => emp.id !== managementTarget.id));
+                                  setIsManagementModalOpen(false);
+                                } catch (err: any) {
+                                  alert(`Purge failed: ${err?.message || 'Unknown error'}`);
+                                } finally {
+                                  setIsDeletingRecord(false);
+                                }
+                              }}
+                            ><Trash2 size={16} className="mr-2" /> {isDeletingRecord ? 'Purging...' : 'Purge'}</Button>
                           )}
                         </>
                       ) : viewMode === 'RELIEVED' ? (
@@ -1770,7 +1886,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                           <div className="p-3 bg-purple-50 rounded-lg border border-purple-100">
                             <p className="text-xs text-purple-600 font-bold mb-2">
                               <UserMinus size={14} className="inline mr-1" />
-                              Relieved on: {(managementTarget as any).relievingDate ? new Date((managementTarget as any).relievingDate).toLocaleDateString() : 'N/A'}
+                              Relieved on: {(() => { const raw = (managementTarget as any).relievingDate; if (!raw) return 'N/A'; const d = new Date(raw); return Number.isNaN(d.getTime()) ? 'N/A' : d.toLocaleDateString(); })()}
                             </p>
                             <p className="text-xs text-gray-500">Reason: {(managementTarget as any).relievingReason || 'N/A'}</p>
                           </div>
@@ -1788,7 +1904,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                       ) : (
                         <div className="flex flex-col gap-3 col-span-2">
                           {((managementTarget as any).profileCompletionStatus === 'INCOMPLETE' || ((managementTarget as any).pendingProfileFields && (managementTarget as any).pendingProfileFields.length > 0)) && (
-                            <div className="p-3.5 bg-amber-50 rounded-xl border border-amber-200 flex flex-col gap-2.5 shadow-xs">
+                            <div className="p-3.5 bg-amber-50 rounded-xl border border-amber-200 flex flex-col gap-2.5 shadow-sm">
                               <div className="flex items-center justify-between">
                                 <span className="text-[10px] font-black uppercase text-amber-800 tracking-wider flex items-center gap-1">
                                   <AlertTriangle size={12} className="text-amber-600" /> Incomplete Onboarding Profile
@@ -1805,7 +1921,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                     {(managementTarget as any).pendingProfileFields.map((fId: string) => {
                                       const f = allFormFields.find(field => field.id === fId);
                                       return (
-                                        <span key={fId} className="text-[10px] bg-white border border-amber-300 text-red-700 font-semibold px-2 py-0.5 rounded-md shadow-xs">
+                                        <span key={fId} className="text-[10px] bg-white border border-amber-300 text-red-700 font-semibold px-2 py-0.5 rounded-md shadow-sm">
                                           {f?.label || fId}
                                         </span>
                                       );
@@ -1824,9 +1940,12 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                 <Button
                                   variant="primary"
                                   size="sm"
-                                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs mt-1 shadow-sm"
+                                  disabled={isMarkingProfileComplete}
+                                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs mt-1 shadow-sm disabled:opacity-50"
                                   onClick={async () => {
+                                    if (isMarkingProfileComplete) return;
                                     if (confirm("Mark this employee's profile as COMPLETE? This confirms all pending documents and compliance details have been fulfilled.")) {
+                                      setIsMarkingProfileComplete(true);
                                       try {
                                         const { markEmployeeProfileComplete } = await import('../src/services/employeeService');
                                         const targetEmpId = managementTarget.employeeId || managementTarget.id;
@@ -1850,11 +1969,13 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                         alert("Profile marked as Complete successfully!");
                                       } catch (err: any) {
                                         alert(`Failed: ${err.message}`);
+                                      } finally {
+                                        setIsMarkingProfileComplete(false);
                                       }
                                     }
                                   }}
                                 >
-                                  <ShieldCheck size={14} className="mr-1.5" /> Mark Profile Complete
+                                  <ShieldCheck size={14} className="mr-1.5" /> {isMarkingProfileComplete ? 'Saving...' : 'Mark Profile Complete'}
                                 </Button>
                               )}
                             </div>
@@ -1898,8 +2019,11 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                         <Button
                                           variant="outline"
                                           size="sm"
-                                          className="mt-3 w-full border-amber-300 text-amber-700 hover:bg-amber-100"
+                                          disabled={isSendingNudge}
+                                          className="mt-3 w-full border-amber-300 text-amber-700 hover:bg-amber-100 disabled:opacity-50"
                                           onClick={async () => {
+                                            if (isSendingNudge) return;
+                                            setIsSendingNudge(true);
                                             try {
                                               const targetUserId = managementTarget?.portalId || managementTarget?.employeeId || (managementTarget as any)?.id || managementTarget?.uid;
                                               if (!targetUserId) {
@@ -1918,11 +2042,13 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                             } catch (nudgeErr: any) {
                                               console.error("Error sending nudge:", nudgeErr);
                                               toast.error(nudgeErr?.message || "Failed to send reminder.");
+                                            } finally {
+                                              setIsSendingNudge(false);
                                             }
                                           }}
                                         >
                                           <div className="flex items-center justify-center">
-                                            <div className="mr-2">👋</div> Send Nudge / Reminder
+                                            <div className="mr-2">👋</div> {isSendingNudge ? 'Sending...' : 'Send Nudge / Reminder'}
                                           </div>
                                         </Button>
                                       )}
@@ -1934,7 +2060,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                   {canPromote && (
                                     <Button
                                       variant="primary"
-                                      className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center justify-center text-xs py-2.5 shadow-xs"
+                                      className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center justify-center text-xs py-2.5 shadow-sm"
                                       onClick={() => openPromoteModal(managementTarget)}
                                     >
                                       <Award size={16} className="mr-2" /> Promote Employee
@@ -1952,21 +2078,42 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                             </div>
                           )}
                           {(isSuperAdmin || hasPermission(Permission.DELETE_EMPLOYEE)) && (
-                            <Button variant="danger" className="w-full font-bold" onClick={async () => {
-                              const isPending = viewMode === 'PENDING';
-                              if (isPending) {
-                                setIsManagementModalOpen(false);
-                                if (onDelete) await onDelete(managementTarget.id);
-                              } else {
-                                if (window.confirm("Move to Recycle Bin?")) {
-                                  if (onSoftDelete) {
-                                    await onSoftDelete(managementTarget.id);
+                            <Button
+                              variant="danger"
+                              disabled={isDeletingRecord}
+                              className="w-full font-bold disabled:opacity-50"
+                              onClick={async () => {
+                                // H-40: Busy guard, try/catch, close only after delete succeeds
+                                if (isDeletingRecord) return;
+                                const isPending = viewMode === 'PENDING';
+                                if (isPending) {
+                                  if (!onDelete) return;
+                                  setIsDeletingRecord(true);
+                                  try {
+                                    await onDelete(managementTarget.id);
+                                    setPaginatedData(prev => prev.filter(emp => emp.id !== managementTarget.id));
+                                    setIsManagementModalOpen(false);
+                                  } catch (err: any) {
+                                    alert(`Delete failed: ${err?.message || 'Unknown error'}`);
+                                  } finally {
+                                    setIsDeletingRecord(false);
                                   }
-                                  setPaginatedData(prev => prev.filter(emp => emp.id !== managementTarget.id));
-                                  setIsManagementModalOpen(false);
+                                } else {
+                                  if (!window.confirm("Move to Recycle Bin?")) return;
+                                  if (!onSoftDelete) return;
+                                  setIsDeletingRecord(true);
+                                  try {
+                                    await onSoftDelete(managementTarget.id);
+                                    setPaginatedData(prev => prev.filter(emp => emp.id !== managementTarget.id));
+                                    setIsManagementModalOpen(false);
+                                  } catch (err: any) {
+                                    alert(`Failed to move to Recycle Bin: ${err?.message || 'Unknown error'}`);
+                                  } finally {
+                                    setIsDeletingRecord(false);
+                                  }
                                 }
-                              }
-                            }}><Trash2 size={16} className="mr-2" /> {viewMode === 'PENDING' ? 'Directly Delete Record' : 'Move to Recycle Bin'}</Button>
+                              }}
+                            ><Trash2 size={16} className="mr-2" /> {isDeletingRecord ? 'Deleting...' : (viewMode === 'PENDING' ? 'Directly Delete Record' : 'Move to Recycle Bin')}</Button>
                           )}
                         </div>
                       )}
@@ -1998,30 +2145,40 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                     <span className={`text-[8px] font-black uppercase px-1.5 py-0.5 rounded ${asgn.type === 'PRIMARY' ? 'bg-blue-100 text-blue-700' : 'bg-green-100 text-green-700'}`}>{asgn.type}</span>
                                     <p className="text-sm font-black text-slate-800">{resolvedAssignmentSiteName}{subunit ? ` — ${subunit.name}` : ''}</p>
                                   </div>
-                                  <p className="text-[10px] font-bold text-slate-500 flex items-center"><Briefcase size={10} className="mr-1" /> {asgn.designation} • Joined: {new Date(asgn.joiningDate).toLocaleDateString()}</p>
+                                  <p className="text-[10px] font-bold text-slate-500 flex items-center"><Briefcase size={10} className="mr-1" /> {asgn.designation} • Joined: {(() => { const d = new Date(asgn.joiningDate); return Number.isNaN(d.getTime()) ? 'N/A' : d.toLocaleDateString(); })()}</p>
                                 </div>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="text-red-500 hover:bg-red-50 p-2 rounded-lg opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 transition-opacity"
-                                  onClick={async () => {
-                                    if (confirm(`Relieve from ${site?.name}?`)) {
+                                {canManageDeployments && (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={relievingAssignmentId !== null}
+                                    className="text-red-500 hover:bg-red-50 p-2 rounded-lg opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 transition-opacity disabled:opacity-40"
+                                    onClick={async () => {
+                                      // H-36: Enforce RBAC, busy guard, and try/catch
+                                      if (!canManageDeployments || relievingAssignmentId) return;
+                                      if (!confirm(`Relieve from ${site?.name || resolvedAssignmentSiteName}?`)) return;
                                       const reason = prompt("Relieving Reason?", "Resignation") || "Other";
-                                      await relieveFromSite(managementTarget.id, asgn.id, new Date().toISOString(), reason);
-                                      // Local update for immediate feedback
-                                      setManagementTarget(prev => prev ? {
-                                        ...prev,
-                                        activeAssignments: (prev.activeAssignments || []).filter(a => a.id !== asgn.id)
-                                      } : null);
-                                      setPaginatedData(prev => prev.map(emp => emp.id === managementTarget.id ? {
-                                        ...emp,
-                                        activeAssignments: (emp.activeAssignments || []).filter(a => a.id !== asgn.id)
-                                      } : emp));
-                                    }
-                                  }}
-                                >
-                                  <LogOut size={16} />
-                                </Button>
+                                      setRelievingAssignmentId(asgn.id);
+                                      try {
+                                        await relieveFromSite(managementTarget.id, asgn.id, new Date().toISOString(), reason);
+                                        setManagementTarget(prev => prev ? {
+                                          ...prev,
+                                          activeAssignments: (prev.activeAssignments || []).filter(a => a.id !== asgn.id)
+                                        } : null);
+                                        setPaginatedData(prev => prev.map(emp => emp.id === managementTarget.id ? {
+                                          ...emp,
+                                          activeAssignments: (emp.activeAssignments || []).filter(a => a.id !== asgn.id)
+                                        } : emp));
+                                      } catch (err: any) {
+                                        alert(`Failed to relieve from site: ${err?.message || 'Unknown error'}`);
+                                      } finally {
+                                        setRelievingAssignmentId(null);
+                                      }
+                                    }}
+                                  >
+                                    <LogOut size={16} />
+                                  </Button>
+                                )}
                               </div>
                             );
                           })
@@ -2062,29 +2219,37 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                       <Button
                         variant="primary"
                         className="w-full bg-blue-600 hover:bg-blue-700 font-bold"
-                        disabled={!newAssignmentSiteId || isAssigning}
+                        disabled={!canManageDeployments || !newAssignmentSiteId || !newAssignmentDesignation.trim() || isAssigning}
                         onClick={async () => {
+                          // H-35: Enforce RBAC, designation check, try/catch, and store real Firestore assignment ID
+                          if (!canManageDeployments || isAssigning) return;
+                          if (!newAssignmentSiteId || !newAssignmentDesignation.trim()) {
+                            alert('Please select both a site and a designation.');
+                            return;
+                          }
                           setIsAssigning(true);
                           try {
                             const newAsgn = {
                               siteId: newAssignmentSiteId,
                               subUnitId: newAssignmentSubUnitId || undefined,
-                              designation: newAssignmentDesignation,
+                              designation: newAssignmentDesignation.trim(),
                               type: newAssignmentType,
                               joiningDate: newAssignmentDate,
                               status: 'Active' as const
                             };
-                            await assignToSite(managementTarget.id, (newAsgn as any));
-                            const tempAsgn = { ...newAsgn, id: 'temp-' + Date.now() };
+                            const createdAsgn = await assignToSite(managementTarget.id, (newAsgn as any));
                             setManagementTarget(prev => prev ? {
                               ...prev,
-                              activeAssignments: [...(prev.activeAssignments || []), tempAsgn]
+                              activeAssignments: [...(prev.activeAssignments || []), createdAsgn]
                             } : null);
                             setPaginatedData(prev => prev.map(emp => emp.id === managementTarget.id ? {
                               ...emp,
-                              activeAssignments: [...(emp.activeAssignments || []), tempAsgn]
+                              activeAssignments: [...(emp.activeAssignments || []), createdAsgn]
                             } as any : emp));
                             setNewAssignmentSiteId('');
+                            setNewAssignmentDesignation('');
+                          } catch (err: any) {
+                            alert(`Failed to assign site: ${err?.message || 'Unknown error'}`);
                           } finally {
                             setIsAssigning(false);
                           }
@@ -2193,20 +2358,34 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                               <Button
                                 variant="primary"
                                 className="w-full bg-blue-600 font-bold"
-                                disabled={isSavingClientIds}
+                                disabled={!canManageClientIds || isSavingClientIds}
                                 onClick={async () => {
-                                  if (!managementTarget.employeeId) return;
+                                  // H-37: Enforce RBAC, reject invalid Client IDs, and sync managementTarget
+                                  if (!canManageClientIds || isSavingClientIds || !managementTarget.employeeId) return;
+                                  const invalidDef = uniqueRequiredIdIds
+                                    .map(id => (portalConfig?.clientIdDefinitions || []).find(d => d.id === id))
+                                    .find(def => {
+                                      if (!def) return false;
+                                      const val = editingClientIds[def.id] || '';
+                                      if (!val) return false;
+                                      if (def.pattern && !safeRegexTest(def.pattern, val)) return true;
+                                      if (def.minLength && val.length < def.minLength) return true;
+                                      if (def.maxLength && val.length > def.maxLength) return true;
+                                      return false;
+                                    });
+                                  if (invalidDef) {
+                                    alert(`Please fix invalid format for "${invalidDef.name}" before saving.`);
+                                    return;
+                                  }
                                   setIsSavingClientIds(true);
                                   try {
                                     await updateEmployeeClientIds(managementTarget.employeeId, editingClientIds);
-
-                                    // Update local state
                                     setPaginatedData(prev => prev.map(emp =>
                                       emp.id === managementTarget.id
                                         ? { ...emp, clientIds: editingClientIds } as any
                                         : emp
                                     ));
-
+                                    setManagementTarget(prev => prev ? { ...prev, clientIds: editingClientIds } as any : null);
                                     alert("Client IDs saved successfully.");
                                   } catch (err: any) {
                                     alert("Error saving IDs: " + err.message);
@@ -2347,13 +2526,23 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                         />
                         <Button
                           variant="secondary"
-                          disabled={!newAuthEmail.includes('@') || isAuthUpdating}
+                          disabled={!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(newAuthEmail.trim()) || isAuthUpdating}
                           onClick={async () => {
+                            if (isAuthUpdating) return;
+                            const trimmedEmail = newAuthEmail.trim().toLowerCase();
+                            if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmedEmail)) {
+                              alert("Please enter a valid email address.");
+                              return;
+                            }
                             setIsAuthUpdating(true);
                             try {
-                              await adminUpdateEmployeeEmail(managementTarget.employeeId!, newAuthEmail);
-                              setPaginatedData(prev => prev.map(e => e.id === managementTarget.id ? { ...e, email: newAuthEmail, linkedGoogleEmail: newAuthEmail } as any : e));
+                              await adminUpdateEmployeeEmail(managementTarget.employeeId!, trimmedEmail);
+                              setPaginatedData(prev => prev.map(e => e.id === managementTarget.id ? { ...e, email: trimmedEmail, linkedGoogleEmail: trimmedEmail } as any : e));
+                              setManagementTarget(prev => prev ? { ...prev, email: trimmedEmail, linkedGoogleEmail: trimmedEmail } as any : null);
+                              setNewAuthEmail('');
                               alert("Email updated across records.");
+                            } catch (err: any) {
+                              alert(`Failed to update login email: ${err?.message || 'Unknown error'}`);
                             } finally {
                               setIsAuthUpdating(false);
                             }
@@ -2379,7 +2568,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                   <h3 className="text-xl font-black text-purple-800 uppercase tracking-tight flex items-center"><UserMinus size={20} className="mr-2 text-purple-600" /> Relieve Employee</h3>
                   <p className="text-xs text-purple-500 font-bold mt-1">{managementTarget.applicantName || 'Personnel'}</p>
                 </div>
-                <button onClick={() => setIsRelieveModalOpen(false)} className="p-2 hover:bg-white rounded-full text-gray-400 hover:text-gray-600"><X size={20} /></button>
+                <button disabled={isRelieving} onClick={() => { if (!isRelieving) setIsRelieveModalOpen(false); }} className="p-2 hover:bg-white rounded-full text-gray-400 hover:text-gray-600 disabled:opacity-40"><X size={20} /></button>
               </div>
 
               <div className="p-6 space-y-4">
@@ -2409,15 +2598,27 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                 </div>
 
                 <div className="flex gap-3 pt-4">
-                  <Button variant="secondary" className="flex-1" onClick={() => setIsRelieveModalOpen(false)}>Cancel</Button>
-                  <Button variant="primary" className="flex-1 bg-purple-600 hover:bg-purple-700" disabled={!relieveDate} onClick={async () => {
-                    if (onRelieve && managementTarget.employeeId && relieveDate) {
-                      await onRelieve(managementTarget.employeeId, relieveDate, relieveReason);
-                      setPaginatedData(prev => prev.filter(emp => emp.id !== managementTarget.id));
-                      setIsRelieveModalOpen(false);
-                      setIsManagementModalOpen(false);
-                    }
-                  }}><UserMinus size={16} className="mr-2" /> Confirm Relieving</Button>
+                  <Button variant="secondary" className="flex-1" disabled={isRelieving} onClick={() => setIsRelieveModalOpen(false)}>Cancel</Button>
+                  <Button
+                    variant="primary"
+                    className="flex-1 bg-purple-600 hover:bg-purple-700"
+                    disabled={!canRelieve || isRelieving || !relieveDate}
+                    onClick={async () => {
+                      // H-38: Enforce RBAC, busy guard, and try/catch before closing modal
+                      if (!canRelieve || isRelieving || !onRelieve || !managementTarget.employeeId || !relieveDate) return;
+                      setIsRelieving(true);
+                      try {
+                        await onRelieve(managementTarget.employeeId, relieveDate, relieveReason);
+                        setPaginatedData(prev => prev.filter(emp => emp.id !== managementTarget.id));
+                        setIsRelieveModalOpen(false);
+                        setIsManagementModalOpen(false);
+                      } catch (err: any) {
+                        alert(`Failed to relieve employee: ${err?.message || 'Unknown error'}`);
+                      } finally {
+                        setIsRelieving(false);
+                      }
+                    }}
+                  ><UserMinus size={16} className="mr-2" /> {isRelieving ? 'Relieving...' : 'Confirm Relieving'}</Button>
                 </div>
               </div>
             </div>
@@ -2426,7 +2627,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
 
         {/* Rejoin Modal */}
         {isRejoinModalOpen && managementTarget && (
-          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
             <div className="bg-white rounded-xl p-6 max-w-lg w-full mx-4 shadow-2xl max-h-[90vh] overflow-y-auto">
               <div className="flex items-center gap-3 mb-4">
                 <div className="w-10 h-10 bg-green-100 rounded-full flex items-center justify-center">
@@ -2599,9 +2800,15 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                   <Button
                     variant="primary"
                     className="flex-1 bg-green-600 hover:bg-green-700"
-                    disabled={isRejoining || !rejoinDate || !rejoinSiteId || !rejoinDesignation}
+                    disabled={isRejoining || !rejoinDate || !rejoinSiteId || !rejoinDesignation || (isRehiring && !/^[A-Za-z0-9_-]{3,32}$/.test(rehireId.trim()))}
                     onClick={async () => {
                       if (isRejoining) return;
+                      // H-39: Validate rehireId when rehiring & handle errors gracefully so modal stays open
+                      const cleanRehireId = rehireId.trim().toUpperCase();
+                      if (isRehiring && !/^[A-Z0-9_-]{3,32}$/.test(cleanRehireId)) {
+                        alert('Please enter a valid new Employee ID (3–32 letters, numbers, hyphens, or underscores).');
+                        return;
+                      }
                       if (onRejoin && managementTarget.employeeId && rejoinDate && rejoinSiteId && rejoinDesignation) {
                         setIsRejoining(true);
                         try {
@@ -2611,7 +2818,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                             rejoinSiteId,
                             rejoinSubUnitId || undefined,
                             rejoinDesignation,
-                            isRehiring ? rehireId : undefined,
+                            isRehiring ? cleanRehireId : undefined,
                             isRehiring ? selectedFolders : []
                           );
                           setPaginatedData(prev => prev.filter(emp => emp.id !== managementTarget.id));
@@ -2620,6 +2827,8 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                           setIsRehiring(false);
                           setRehireId('');
                           setSelectedFolders([]);
+                        } catch (err) {
+                          console.error('Rejoin failed:', err);
                         } finally {
                           setIsRejoining(false);
                         }
@@ -2795,12 +3004,12 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
 
       {/* Promote Employee Modal */}
       {isPromoteModalOpen && promoteTarget && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in">
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-fade-in">
           <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-gray-100 overflow-hidden flex flex-col max-h-[90vh]">
             {/* Header */}
             <div className="p-5 bg-gradient-to-r from-blue-600 to-indigo-700 text-white flex justify-between items-center">
               <div className="flex items-center gap-3">
-                <div className="p-2.5 bg-white/10 rounded-xl backdrop-blur-xs">
+                <div className="p-2.5 bg-white/10 rounded-xl backdrop-blur-sm">
                   <Award size={22} className="text-white" />
                 </div>
                 <div>
@@ -2811,7 +3020,8 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                 </div>
               </div>
               <button
-                onClick={() => setIsPromoteModalOpen(false)}
+                disabled={isPromoting}
+                onClick={() => { if (!isPromoting) setIsPromoteModalOpen(false); }}
                 className="p-1.5 hover:bg-white/10 rounded-lg text-white/80 hover:text-white transition-colors"
               >
                 <X size={18} />
@@ -2909,7 +3119,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                   onChange={(e) => setPromoteRemarks(e.target.value)}
                   rows={2}
                   placeholder="e.g. Promoted in recognition of leadership during corporate audit..."
-                  className="w-full p-2.5 text-xs border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-hidden resize-none"
+                  className="w-full p-2.5 text-xs border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none resize-none"
                 />
               </div>
             </div>
@@ -2929,8 +3139,8 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => setIsPromoteModalOpen(false)}
                   disabled={isPromoting}
+                  onClick={() => { if (!isPromoting) setIsPromoteModalOpen(false); }}
                 >
                   Cancel
                 </Button>

@@ -56,14 +56,14 @@ const CareersPage: React.FC = () => {
 
     if (loading) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-slate-50">
+            <div className="min-h-screen-safe flex items-center justify-center bg-slate-50">
                 <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
             </div>
         );
     }
 
     return (
-        <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+        <div className="min-h-screen-safe bg-slate-50 flex flex-col font-sans">
             <SEOHead
                 title="Security Guard Jobs & Careers | Unique Delta Force"
                 description="Join Unique Delta Force Pvt Ltd. Explore active security officer, supervisor, and facility manager job vacancies with attractive benefits."
@@ -93,7 +93,7 @@ const CareersPage: React.FC = () => {
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 mt-8">
                     {/* Left Column: Pitch & Benefits */}
                     <div className="lg:col-span-5 space-y-6">
-                        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
+                        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
                             <h2 className="text-lg font-bold text-gray-900 mb-4 border-b pb-3">Why Join Unique Delta Force?</h2>
                             <p className="text-slate-600 text-sm leading-relaxed mb-6">
                                 {config?.careersPitch || 'At Unique Delta Force, we believe our officers are our core strength. We provide regular training, career advancement tracks, competitive salaries paid strictly by the 7th of every month, and fully compliant PF and ESI medical coverage.'}
@@ -113,7 +113,7 @@ const CareersPage: React.FC = () => {
                     </div>
 
                     {/* Right Column: Open Positions */}
-                    <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-xs">
+                    <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-sm">
                         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6 pb-4 border-b">
                             <div>
                                 <h2 className="text-xl font-bold text-gray-900">Current Job Openings</h2>
@@ -199,7 +199,7 @@ const CareersPage: React.FC = () => {
                                                         </div>
                                                         <button
                                                             onClick={() => handleApply(v)}
-                                                            className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-4 py-1.5 rounded-lg text-xs transition-colors flex items-center shadow-xs"
+                                                            className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-4 py-1.5 rounded-lg text-xs transition-colors flex items-center shadow-sm"
                                                         >
                                                             Apply Now <ChevronRight size={14} className="ml-1" />
                                                         </button>

@@ -78,7 +78,7 @@ const EmployeeProfileView: React.FC<EmployeeProfileViewProps> = ({
           <span className="text-[10px] uppercase font-bold text-gray-400 tracking-wider flex items-center justify-between gap-1 truncate">
             <span>{field.label}</span>
             {isFieldPending && (
-              <span className="text-[9px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-xs uppercase tracking-tight shrink-0">
+              <span className="text-[9px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-sm uppercase tracking-tight shrink-0">
                 Pending
               </span>
             )}
@@ -101,7 +101,7 @@ const EmployeeProfileView: React.FC<EmployeeProfileViewProps> = ({
           <span className="text-[10px] uppercase font-bold text-gray-400 tracking-wider flex items-center justify-between gap-1 truncate">
             <span>{field.label}</span>
             {isFieldPending && (
-              <span className="text-[9px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-xs uppercase tracking-tight shrink-0">
+              <span className="text-[9px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-sm uppercase tracking-tight shrink-0">
                 Pending Correction
               </span>
             )}
@@ -141,7 +141,7 @@ const EmployeeProfileView: React.FC<EmployeeProfileViewProps> = ({
           <span className="text-[10px] uppercase font-bold text-gray-400 tracking-wider flex items-center justify-between gap-1 truncate">
             <span>{field.label}</span>
             {isFieldPending && (
-              <span className="text-[9px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-xs uppercase tracking-tight shrink-0">
+              <span className="text-[9px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-sm uppercase tracking-tight shrink-0">
                 Pending
               </span>
             )}
@@ -164,7 +164,7 @@ const EmployeeProfileView: React.FC<EmployeeProfileViewProps> = ({
           <span className="text-[10px] uppercase font-bold text-gray-400 tracking-wider flex items-center justify-between gap-1 truncate">
             <span>{field.label}</span>
             {isFieldPending && (
-              <span className="text-[9px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-xs uppercase tracking-tight shrink-0">
+              <span className="text-[9px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-sm uppercase tracking-tight shrink-0">
                 Pending
               </span>
             )}
@@ -186,7 +186,7 @@ const EmployeeProfileView: React.FC<EmployeeProfileViewProps> = ({
         <span className="flex items-center gap-2">
           <span>{String(val)}</span>
           {isFieldPending && (
-            <span className="text-[9px] font-black uppercase text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-xs tracking-tight shrink-0">
+            <span className="text-[9px] font-black uppercase text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-sm tracking-tight shrink-0">
               Needs Correction
             </span>
           )}
@@ -205,7 +205,7 @@ const EmployeeProfileView: React.FC<EmployeeProfileViewProps> = ({
           <span className="text-[10px] uppercase font-bold text-gray-400 tracking-wider flex items-center justify-between gap-1 break-words">
             <span>{field.label}</span>
             {isFieldPending && (
-              <span className="text-[9px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-xs uppercase tracking-tight shrink-0">
+              <span className="text-[9px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-sm uppercase tracking-tight shrink-0">
                 Pending
               </span>
             )}
@@ -227,7 +227,7 @@ const EmployeeProfileView: React.FC<EmployeeProfileViewProps> = ({
             <span className="text-[10px] uppercase font-bold text-gray-400 tracking-wider flex items-center justify-between gap-1 break-words">
               <span>{field.label}</span>
               {isFieldPending && (
-                <span className="text-[9px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-xs uppercase tracking-tight shrink-0">
+                <span className="text-[9px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-sm uppercase tracking-tight shrink-0">
                   Pending
                 </span>
               )}
@@ -243,7 +243,7 @@ const EmployeeProfileView: React.FC<EmployeeProfileViewProps> = ({
             <span className="text-[10px] uppercase font-bold text-gray-400 tracking-wider flex items-center justify-between gap-1 break-words">
               <span>{field.label}</span>
               {isFieldPending && (
-                <span className="text-[9px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-xs uppercase tracking-tight shrink-0">
+                <span className="text-[9px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded shadow-sm uppercase tracking-tight shrink-0">
                   Pending
                 </span>
               )}
@@ -428,7 +428,7 @@ const EmployeeProfileView: React.FC<EmployeeProfileViewProps> = ({
       </div>
 
       {isIncompleteProfile && (
-        <div className="bg-gradient-to-r from-amber-50 to-orange-50 border-2 border-amber-200/80 rounded-2xl p-5 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+        <div className="bg-gradient-to-r from-amber-50 to-orange-50 border-2 border-amber-200/80 rounded-2xl p-5 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5">
             <div className="p-2.5 bg-amber-100 text-amber-700 rounded-xl shrink-0 mt-0.5 md:mt-0">
               <AlertTriangle size={22} className="animate-pulse" />
@@ -460,7 +460,7 @@ const EmployeeProfileView: React.FC<EmployeeProfileViewProps> = ({
                       if (f) { fieldLabel = f.label; break; }
                     }
                     return (
-                      <span key={fId} className="px-2 py-0.5 bg-white border border-amber-300 text-amber-800 rounded text-[11px] font-semibold shadow-2xs">
+                      <span key={fId} className="px-2 py-0.5 bg-white border border-amber-300 text-amber-800 rounded text-[11px] font-semibold shadow-sm">
                         {fieldLabel}
                       </span>
                     );

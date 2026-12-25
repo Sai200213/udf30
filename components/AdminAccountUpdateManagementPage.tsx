@@ -72,6 +72,7 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
   };
 
   const closeDetailsModal = () => {
+    if (isProcessingAction) return;
     setIsModalOpen(false);
     setSelectedRequest(null);
     setAdminComments('');
@@ -137,19 +138,30 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
     <div className="p-0">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex gap-2">
-          {['ALL', RequestStatus.PENDING, RequestStatus.APPROVED, RequestStatus.REJECTED].map(s => (
-            <Button
-              key={s}
-              variant={filterStatus === s ? 'primary' : 'secondary'}
-              size="sm"
-              onClick={() => setFilterStatus(s as any)}
-            >
-              {s === 'ALL' ? 'Total' : s} ({s === 'ALL' ? allRequests.length : allRequests.filter(r => r.status === s).length})
-              {(s === RequestStatus.APPROVED || s === RequestStatus.REJECTED || s === 'ALL') && filterStatus === s && isLoadingHistorical && (
-                <Loader2 size={12} className="ml-1 animate-spin" />
-              )}
-            </Button>
-          ))}
+          {['ALL', RequestStatus.PENDING, RequestStatus.APPROVED, RequestStatus.REJECTED].map(s => {
+            const pendingCount = (accountUpdateRequests || []).filter(r => r.status === RequestStatus.PENDING).length;
+            const activeCount = s === 'ALL' ? allRequests.length : allRequests.filter(r => r.status === s).length;
+            const label = s === 'ALL' ? 'Total' : s;
+            const showCount = s === RequestStatus.PENDING || (filterStatus === s && !isLoadingHistorical);
+            const countText = s === RequestStatus.PENDING
+              ? ` (${pendingCount})`
+              : showCount
+                ? ` (${activeCount}${historicalHasMore ? '+' : ''})`
+                : '';
+            return (
+              <Button
+                key={s}
+                variant={filterStatus === s ? 'primary' : 'secondary'}
+                size="sm"
+                onClick={() => setFilterStatus(s as any)}
+              >
+                {label}{countText}
+                {s !== RequestStatus.PENDING && filterStatus === s && isLoadingHistorical && (
+                  <Loader2 size={12} className="ml-1 animate-spin" />
+                )}
+              </Button>
+            );
+          })}
         </div>
         {allowedSiteIds !== undefined && !isSuperAdmin && (
           <div className="bg-blue-50 border border-blue-200 text-blue-700 px-3 py-1.5 rounded-md text-xs font-bold flex items-center">
@@ -158,7 +170,42 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
         )}
       </div>
 
-      <div className="bg-white shadow-md rounded-lg overflow-x-auto border border-gray-200">
+      {/* Mobile Card List (M-52) */}
+      <div className="block md:hidden space-y-3">
+        {filteredRequests.length === 0 ? (
+          <div className="bg-white rounded-xl border border-gray-200 px-4 py-10 text-center text-gray-400 italic shadow-sm">
+            No updates to display.
+          </div>
+        ) : filteredRequests.map(req => {
+          const site = sites.find(s => s.id === req.siteId);
+          const effectiveLevel = getEffectiveApprovalLevel(req.currentLevel, site, config, staffUsers, roles);
+          const lvlConfig = config?.levels.find(l => l.level === effectiveLevel);
+          const rName = roles?.find(r => r.id === lvlConfig?.roleId)?.name || `Role ${lvlConfig?.roleId || ''}`;
+          return (
+            <div key={req.id} className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-gray-900 break-words">{req.employeeName}</div>
+                  <div className="text-xs text-gray-600 mt-0.5">{req.fieldLabel}</div>
+                </div>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase shrink-0 ${req.status === RequestStatus.APPROVED ? 'bg-green-100 text-green-700' :
+                  req.status === RequestStatus.REJECTED ? 'bg-red-100 text-red-700' : 'bg-yellow-100 text-yellow-700'
+                  }`}>
+                  {req.status}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-100">
+                <span className="text-xs text-gray-500">Level {effectiveLevel}: {rName}</span>
+                <Button variant="ghost" size="sm" onClick={() => openDetailsModal(req)}>
+                  <Eye size={16} className="mr-1" /> View
+                </Button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="hidden md:block bg-white shadow-md rounded-lg overflow-x-auto border border-gray-200">
         <table className="min-w-full divide-y divide-gray-200">
           <thead className="bg-gray-50">
             <tr>

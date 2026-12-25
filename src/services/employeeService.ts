@@ -1420,8 +1420,11 @@ export const getPaginatedEmployees = async (
         constraints.push(where("isBlocked", "==", true));
         constraints.push(where("isActive", "==", true));
     } else if (viewMode === 'RECYCLE_BIN') {
-        constraints.push(where("deletedAt", ">=", "0")); // Assumes ISO date string
-        constraints.push(orderBy("deletedAt", "desc"));
+        // H-18: Avoid dual-field inequality error when searching on a different field (searchPath)
+        if (!searchTerm || searchTerm.trim() === '') {
+            constraints.push(where("deletedAt", ">=", "0")); // Assumes ISO date string
+            constraints.push(orderBy("deletedAt", "desc"));
+        }
     }
 
     // Apply site scoping filter if restricted (Firestore supports up to 30 values per array-contains-any/in query)
@@ -2988,6 +2991,7 @@ export const assignToSite = async (
 
     await updateDoc(empRef, updates);
     await logSystemAction('CREATE', 'EMPLOYEES', `Assigned employee ${empData.applicantName || (empData as any).employeeName || employeeId} (${employeeId}) to site ${updates.siteName || assignment.siteId} as ${assignment.type}`);
+    return newAssignment;
 };
 
 export interface PromoteEmployeeParams {

@@ -83,10 +83,13 @@ const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
         }
 
         setIsUploading(true);
+        const prevPhotoURL = photoURL;
+        let uploadedURL: string | null = null;
         try {
             const targetCollection = (collection === 'staffUsers' || collection === 'staff') ? 'staff_accounts' : collection;
-            const downloadURL = await uploadProfilePhoto(userId, file, targetCollection === 'staff_accounts' ? 'staff_accounts' : 'employees', photoURL);
-            setPhotoURL(downloadURL);
+            // H-59: Do not delete previous photo or update displayed avatar until Firestore confirms save
+            const downloadURL = await uploadProfilePhoto(userId, file, targetCollection === 'staff_accounts' ? 'staff_accounts' : 'employees', undefined);
+            uploadedURL = downloadURL;
 
             // Update Firestore (UDF-AUD-15, UDF-AUD-116)
             if (targetCollection === 'employees') {
@@ -121,7 +124,7 @@ const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
                     if (!qSnap.empty) {
                         await updateDoc(qSnap.docs[0].ref, { profilePhotoURL: downloadURL });
                     } else {
-                        console.warn(`[ProfileAvatar] No staff_accounts doc found for "${userId}"; skipping stub creation.`);
+                        throw new Error('Staff account document not found.');
                     }
                 }
             } else {
@@ -130,9 +133,18 @@ const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
                 });
             }
 
+            setPhotoURL(downloadURL);
             onPhotoUpdated?.(downloadURL);
         } catch (error) {
             console.error('Failed to upload profile photo:', error);
+            // H-59: Roll back avatar UI & clean up orphan upload if Firestore update failed
+            setPhotoURL(prevPhotoURL);
+            if (uploadedURL && uploadedURL !== prevPhotoURL) {
+                try {
+                    const { deleteStorageFile } = await import('../src/services/storageService');
+                    await deleteStorageFile(uploadedURL).catch(() => {});
+                } catch {}
+            }
             alert('Failed to upload photo. Please try again.');
         } finally {
             setIsUploading(false);

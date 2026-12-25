@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { getWebsiteConfig, updateWebsiteConfig, WebsiteServiceData } from '../src/services/websiteService';
 import { getBlogPosts, createBlogPost, updateBlogPost, deleteBlogPost, BlogPost } from '../src/services/blogService';
 import { uploadFile } from '../src/services/storageService';
@@ -25,6 +25,20 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
     const { user: authUser } = useAuth();
     const [activeTab, setActiveTab] = useState<'blogs' | 'about_services' | 'contact_careers' | 'attendance' | 'quizzes' | 'rewards_rules' | 'usage_billing'>('blogs');
     const [webConfig, setWebConfig] = useState<WebsiteServiceData | null>(null);
+    const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+    const scheduleTimer = (fn: () => void, ms: number) => {
+        const t = setTimeout(() => {
+            timersRef.current.delete(t);
+            fn();
+        }, ms);
+        timersRef.current.add(t);
+    };
+    useEffect(() => {
+        return () => {
+            timersRef.current.forEach(clearTimeout);
+            timersRef.current.clear();
+        };
+    }, []);
 
     const hasPerm = (p: Permission): boolean => {
         if (isSuperAdmin) return true;
@@ -34,6 +48,8 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
         return Boolean(userRole?.permissions?.includes(p));
     };
     const hasWebsiteManagePerm = isSuperAdmin || hasPerm(Permission.MANAGE_SYSTEM);
+    // H-28: Align Quizzes & Rewards tabs with firestore.rules (GAMIFICATION_MANAGE)
+    const hasGamificationManagePerm = hasWebsiteManagePerm || hasPerm(Permission.GAMIFICATION_MANAGE);
 
     // Usage & Billing States
     const [metrics, setMetrics] = useState<any>(null);
@@ -69,7 +85,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
             setCachedConfig('portal_config', nextCfg as any);
             await logSystemAction('UPDATE', 'SETTINGS', `Updated portal configuration safeguard "${field}"`).catch(() => {});
             setMessage('Safeguard configuration updated successfully.');
-            setTimeout(() => setMessage(''), 3000);
+            scheduleTimer(() => setMessage(''), 3000);
         } catch (err: any) {
             console.error("Failed to update config field:", err);
             setMessage(`Failed to save config: ${err.message}`);
@@ -97,6 +113,8 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
     }, [activeTab]);
 
     const handleSaveCaps = async () => {
+        // M-40: Early busy-return guard
+        if (savingCaps) return;
         if (!hasWebsiteManagePerm) {
             setMessage('Permission denied: System Management permission required.');
             return;
@@ -117,7 +135,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
             setCachedConfig('portal_config', nextCfg as any);
             await logSystemAction('UPDATE', 'SETTINGS', 'Updated portal circuit-breaker caps').catch(() => {});
             setMessage('Safeguard caps saved successfully.');
-            setTimeout(() => setMessage(''), 3000);
+            scheduleTimer(() => setMessage(''), 3000);
         } catch (err: any) {
             console.error("Failed to save caps:", err);
             setMessage(`Failed to save caps: ${err.message}`);
@@ -277,8 +295,9 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
 
     const handleSaveQuiz = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!hasWebsiteManagePerm) {
-            setMessage('Permission denied: System Management permission required.');
+        if (saving) return;
+        if (!hasGamificationManagePerm) {
+            setMessage('Permission denied: Gamification or System Management permission required.');
             return;
         }
         setSaving(true);
@@ -314,7 +333,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
             setMessage('Quiz question saved successfully!');
             await loadQuizzes();
             setIsQuizModalOpen(false);
-            setTimeout(() => setMessage(''), 3000);
+            scheduleTimer(() => setMessage(''), 3000);
         } catch (err: any) {
             console.error("Failed to save quiz:", err);
             setMessage(`Failed to save quiz question: ${err?.message || 'Error'}`);
@@ -324,27 +343,36 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
     };
 
     const handleDeleteQuiz = async (id: string) => {
-        if (!hasWebsiteManagePerm) {
-            setMessage('Permission denied: System Management permission required.');
+        if (saving) return;
+        if (!hasGamificationManagePerm) {
+            setMessage('Permission denied: Gamification or System Management permission required.');
             return;
         }
         if (!window.confirm("Are you sure you want to delete this safety quiz question?")) return;
+        setSaving(true);
         try {
-            await deleteDoc(doc(db, 'safety_quizzes', id));
-            await deleteDoc(doc(db, 'safety_quiz_answers', id)).catch(() => {});
+            // H-29: Atomically delete quiz and its answer key and surface errors
+            const batch = writeBatch(db);
+            batch.delete(doc(db, 'safety_quizzes', id));
+            batch.delete(doc(db, 'safety_quiz_answers', id));
+            await batch.commit();
             await logSystemAction('DELETE', 'SYSTEM', `Deleted safety quiz question ${id}`).catch(() => {});
             setMessage('Quiz question deleted successfully.');
             await loadQuizzes();
-            setTimeout(() => setMessage(''), 3000);
-        } catch (err) {
+            scheduleTimer(() => setMessage(''), 3000);
+        } catch (err: any) {
             console.error("Failed to delete quiz:", err);
+            setMessage(`Failed to delete quiz question: ${err?.message || 'Error'}`);
+        } finally {
+            setSaving(false);
         }
     };
 
     const handleSaveRules = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!hasWebsiteManagePerm) {
-            setMessage('Permission denied: System Management permission required.');
+        if (saving) return;
+        if (!hasGamificationManagePerm) {
+            setMessage('Permission denied: Gamification or System Management permission required.');
             return;
         }
         // #567: Validate finite non-negative integer points & reward costs, and save with { merge: true }
@@ -379,7 +407,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
             }, { merge: true });
             await logSystemAction('UPDATE', 'SETTINGS', 'Updated gamification points rules and rewards catalog').catch(() => {});
             setMessage('Rules and rewards config saved successfully!');
-            setTimeout(() => setMessage(''), 3000);
+            scheduleTimer(() => setMessage(''), 3000);
         } catch (err: any) {
             console.error("Failed to save point rules:", err);
             setMessage(`Failed to save rules: ${err?.message || 'Error'}`);
@@ -398,7 +426,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
 
     // Save Website Configuration (About, Services, Contact, Careers)
     const handleSaveConfig = async () => {
-        if (!webConfig) return;
+        if (!webConfig || saving) return;
         if (!hasWebsiteManagePerm) {
             setMessage('Permission denied: System Management permission required.');
             return;
@@ -409,7 +437,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
             await updateWebsiteConfig(webConfig);
             await logSystemAction('UPDATE', 'SETTINGS', 'Updated public website configuration').catch(() => {});
             setMessage('Website settings updated successfully!');
-            setTimeout(() => setMessage(''), 3000);
+            scheduleTimer(() => setMessage(''), 3000);
         } catch (err) {
             console.error(err);
             setMessage('Failed to update settings.');
@@ -457,6 +485,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
     // Save Blog Post (Create or Update)
     const handleSaveBlog = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (saving) return;
         if (!hasWebsiteManagePerm) {
             setMessage('Permission denied: System Management permission required.');
             return;
@@ -488,7 +517,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
             
             setIsBlogModalOpen(false);
             await loadData();
-            setTimeout(() => setMessage(''), 3000);
+            scheduleTimer(() => setMessage(''), 3000);
         } catch (err) {
             console.error(err);
             setMessage('Failed to save blog post.');
@@ -510,7 +539,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
             await logSystemAction('DELETE', 'SYSTEM', `Deleted blog post "${post.title}" (${post.id})`).catch(() => {});
             setMessage('Blog post and associated picture deleted successfully.');
             await loadData();
-            setTimeout(() => setMessage(''), 3000);
+            scheduleTimer(() => setMessage(''), 3000);
         } catch (err) {
             console.error(err);
             setMessage('Failed to delete blog post.');
@@ -534,7 +563,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
         const newContent = currentContent.substring(0, start) + textToInsert + currentContent.substring(end);
         setBlogContent(newContent);
 
-        setTimeout(() => {
+        scheduleTimer(() => {
             textarea.focus();
             textarea.setSelectionRange(start + textToInsert.length, start + textToInsert.length);
         }, 10);
@@ -557,7 +586,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
         const newContent = currentContent.substring(0, start) + textToInsert + currentContent.substring(end);
         setBlogContent(newContent);
 
-        setTimeout(() => {
+        scheduleTimer(() => {
             textarea.focus();
             textarea.setSelectionRange(start + openTag.length, start + openTag.length + (selectedText || 'text').length);
         }, 10);
@@ -628,7 +657,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
         <div className="space-y-6 font-sans">
             {/* Top Status Notification Banner */}
             {message && (
-                <div className={`p-4 rounded-2xl text-sm font-bold flex items-center gap-2 shadow-xs transition-all ${
+                <div className={`p-4 rounded-2xl text-sm font-bold flex items-center gap-2 shadow-sm transition-all ${
                     message.includes('success') || message.includes('published') || message.includes('deleted')
                         ? 'bg-green-50 text-green-800 border border-green-200'
                         : 'bg-red-50 text-red-800 border border-red-200'
@@ -639,7 +668,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
             )}
 
             {/* Layout Header */}
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white p-6 border rounded-2xl shadow-2xs">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white p-6 border rounded-2xl shadow-sm">
                 <div>
                     <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2">
                         <Globe className="text-blue-600 h-5 w-5" /> Website Content & Blogs Manager
@@ -721,7 +750,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
 
             {/* Tab 1: Blogs posts management */}
             {activeTab === 'blogs' && (
-                <div className="bg-white border rounded-2xl p-6 shadow-2xs">
+                <div className="bg-white border rounded-2xl p-6 shadow-sm">
                     <div className="flex justify-between items-center mb-6">
                         <div>
                             <h3 className="text-base font-bold text-slate-800">Public Blog Posts</h3>
@@ -735,7 +764,31 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                         </button>
                     </div>
 
-                    <div className="overflow-x-auto">
+                    {/* Mobile Card List (M-52) */}
+                    <div className="block md:hidden space-y-2.5">
+                        {posts.length === 0 ? (
+                            <div className="p-8 text-center text-slate-400 text-xs">No blog posts found.</div>
+                        ) : (
+                            posts.map(post => (
+                                <div key={post.id} className="border border-slate-200 rounded-xl p-3.5 space-y-2 text-xs">
+                                    <div className="font-bold text-slate-900 break-words">{post.title}</div>
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <span className="bg-blue-50 text-blue-700 font-bold px-2 py-0.5 rounded-md text-[10px]">{post.category}</span>
+                                            <span className="text-slate-500 font-semibold">{post.date}</span>
+                                            <span className="text-slate-400">{post.readTime}</span>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            <button onClick={() => handleEditBlogClick(post)} className="p-1 text-slate-400 hover:text-blue-600" title="Edit Post"><Edit size={16} /></button>
+                                            <button onClick={() => handleDeleteBlogClick(post)} className="p-1 text-slate-400 hover:text-red-500" title="Delete Post"><Trash size={16} /></button>
+                                        </div>
+                                    </div>
+                                </div>
+                            ))
+                        )}
+                    </div>
+
+                    <div className="hidden md:block overflow-x-auto">
                         <table className="min-w-full text-left text-xs border-collapse">
                             <thead>
                                 <tr className="border-b bg-slate-50 text-slate-500 font-bold uppercase tracking-wider">
@@ -791,7 +844,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
             {activeTab === 'about_services' && webConfig && (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     {/* About Us Card */}
-                    <div className="bg-white border rounded-2xl p-6 shadow-2xs space-y-4">
+                    <div className="bg-white border rounded-2xl p-6 shadow-sm space-y-4">
                         <h3 className="text-base font-bold text-slate-800 border-b pb-2 mb-2 flex items-center gap-1.5">
                             <BookOpen size={16} className="text-blue-600" /> About Company Text
                         </h3>
@@ -845,7 +898,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                     </div>
 
                     {/* Security Services Card */}
-                    <div className="bg-white border rounded-2xl p-6 shadow-2xs space-y-4">
+                    <div className="bg-white border rounded-2xl p-6 shadow-sm space-y-4">
                         <div className="flex justify-between items-center border-b pb-2 mb-2">
                             <h3 className="text-base font-bold text-slate-800 flex items-center gap-1.5">
                                 <Shield size={16} className="text-blue-600" /> Dynamic Services List
@@ -860,7 +913,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
 
                         <div className="space-y-4 max-h-[450px] overflow-y-auto pr-2">
                             {webConfig.services.map((srv, idx) => (
-                                <div key={srv.id} className="border border-slate-150 rounded-xl p-4 bg-slate-50/50 space-y-3 relative">
+                                <div key={srv.id} className="border border-slate-100 rounded-xl p-4 bg-slate-50/50 space-y-3 relative">
                                     <button
                                         onClick={() => handleRemoveService(idx)}
                                         className="absolute top-2 right-2 text-slate-400 hover:text-red-500 text-xs"
@@ -913,7 +966,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
             {activeTab === 'contact_careers' && webConfig && (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     {/* Contact Details Card */}
-                    <div className="bg-white border rounded-2xl p-6 shadow-2xs space-y-4">
+                    <div className="bg-white border rounded-2xl p-6 shadow-sm space-y-4">
                         <h3 className="text-base font-bold text-slate-800 border-b pb-2 mb-2 flex items-center gap-1.5">
                             <MapPin size={16} className="text-blue-600" /> Contact Coordinates
                         </h3>
@@ -977,7 +1030,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                     </div>
 
                     {/* Careers Page Text Details */}
-                    <div className="bg-white border rounded-2xl p-6 shadow-2xs space-y-4">
+                    <div className="bg-white border rounded-2xl p-6 shadow-sm space-y-4">
                         <h3 className="text-base font-bold text-slate-800 border-b pb-2 mb-2 flex items-center gap-1.5">
                             <PlusCircle size={16} className="text-blue-600" /> Careers Pitch & Benefits
                         </h3>
@@ -1048,7 +1101,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
 
             {/* Attendance Logs */}
             {activeTab === 'attendance' && (
-                <div className="bg-white border rounded-2xl p-6 shadow-2xs">
+                <div className="bg-white border rounded-2xl p-6 shadow-sm">
                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
                         <div>
                             <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
@@ -1073,7 +1126,35 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                         </div>
                     </div>
 
-                    <div className="overflow-x-auto">
+                    {/* Mobile Card List (M-52) */}
+                    <div className="block md:hidden space-y-2.5">
+                        {attendanceRecords.length === 0 ? (
+                            <div className="p-8 text-center text-slate-400 text-xs">No attendance logs found.</div>
+                        ) : (
+                            attendanceRecords
+                                .filter(r => {
+                                    const matchesSearch = !searchQuery ||
+                                        r.userName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                                        r.userId?.toLowerCase().includes(searchQuery.toLowerCase());
+                                    const matchesDate = !dateFilter || r.date === dateFilter;
+                                    return matchesSearch && matchesDate;
+                                })
+                                .map((r) => (
+                                    <div key={r.id} className="border border-slate-200 rounded-xl p-3.5 space-y-1.5 text-xs">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="font-bold text-slate-800 break-words">{r.userName || 'Employee'} ({r.userId})</span>
+                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${r.status === 'P' ? 'bg-emerald-50 text-emerald-700' : r.status === 'W/O' ? 'bg-blue-50 text-blue-700' : 'bg-red-50 text-red-700'}`}>
+                                                {r.status === 'P' ? 'Present' : r.status === 'W/O' ? 'Weekly Off' : 'Absent'}
+                                            </span>
+                                        </div>
+                                        <div className="text-slate-500 font-semibold">{r.date}</div>
+                                        {r.idea && <div className="text-slate-600 italic">{r.idea}</div>}
+                                    </div>
+                                ))
+                        )}
+                    </div>
+
+                    <div className="hidden md:block overflow-x-auto">
                         <table className="min-w-full text-left text-xs border-collapse">
                             <thead>
                                 <tr className="border-b bg-slate-50 text-slate-500 font-bold uppercase tracking-wider">
@@ -1109,7 +1190,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                                         {r.status === 'P' ? 'Present' : r.status === 'W/O' ? 'Weekly Off' : 'Absent'}
                                                     </span>
                                                 </td>
-                                                <td className="p-3 text-slate-650 font-semibold italic">{r.idea || '-'}</td>
+                                                <td className="p-3 text-slate-600 font-semibold italic">{r.idea || '-'}</td>
                                             </tr>
                                         ))
                                 )}
@@ -1121,7 +1202,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
 
             {/* Tab 6: Safety Quizzes */}
             {activeTab === 'quizzes' && (
-                <div className="bg-white border rounded-2xl p-6 shadow-2xs">
+                <div className="bg-white border rounded-2xl p-6 shadow-sm">
                     <div className="flex justify-between items-center mb-6">
                         <div>
                             <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
@@ -1146,7 +1227,47 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                         </button>
                     </div>
 
-                    <div className="overflow-x-auto">
+                    {/* Mobile Card List (M-52) */}
+                    <div className="block md:hidden space-y-2.5">
+                        {quizzes.length === 0 ? (
+                            <div className="p-8 text-center text-slate-400 text-xs">No custom quiz questions found. Displaying system default question.</div>
+                        ) : (
+                            quizzes.map((q) => (
+                                <div key={q.id} className="border border-slate-200 rounded-xl p-3.5 space-y-2 text-xs">
+                                    <div className="font-bold text-slate-800 break-words">{q.question}</div>
+                                    <div className="space-y-0.5 text-slate-500">
+                                        <div>A. {q.optionA}</div>
+                                        <div>B. {q.optionB}</div>
+                                        <div>C. {q.optionC}</div>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+                                        <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-md font-extrabold text-[10px]">Option {q.correctAnswer}</span>
+                                        <div className="flex items-center gap-2">
+                                            <button
+                                                onClick={() => {
+                                                    setEditingQuiz(q);
+                                                    setQuizQuestionText(q.question);
+                                                    setOptionA(q.optionA);
+                                                    setOptionB(q.optionB);
+                                                    setOptionC(q.optionC);
+                                                    setCorrectAnswer(q.correctAnswer);
+                                                    setQuizExplanation(q.explanation || '');
+                                                    setIsQuizModalOpen(true);
+                                                }}
+                                                className="p-1 text-slate-400 hover:text-blue-600"
+                                                title="Edit Quiz"
+                                            >
+                                                <Edit size={16} />
+                                            </button>
+                                            <button onClick={() => handleDeleteQuiz(q.id)} className="p-1 text-slate-400 hover:text-red-500" title="Delete Quiz"><Trash size={16} /></button>
+                                        </div>
+                                    </div>
+                                </div>
+                            ))
+                        )}
+                    </div>
+
+                    <div className="hidden md:block overflow-x-auto">
                         <table className="min-w-full text-left text-xs border-collapse">
                             <thead>
                                 <tr className="border-b bg-slate-50 text-slate-500 font-bold uppercase tracking-wider">
@@ -1166,7 +1287,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                 ) : (
                                     quizzes.map((q) => (
                                         <tr key={q.id} className="border-b hover:bg-slate-50/50">
-                                            <td className="p-3 font-bold text-slate-850 max-w-sm">
+                                            <td className="p-3 font-bold text-slate-800 max-w-sm">
                                                 <div>{q.question}</div>
                                                 <div className="text-[10px] text-slate-400 font-semibold italic mt-1">{q.explanation}</div>
                                             </td>
@@ -1216,7 +1337,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
 
             {/* Tab 7: Gamification Rules */}
             {activeTab === 'rewards_rules' && (
-                <div className="bg-white border rounded-2xl p-6 shadow-2xs">
+                <div className="bg-white border rounded-2xl p-6 shadow-sm">
                     <form onSubmit={handleSaveRules} className="space-y-6">
                         <div className="border-b pb-3 flex justify-between items-center">
                             <div>
@@ -1300,7 +1421,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                 </h4>
                                 <div className="space-y-3">
                                     {rulesRewards.map((reward) => (
-                                        <div key={reward.id} className="space-y-1 bg-white p-3 border rounded-xl shadow-2xs">
+                                        <div key={reward.id} className="space-y-1 bg-white p-3 border rounded-xl shadow-sm">
                                             <div className="flex justify-between items-center">
                                                 <input
                                                     type="text"
@@ -1331,7 +1452,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
             )}
 
             {activeTab === 'usage_billing' && isSuperAdmin && (
-                <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-xs space-y-6">
+                <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-sm space-y-6">
                     <div className="flex justify-between items-center border-b pb-4">
                         <div>
                             <h2 className="text-base font-extrabold text-slate-800 flex items-center gap-2">
@@ -1346,7 +1467,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                             type="button"
                             onClick={fetchMetrics}
                             disabled={loadingMetrics}
-                            className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold bg-slate-50 border rounded-xl hover:bg-slate-100 transition-colors shadow-2xs"
+                            className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold bg-slate-50 border rounded-xl hover:bg-slate-100 transition-colors shadow-sm"
                         >
                             <RefreshCw size={12} className={loadingMetrics ? "animate-spin" : ""} />
                             {loadingMetrics ? 'Refreshing...' : 'Refresh Metrics'}
@@ -1359,7 +1480,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                             <span className="text-xl">🚨</span>
                             <div>
                                 <p className="uppercase tracking-wider text-[10px]">Active Status: Locked</p>
-                                <p className="font-semibold text-red-650">The database is manually LOCKED. All guest and employee requests are blocked.</p>
+                                <p className="font-semibold text-red-600">The database is manually LOCKED. All guest and employee requests are blocked.</p>
                             </div>
                         </div>
                     )}
@@ -1368,7 +1489,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                             <span className="text-xl">⚠️</span>
                             <div>
                                 <p className="uppercase tracking-wider text-[10px]">Active Status: Read-Only</p>
-                                <p className="font-semibold text-amber-650">The database is in READ-ONLY mode. Modifications are blocked.</p>
+                                <p className="font-semibold text-amber-600">The database is in READ-ONLY mode. Modifications are blocked.</p>
                             </div>
                         </div>
                     )}
@@ -1377,7 +1498,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                         
                         {/* CARD 1: Firestore Operations */}
-                        <div className="border rounded-2xl p-5 space-y-4 shadow-2xs">
+                        <div className="border rounded-2xl p-5 space-y-4 shadow-sm">
                             <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5 border-b pb-2">
                                 <Database size={14} className="text-blue-500" /> Firestore Operations
                             </h3>
@@ -1423,7 +1544,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                         </div>
 
                         {/* CARD 2: Storage & Egress */}
-                        <div className="border rounded-2xl p-5 space-y-4 shadow-2xs">
+                        <div className="border rounded-2xl p-5 space-y-4 shadow-sm">
                             <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5 border-b pb-2">
                                 <UploadCloud size={14} className="text-emerald-500" /> Cloud Storage
                             </h3>
@@ -1460,7 +1581,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                         </div>
 
                         {/* CARD 3: Functions & Runs */}
-                        <div className="border rounded-2xl p-5 space-y-4 shadow-2xs">
+                        <div className="border rounded-2xl p-5 space-y-4 shadow-sm">
                             <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5 border-b pb-2">
                                 <Activity size={14} className="text-purple-500" /> Cloud Run Functions
                             </h3>
@@ -1485,7 +1606,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                         </div>
 
                         {/* CARD 4: Deploy & Registry */}
-                        <div className="border rounded-2xl p-5 space-y-4 shadow-2xs">
+                        <div className="border rounded-2xl p-5 space-y-4 shadow-sm">
                             <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5 border-b pb-2">
                                 <Settings size={14} className="text-slate-500" /> Container Builds
                             </h3>
@@ -1566,7 +1687,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                     onChange={(e) => updatePortalConfigField('blockReadsOnLimit', e.target.checked)}
                                     className="w-4 h-4 text-blue-600 border-slate-300 rounded focus:ring-blue-500"
                                 />
-                                <span className="text-xs font-bold text-slate-650">Block All Reads (Shuts down portal) when limit is exceeded</span>
+                                <span className="text-xs font-bold text-slate-600">Block All Reads (Shuts down portal) when limit is exceeded</span>
                             </label>
                             <label className="flex items-center gap-2.5 cursor-pointer">
                                 <input
@@ -1575,7 +1696,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                     onChange={(e) => updatePortalConfigField('blockWritesOnLimit', e.target.checked)}
                                     className="w-4 h-4 text-blue-600 border-slate-300 rounded focus:ring-blue-500"
                                 />
-                                <span className="text-xs font-bold text-slate-650">Block Database Writes (Make Read-Only) when limit is exceeded</span>
+                                <span className="text-xs font-bold text-slate-600">Block Database Writes (Make Read-Only) when limit is exceeded</span>
                             </label>
                             <label className="flex items-center gap-2.5 cursor-pointer">
                                 <input
@@ -1584,7 +1705,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                     onChange={(e) => updatePortalConfigField('blockUploadsOnLimit', e.target.checked)}
                                     className="w-4 h-4 text-blue-600 border-slate-300 rounded focus:ring-blue-500"
                                 />
-                                <span className="text-xs font-bold text-slate-650">Block File Uploads when storage limit is exceeded</span>
+                                <span className="text-xs font-bold text-slate-600">Block File Uploads when storage limit is exceeded</span>
                             </label>
                             <label className="flex items-center gap-2.5 cursor-pointer">
                                 <input
@@ -1593,7 +1714,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                     onChange={(e) => updatePortalConfigField('autoDeleteAbandonedSubmissions', e.target.checked)}
                                     className="w-4 h-4 text-blue-600 border-slate-300 rounded focus:ring-blue-500"
                                 />
-                                <span className="text-xs font-bold text-slate-650">Nightly Cleanup: Automatically purge abandoned submissions older than 30 days</span>
+                                <span className="text-xs font-bold text-slate-600">Nightly Cleanup: Automatically purge abandoned submissions older than 30 days</span>
                             </label>
                         </div>
 
@@ -1610,7 +1731,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                         updatePortalConfigField('manualEmergencyLock', nextVal);
                                     }
                                 }}
-                                className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-2 ${
+                                className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-2 ${
                                     portalConfig?.manualEmergencyLock 
                                     ? 'bg-green-600 hover:bg-green-700 text-white' 
                                     : 'bg-red-600 hover:bg-red-700 text-white'
@@ -1646,7 +1767,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
 
             {/* Quiz Creation/Edition Modal */}
             {isQuizModalOpen && (
-                <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
+                <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
                     <div className="bg-white rounded-3xl p-6 max-w-lg w-full border border-slate-100 shadow-xl space-y-4 animate-in zoom-in-95 duration-200">
                         <div className="flex justify-between items-center border-b pb-3">
                             <h3 className="text-sm font-extrabold text-slate-800">
@@ -1654,8 +1775,9 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                             </h3>
                             <button
                                 type="button"
-                                onClick={() => setIsQuizModalOpen(false)}
-                                className="text-slate-400 hover:text-slate-650 transition-colors"
+                                disabled={saving}
+                                onClick={() => { if (!saving) setIsQuizModalOpen(false); }}
+                                className="text-slate-400 hover:text-slate-600 transition-colors"
                             >
                                 <X size={20} />
                             </button>
@@ -1733,14 +1855,15 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                     rows={2}
                                     required
                                     placeholder="Explain why this option is correct..."
-                                    className="w-full px-3 py-2 text-xs border rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-650"
+                                    className="w-full px-3 py-2 text-xs border rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-600"
                                 />
                             </div>
 
                             <div className="flex justify-end gap-3 pt-3 border-t">
                                 <button
                                     type="button"
-                                    onClick={() => setIsQuizModalOpen(false)}
+                                    disabled={saving}
+                                onClick={() => { if (!saving) setIsQuizModalOpen(false); }}
                                     className="px-5 py-2.5 rounded-xl border text-slate-600 text-xs font-bold hover:bg-slate-50"
                                 >
                                     Cancel
@@ -1748,7 +1871,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                 <button
                                     type="submit"
                                     disabled={saving}
-                                    className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 px-6 rounded-xl text-xs transition-all shadow-xs"
+                                    className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 px-6 rounded-xl text-xs transition-all shadow-sm"
                                 >
                                     {saving ? 'Saving...' : 'Save Quiz Question'}
                                 </button>
@@ -1764,7 +1887,8 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                     <form onSubmit={handleSaveBlog} className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl p-6 relative space-y-4">
                         <button
                             type="button"
-                            onClick={() => setIsBlogModalOpen(false)}
+                            disabled={saving}
+                            onClick={() => { if (!saving) setIsBlogModalOpen(false); }}
                             className="absolute top-4 right-4 p-1.5 rounded-full hover:bg-slate-100 text-slate-400"
                         >
                             <X size={18} />
@@ -1920,8 +2044,8 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                 <div className="flex flex-wrap gap-1.5 bg-slate-100 p-2 rounded-t-xl border border-slate-200 border-b-0">
                                     <button 
                                         type="button" 
-                                        onClick={() => wrapTextAtCursor('<p class="text-slate-650 mb-4">', '</p>')} 
-                                        className="px-2 py-1 text-[9px] font-extrabold bg-white hover:bg-slate-50 border rounded-lg text-slate-700 shadow-2xs"
+                                        onClick={() => wrapTextAtCursor('<p class="text-slate-600 mb-4">', '</p>')} 
+                                        className="px-2 py-1 text-[9px] font-extrabold bg-white hover:bg-slate-50 border rounded-lg text-slate-700 shadow-sm"
                                         title="Wrap text in a paragraph paragraph tag"
                                     >
                                         Paragraph
@@ -1929,7 +2053,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                     <button 
                                         type="button" 
                                         onClick={() => wrapTextAtCursor('<h3 class="font-bold text-lg text-slate-900 mt-5 mb-2">', '</h3>')} 
-                                        className="px-2 py-1 text-[9px] font-extrabold bg-white hover:bg-slate-50 border rounded-lg text-slate-700 shadow-2xs"
+                                        className="px-2 py-1 text-[9px] font-extrabold bg-white hover:bg-slate-50 border rounded-lg text-slate-700 shadow-sm"
                                         title="Wrap text in a heading tag"
                                     >
                                         Subheading
@@ -1937,7 +2061,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                     <button 
                                         type="button" 
                                         onClick={() => wrapTextAtCursor('<strong>', '</strong>')} 
-                                        className="px-2 py-1 text-[9px] font-extrabold bg-white hover:bg-slate-50 border rounded-lg text-slate-700 shadow-2xs"
+                                        className="px-2 py-1 text-[9px] font-extrabold bg-white hover:bg-slate-50 border rounded-lg text-slate-700 shadow-sm"
                                         title="Make text bold"
                                     >
                                         Bold
@@ -1945,7 +2069,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                     <button 
                                         type="button" 
                                         onClick={() => wrapTextAtCursor('<em>', '</em>')} 
-                                        className="px-2 py-1 text-[9px] font-extrabold bg-white hover:bg-slate-50 border rounded-lg text-slate-700 shadow-2xs"
+                                        className="px-2 py-1 text-[9px] font-extrabold bg-white hover:bg-slate-50 border rounded-lg text-slate-700 shadow-sm"
                                         title="Make text italic"
                                     >
                                         Italic
@@ -1953,7 +2077,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                     <button 
                                         type="button" 
                                         onClick={() => insertTextAtCursor('<ul class="list-disc pl-6 space-y-2 mb-4">\n  <li>Item 1</li>\n  <li>Item 2</li>\n</ul>')} 
-                                        className="px-2 py-1 text-[9px] font-extrabold bg-white hover:bg-slate-50 border rounded-lg text-slate-700 shadow-2xs"
+                                        className="px-2 py-1 text-[9px] font-extrabold bg-white hover:bg-slate-50 border rounded-lg text-slate-700 shadow-sm"
                                         title="Insert bulleted list template"
                                     >
                                         Bullet List
@@ -1961,7 +2085,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                     <button 
                                         type="button" 
                                         onClick={() => insertTextAtCursor('<ol class="list-decimal pl-6 space-y-2 mb-4">\n  <li>First Item</li>\n  <li>Second Item</li>\n</ol>')} 
-                                        className="px-2 py-1 text-[9px] font-extrabold bg-white hover:bg-slate-50 border rounded-lg text-slate-700 shadow-2xs"
+                                        className="px-2 py-1 text-[9px] font-extrabold bg-white hover:bg-slate-50 border rounded-lg text-slate-700 shadow-sm"
                                         title="Insert numbered list template"
                                     >
                                         Numbered List
@@ -1969,7 +2093,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                     <button 
                                         type="button" 
                                         onClick={() => insertTextAtCursor('<div class="relative w-full aspect-video my-5 rounded-2xl overflow-hidden shadow-md">\n  <iframe class="absolute inset-0 w-full h-full" src="https://www.youtube.com/embed/VIDEO_ID" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>\n</div>')} 
-                                        className="px-2 py-1 text-[9px] font-extrabold bg-white hover:bg-slate-50 border rounded-lg text-slate-700 shadow-2xs"
+                                        className="px-2 py-1 text-[9px] font-extrabold bg-white hover:bg-slate-50 border rounded-lg text-slate-700 shadow-sm"
                                         title="Insert responsive YouTube Video iframe template"
                                     >
                                         YouTube Video
@@ -1983,7 +2107,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                     required
                                     rows={10}
                                     placeholder="Type article content. Select text and click the buttons above to format..."
-                                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-b-xl bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono text-slate-650"
+                                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-b-xl bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono text-slate-600"
                                 />
                             </div>
                         ) : (
@@ -2003,7 +2127,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                 </div>
                                 <hr />
                                 <div 
-                                    className="prose prose-slate prose-sm text-slate-650 max-w-none leading-relaxed"
+                                    className="prose prose-slate prose-sm text-slate-600 max-w-none leading-relaxed"
                                     dangerouslySetInnerHTML={{ __html: sanitizeHtml(blogContent) || '<p class="text-slate-400 italic">No content typed yet...</p>' }}
                                 />
                             </div>
@@ -2012,7 +2136,8 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                         <div className="flex justify-end gap-3 pt-3 border-t">
                             <button
                                 type="button"
-                                onClick={() => setIsBlogModalOpen(false)}
+                                disabled={saving}
+                            onClick={() => { if (!saving) setIsBlogModalOpen(false); }}
                                 className="px-5 py-2.5 rounded-xl border text-slate-600 text-xs font-bold hover:bg-slate-50"
                             >
                                 Cancel
@@ -2020,7 +2145,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                             <button
                                 type="submit"
                                 disabled={saving}
-                                className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 px-6 rounded-xl text-xs transition-all shadow-xs"
+                                className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 px-6 rounded-xl text-xs transition-all shadow-sm"
                             >
                                 {saving ? 'Saving...' : 'Publish Post'}
                             </button>

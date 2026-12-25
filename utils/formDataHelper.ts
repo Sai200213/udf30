@@ -19,7 +19,7 @@ export const getApplicantName = (
 
   for (const section of formSections) {
     for (const field of section.fields) {
-      const labelLower = field.label.toLowerCase();
+      const labelLower = (field.label || '').toLowerCase();
       // Skip non-applicant names like Father's Name, Mother's Name, Bank Name, Company Name (UDF-AUD-149)
       if (labelLower.includes('father') || labelLower.includes('mother') || labelLower.includes('parent') ||
           labelLower.includes('bank') || labelLower.includes('company') || labelLower.includes('reference') ||
@@ -62,7 +62,7 @@ export const getApplicantEmail = (
 
   for (const section of formSections) {
     for (const field of section.fields) {
-      const labelLower = field.label.toLowerCase();
+      const labelLower = (field.label || '').toLowerCase();
       // Skip non-applicant names like Father's Name, Mother's Name, Bank Name, Company Name (UDF-AUD-149)
       if (labelLower.includes('father') || labelLower.includes('mother') || labelLower.includes('parent') ||
           labelLower.includes('bank') || labelLower.includes('company') || labelLower.includes('reference') ||
@@ -89,7 +89,7 @@ export const getApplicantPhone = (
   if (!formData || !formSections) return null;
   for (const section of formSections) {
     for (const field of section.fields || []) {
-      const labelLower = field.label.toLowerCase();
+      const labelLower = (field.label || '').toLowerCase();
       if (labelLower.includes('phone') || labelLower.includes('mobile')) {
         // Exclude parent phone numbers if an applicant phone number exists
         if (labelLower.includes('father') || labelLower.includes('mother') || labelLower.includes('parent') || labelLower.includes('reference')) {
@@ -113,7 +113,7 @@ export const getApplicantAadhaar = (
   if (!formData || !formSections) return null;
   for (const section of formSections) {
     for (const field of section.fields || []) {
-      const labelLower = field.label.toLowerCase();
+      const labelLower = (field.label || '').toLowerCase();
       if (labelLower.includes('aadhar') || labelLower.includes('aadhaar') || labelLower.includes('adhar')) {
         const val = formData[field.id];
         if (typeof val === 'string' && val.trim()) {
@@ -134,7 +134,7 @@ export const getApplicantPAN = (
   if (!formData || !formSections) return null;
   for (const section of formSections) {
     for (const field of section.fields || []) {
-      const labelLower = field.label.toLowerCase();
+      const labelLower = (field.label || '').toLowerCase();
       // Exclude company/experience substrings matching 'pan' (UDF-AUD-149)
       if (labelLower.includes('company') || labelLower.includes('companion') || labelLower.includes('experience')) {
         continue;
@@ -160,7 +160,7 @@ export const getApplicantUAN = (
   if (!formData || !formSections) return null;
   for (const section of formSections) {
     for (const field of section.fields || []) {
-      const labelLower = field.label.toLowerCase();
+      const labelLower = (field.label || '').toLowerCase();
       if (labelLower.includes('uan') || labelLower.includes('epfo')) {
         const val = formData[field.id];
         if (typeof val === 'string' && val.trim()) {

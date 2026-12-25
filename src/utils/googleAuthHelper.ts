@@ -154,8 +154,8 @@ const webGoogleSignIn = async (): Promise<UserCredential> => {
 };
 
 /**
- * Google Sign-In for onboarding flow (temporary session).
- * Returns user info without persisting the Firebase session.
+ * Google Sign-In for onboarding flow.
+ * Signs into the main Firebase auth instance (preserving existing persistence) so Firestore/Storage calls succeed.
  */
 export const googleSignInForOnboarding = async () => {
     if (Capacitor.isNativePlatform()) {
@@ -175,6 +175,7 @@ export const googleSignInForOnboarding = async () => {
             const userCredential = await signInWithCredential(auth, credential);
             return userCredential.user;
         } catch (error: any) {
+            await GoogleAuth.signOut().catch(() => {});
             log.error('Native Google onboarding sign-in error:', error);
             throw error;
         }

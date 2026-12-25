@@ -35,6 +35,9 @@ const EmployeeTimelinePage: React.FC<EmployeeTimelinePageProps> = ({ employeeId,
 
     useEffect(() => {
         let isCancelled = false;
+        setEmployee(null);
+        setEvents([]);
+        setError(null);
         setSelectedType('ALL');
         setVisibleCount(TIMELINE_PAGE_SIZE);
         const fetchData = async () => {

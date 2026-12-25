@@ -267,6 +267,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
   // Add new staff account
   const handleAddStaff = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading) return;
     if (!canSuperAdmin) {
       onNotify("Only SuperAdmins can create staff accounts.", "error");
       return;
@@ -447,6 +448,8 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
     siteAction: 'keep-sites' | 'clear-sites',
     clearOverrides = false
   ) => {
+    // H-31: Enforce SuperAdmin + busy guard at entry
+    if (!canSuperAdmin || isLoading) return;
     const newState = !staff.isDisabled;
     setIsLoading(true);
     try {
@@ -799,6 +802,8 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
           }
         }
 
+        const cleanupErrors: string[] = [];
+
         if (deleteLinks.employeeCount > 0) {
           try {
             // #590: Loop paginated batches until all matching employees are cleared (no 450-doc cutoff)
@@ -810,8 +815,9 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
               await batch.commit();
               if (empSnap.size < 450) break;
             }
-          } catch (e) {
+          } catch (e: any) {
             console.warn('Could not clean employee supervisor links:', e);
+            cleanupErrors.push(`employee supervisor links (${e?.message || 'error'})`);
           }
         }
 
@@ -825,9 +831,16 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
               await batch.commit();
               if (subSnap.size < 450) break;
             }
-          } catch (e) {
+          } catch (e: any) {
             console.warn('Could not clean onboarding submissions links:', e);
+            cleanupErrors.push(`onboarding submission links (${e?.message || 'error'})`);
           }
+        }
+
+        // H-30: Abort finalizing deletion when linked record cleanup fails instead of continuing silently
+        if (cleanupErrors.length > 0) {
+          onNotify(`Staff deletion aborted: failed to clean up ${cleanupErrors.join(' and ')}. Please retry.`, 'error');
+          return;
         }
       }
 
@@ -836,9 +849,11 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
         await deleteStaffUser(staffToDelete);
       } else {
         await setStaffUserStatus(staffToDelete, true);
-        // Clean up active staff_accounts document only after server disable succeeds
-        await deleteDoc(doc(db, 'staff_accounts', staffToDelete)).catch(() => {});
-        await deleteDoc(doc(db, 'users', staffToDelete)).catch(() => {});
+        // C-05: Surface cleanup failures instead of swallowing errors and showing a false success toast
+        await Promise.all([
+          deleteDoc(doc(db, 'staff_accounts', staffToDelete)),
+          deleteDoc(doc(db, 'users', staffToDelete))
+        ]);
       }
 
       const deletedStaffCopy = staffObj ? { ...staffObj } : null;
@@ -885,7 +900,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
   return (
     <div className="space-y-6">
       {/* 1. Header with Title & Add Staff Button */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-xl border border-gray-200 shadow-xs">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-xl border border-gray-200 shadow-sm">
         <div>
           <h2 className="text-lg font-black text-gray-900 tracking-tight flex items-center gap-2">
             <Users size={20} className="text-blue-600" /> Staff Account Management
@@ -906,7 +921,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
               setCreateSiteSearch('');
               setIsCreateModalOpen(true);
             }}
-            className="font-bold flex items-center justify-center gap-2 shadow-xs py-2 px-4 whitespace-nowrap"
+            className="font-bold flex items-center justify-center gap-2 shadow-sm py-2 px-4 whitespace-nowrap"
           >
             <UserPlus size={16} />
             Create Staff Account
@@ -916,7 +931,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
 
       {/* 2. Operational Overview Metrics */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-xs flex items-center justify-between">
+        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Total Staff</p>
             <p className="text-2xl font-black text-gray-900 mt-1">{stats.totalStaff}</p>
@@ -926,7 +941,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
           </div>
         </div>
 
-        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-xs flex items-center justify-between">
+        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Field Officers</p>
             <p className="text-2xl font-black text-indigo-900 mt-1">{stats.activeFieldOfficers}</p>
@@ -936,7 +951,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
           </div>
         </div>
 
-        <div className={`bg-white p-4 rounded-xl border shadow-xs flex items-center justify-between ${stats.unassignedSites > 0 ? 'border-amber-300 bg-amber-50/40' : 'border-gray-200'}`}>
+        <div className={`bg-white p-4 rounded-xl border shadow-sm flex items-center justify-between ${stats.unassignedSites > 0 ? 'border-amber-300 bg-amber-50/40' : 'border-gray-200'}`}>
           <div>
             <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Unassigned Sites</p>
             <p className={`text-2xl font-black mt-1 ${stats.unassignedSites > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
@@ -948,7 +963,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
           </div>
         </div>
 
-        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-xs flex items-center justify-between">
+        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Disabled Staff</p>
             <p className="text-2xl font-black text-gray-700 mt-1">{stats.disabledAccounts}</p>
@@ -960,7 +975,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
       </div>
 
       {/* 3. Search, Filter Toolbar & Staff Table */}
-      <div className="bg-white shadow-xs rounded-xl border border-gray-200 overflow-hidden">
+      <div className="bg-white shadow-sm rounded-xl border border-gray-200 overflow-hidden">
         {/* Search and Filters Bar */}
         <div className="p-4 bg-gray-50/70 border-b border-gray-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
           {/* Search Input */}
@@ -1047,8 +1062,60 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
           </div>
         </div>
 
+        {/* Mobile Card List (M-52) */}
+        <div className="block md:hidden divide-y divide-gray-200">
+          {filteredStaffUsers.length === 0 ? (
+            <div className="px-6 py-12 text-center text-gray-500 italic text-sm">
+              No staff accounts match your current filters.
+            </div>
+          ) : (
+            filteredStaffUsers.map(staff => {
+              const role = roles.find(r => r.id === staff.roleId);
+              const isGlobal = hasGlobalSiteScope(staff.roleId);
+              const assignedSites = getStaffAssignedSites(staff);
+              return (
+                <div key={staff.id} className={`p-4 space-y-2.5 text-xs ${staff.isDisabled ? 'bg-gray-50/60 opacity-75' : ''}`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className={`text-sm font-bold ${staff.isDisabled ? 'text-gray-500 line-through' : 'text-gray-900'}`}>{staff.name}</span>
+                        {staff.id === loggedInUserId && <span className="text-[9px] bg-blue-100 text-blue-800 font-black px-1.5 py-0.5 rounded uppercase">You</span>}
+                      </div>
+                      <div className="text-[11px] text-gray-500 break-all">{staff.email}</div>
+                      {staff.phoneNumber && <div className="text-[11px] text-gray-500 flex items-center gap-1 mt-0.5"><Phone size={10} /> {staff.phoneNumber}</div>}
+                    </div>
+                    <span className={`px-2 py-0.5 text-[10px] font-bold uppercase rounded-full shrink-0 ${staff.isDisabled ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-800'}`}>
+                      {staff.isDisabled ? 'Disabled' : 'Active'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-blue-100 text-blue-800">{role?.name || 'Unknown'}</span>
+                    <span className="font-mono text-[11px] text-gray-500">{staff.username}</span>
+                    <span className="text-[11px] text-gray-600">{isGlobal ? '• All Sites' : assignedSites.length === 0 ? '• No Sites' : `• ${assignedSites.length} site${assignedSites.length === 1 ? '' : 's'}`}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-1 pt-2 border-t border-gray-100">
+                    <button type="button" onClick={() => initiateTransfer(staff)} disabled={isGlobal || assignedSites.length === 0 || staff.isDisabled} className="p-1.5 rounded text-indigo-600 disabled:text-gray-300" title="Transfer Sites"><ArrowLeftRight size={16} /></button>
+                    {(canSuperAdmin || staff.roleId !== 'role-super-admin') && (
+                      <button type="button" onClick={() => handleEditStaff(staff)} className="p-1.5 rounded text-blue-600" title="Edit Staff"><Edit3 size={16} /></button>
+                    )}
+                    <button type="button" onClick={() => handleResendActivation(staff.email)} className="p-1.5 rounded text-indigo-500" title="Resend Activation"><Mail size={16} /></button>
+                    {canSuperAdmin && (
+                      <>
+                        <button type="button" onClick={() => toggleStaffStatus(staff.id)} className={`p-1.5 rounded ${staff.isDisabled ? 'text-emerald-600' : 'text-amber-600'}`} title={staff.isDisabled ? 'Enable' : 'Disable'}>
+                          {staff.isDisabled ? <UserCheck size={16} /> : <UserX size={16} />}
+                        </button>
+                        <button type="button" onClick={() => initiateDelete(staff.id)} className="p-1.5 rounded text-red-500" title="Delete"><Trash2 size={16} /></button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
         {/* Staff Table */}
-        <div className="overflow-x-auto">
+        <div className="hidden md:block overflow-x-auto">
           <table className="min-w-full divide-y divide-gray-200">
             <thead className="bg-gray-50">
               <tr>
@@ -1078,7 +1145,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
                       {/* Name & Avatar */}
                       <td className="px-5 py-3.5 whitespace-nowrap font-medium text-gray-900">
                         <div className="flex items-center">
-                          <div className={`w-9 h-9 ${staff.isDisabled ? 'bg-gray-200 text-gray-500' : 'bg-blue-100 text-blue-700'} rounded-full flex items-center justify-center mr-3 font-bold text-xs uppercase shadow-2xs`}>
+                          <div className={`w-9 h-9 ${staff.isDisabled ? 'bg-gray-200 text-gray-500' : 'bg-blue-100 text-blue-700'} rounded-full flex items-center justify-center mr-3 font-bold text-xs uppercase shadow-sm`}>
                             {staff.name.charAt(0)}
                           </div>
                           <div>
@@ -1247,7 +1314,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
       {canSuperAdmin && isCreateModalOpen && (
         <Modal
           isOpen={isCreateModalOpen}
-          onClose={() => setIsCreateModalOpen(false)}
+          onClose={() => { if (!isLoading) setIsCreateModalOpen(false); }}
           title="Create New Staff Account"
           footer={
             <div className="flex justify-end gap-2">
@@ -1403,11 +1470,11 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
       {isEditModalOpen && editingStaff && (
         <Modal
           isOpen={isEditModalOpen}
-          onClose={() => setIsEditModalOpen(false)}
+          onClose={() => { if (!isLoading) setIsEditModalOpen(false); }}
           title={`Edit Staff Account: ${editingStaff.name}`}
           footer={
             <>
-              <Button variant="secondary" onClick={() => setIsEditModalOpen(false)} className="mr-2">
+              <Button variant="secondary" disabled={isLoading} onClick={() => { if (!isLoading) setIsEditModalOpen(false); }} className="mr-2">
                 Cancel
               </Button>
               <Button variant="primary" onClick={saveStaffEdit} disabled={isLoading} className="font-bold">
@@ -1580,6 +1647,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
         <Modal
           isOpen={isTransferModalOpen}
           onClose={() => {
+            if (isLoading) return;
             setIsTransferModalOpen(false);
             setTransferSourceStaff(null);
           }}
@@ -1618,7 +1686,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
                 {getStaffAssignedSites(transferSourceStaff).map(site => (
                   <span
                     key={site.id}
-                    className="text-xs font-bold bg-white text-indigo-900 px-2.5 py-1 rounded-md border border-indigo-200 shadow-2xs"
+                    className="text-xs font-bold bg-white text-indigo-900 px-2.5 py-1 rounded-md border border-indigo-200 shadow-sm"
                   >
                     📍 {site.name}
                   </span>
@@ -1694,7 +1762,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
       {canSuperAdmin && isConfirmModalOpen && (
         <Modal
           isOpen={isConfirmModalOpen}
-          onClose={() => { setIsConfirmModalOpen(false); setStaffToDelete(null); }}
+          onClose={() => { if (!isLoading) { setIsConfirmModalOpen(false); setStaffToDelete(null); } }}
           title="Delete Staff Account"
           footer={
             <div className="flex justify-end flex-wrap gap-2">

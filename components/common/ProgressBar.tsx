@@ -42,7 +42,7 @@ const ProgressBar: React.FC<ProgressBarProps> = ({ sections, currentStep }) => {
                 <div
                   className={`flex h-6 w-6 sm:h-8 sm:w-8 items-center justify-center rounded-full text-xs sm:text-sm
                               ${isCompleted ? 'bg-blue-600 hover:bg-blue-700' : ''}
-                              ${isActive ? 'border-2 border-blue-600 bg-white shadow-xs' : ''}
+                              ${isActive ? 'border-2 border-blue-600 bg-white shadow-sm' : ''}
                               ${isUpcoming ? 'border-2 border-gray-300 bg-white hover:border-gray-400' : ''}
                               transition-colors duration-150 ease-in-out`}
                 >

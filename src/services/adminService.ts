@@ -120,7 +120,7 @@ export const subscribeToRoles = (callback: (roles: Role[]) => void) => {
         'roles',
         callback,
         async () => {
-            const snap = await getDocs(collection(db, ROLES_COLLECTION));
+            const snap = await getDocs(query(collection(db, ROLES_COLLECTION), limit(500)));
             return snap.docs.map(d => convertToRole(d));
         }
     );
@@ -131,7 +131,7 @@ export const updateRoles = async (roles: Role[]) => {
     const batch = writeBatch(db);
 
     // 1. Get all existing roles in the collection to handle deletions
-    const snap = await getDocs(collection(db, ROLES_COLLECTION));
+    const snap = await getDocs(query(collection(db, ROLES_COLLECTION), limit(500)));
     const existingIds = snap.docs.map(d => d.id);
     const newIds = roles.map(r => r.id);
 
@@ -249,7 +249,7 @@ export const subscribeToStaffUsers = (callback: (users: any[]) => void) => {
         'staff_accounts',
         callback,
         async () => {
-            const snap = await getDocs(collection(db, STAFF_COLLECTION_ID));
+            const snap = await getDocs(query(collection(db, STAFF_COLLECTION_ID), limit(500)));
             return snap.docs.map(d => ({
                 ...d.data(),
                 id: d.id
@@ -311,7 +311,7 @@ export const seedInitialData = async (
     defaultEditableFields: string[]
 ) => {
     try {
-        const rolesColSnap = await getDocs(collection(db, ROLES_COLLECTION));
+        const rolesColSnap = await getDocs(query(collection(db, ROLES_COLLECTION), limit(1)));
         if (rolesColSnap.empty) {
             await updateRoles(defaultRoles);
             log.log("Seeded Roles");
@@ -416,14 +416,15 @@ export const updateLegacyImport = async (id: string, data: Partial<LegacyImporte
     await updateDoc(doc(db, LEGACY_IMPORTS_COLLECTION, id), data);
 };
 
-/** Clear all legacy imports */
+/** Clear all legacy imports in bounded batches (L-05) */
 export const clearAllLegacyImports = async () => {
-    const snap = await getDocs(collection(db, LEGACY_IMPORTS_COLLECTION));
     const BATCH_LIMIT = 490;
-    const docs = snap.docs;
-    for (let i = 0; i < docs.length; i += BATCH_LIMIT) {
+    while (true) {
+        const snap = await getDocs(query(collection(db, LEGACY_IMPORTS_COLLECTION), limit(BATCH_LIMIT)));
+        if (snap.empty) break;
         const batch = writeBatch(db);
-        docs.slice(i, i + BATCH_LIMIT).forEach(d => batch.delete(d.ref));
+        snap.docs.forEach(d => batch.delete(d.ref));
         await batch.commit();
+        if (snap.size < BATCH_LIMIT) break;
     }
 };

@@ -118,9 +118,10 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
     const [complaintLimit, setComplaintLimit] = useState(50);
     const [rewardLimit, setRewardLimit] = useState(50);
     const [inquiryLimit, setInquiryLimit] = useState(50);
+    const allowedSitesKey = useMemo(() => (allowedSiteIds || []).join(','), [allowedSiteIds]);
 
     useEffect(() => {
-        const scopedSites = hasGrievanceScopeAll ? undefined : (allowedSiteIds || []);
+        const scopedSites = hasGrievanceScopeAll ? undefined : (allowedSitesKey ? allowedSitesKey.split(',') : []);
         let unsubscribeComplaints = () => {};
         let unsubscribeRewards = () => {};
         let unsubscribeInquiries = () => {};
@@ -163,7 +164,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
             unsubscribeRewards();
             unsubscribeInquiries();
         };
-    }, [activeTab, canViewGrievances, canViewRewards, canViewInquiries, hasGrievanceScopeAll, allowedSiteIds, complaintLimit, rewardLimit, inquiryLimit]);
+    }, [activeTab, canViewGrievances, canViewRewards, canViewInquiries, hasGrievanceScopeAll, allowedSitesKey, complaintLimit, rewardLimit, inquiryLimit]);
 
     // Helper: format timestamp
     const formatTime = (ts: any) => {
@@ -179,13 +180,20 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
         });
     };
 
-    // Filtered Grievances
-    const filteredComplaints = useMemo(() => {
+    // Site-scoped unfiltered arrays (M-53: KPI stats should not collapse on search/status filter)
+    const scopedComplaints = useMemo(() => {
         if (!canViewGrievances) return [];
         return complaints.filter(c => {
             if (!hasGrievanceScopeAll) {
                 if (!allowedSiteIds || allowedSiteIds.length === 0 || !c.siteId || !allowedSiteIds.includes(c.siteId)) return false;
             }
+            return true;
+        });
+    }, [complaints, canViewGrievances, hasGrievanceScopeAll, allowedSiteIds]);
+
+    // Filtered Grievances
+    const filteredComplaints = useMemo(() => {
+        return scopedComplaints.filter(c => {
             const matchesSearch = 
                 (c.userName || '').toLowerCase().includes(complaintSearch.toLowerCase()) ||
                 (c.userId || '').toLowerCase().includes(complaintSearch.toLowerCase()) ||
@@ -193,16 +201,23 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
             const matchesStatus = complaintFilterStatus === 'all' || c.status === complaintFilterStatus;
             return matchesSearch && matchesStatus;
         });
-    }, [complaints, complaintSearch, complaintFilterStatus, canViewGrievances, hasGrievanceScopeAll, allowedSiteIds]);
+    }, [scopedComplaints, complaintSearch, complaintFilterStatus]);
 
-    // Filtered Rewards
-    const filteredRewards = useMemo(() => {
+    // Site-scoped unfiltered rewards (M-53)
+    const scopedRewards = useMemo(() => {
         if (!canViewRewards) return [];
         return redemptions.filter(r => {
             // Strict Site Scope Check failing closed when siteId or allowedSiteIds is missing (UDF-AUD-89, UDF-AUD-275)
             if (!hasGrievanceScopeAll) {
                 if (!allowedSiteIds || allowedSiteIds.length === 0 || !(r as any).siteId || !allowedSiteIds.includes((r as any).siteId)) return false;
             }
+            return true;
+        });
+    }, [redemptions, canViewRewards, hasGrievanceScopeAll, allowedSiteIds]);
+
+    // Filtered Rewards
+    const filteredRewards = useMemo(() => {
+        return scopedRewards.filter(r => {
             const matchesSearch = 
                 (r.userName || '').toLowerCase().includes(rewardSearch.toLowerCase()) ||
                 (r.userId || '').toLowerCase().includes(rewardSearch.toLowerCase()) ||
@@ -210,27 +225,27 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
             const matchesStatus = rewardFilterStatus === 'all' || r.status === rewardFilterStatus;
             return matchesSearch && matchesStatus;
         });
-    }, [redemptions, rewardSearch, rewardFilterStatus, canViewRewards, hasGrievanceScopeAll, allowedSiteIds]);
+    }, [scopedRewards, rewardSearch, rewardFilterStatus]);
 
-    // Grievance KPI Stats (Site-Scoped, UDF-AUD-59)
+    // Grievance KPI Stats (Site-Scoped, unfiltered — UDF-AUD-59, M-53)
     const grievanceStats = useMemo(() => {
         return {
-            total: filteredComplaints.length,
-            pending: filteredComplaints.filter(c => c.status === 'pending').length,
-            inReview: filteredComplaints.filter(c => c.status === 'in-review').length,
-            resolved: filteredComplaints.filter(c => c.status === 'resolved' || c.status === 'dismissed').length
+            total: scopedComplaints.length,
+            pending: scopedComplaints.filter(c => c.status === 'pending').length,
+            inReview: scopedComplaints.filter(c => c.status === 'in-review').length,
+            resolved: scopedComplaints.filter(c => c.status === 'resolved' || c.status === 'dismissed').length
         };
-    }, [filteredComplaints]);
+    }, [scopedComplaints]);
 
-    // Reward KPI Stats (Site-Scoped, UDF-AUD-59)
+    // Reward KPI Stats (Site-Scoped, unfiltered — UDF-AUD-59, M-53)
     const rewardStats = useMemo(() => {
         return {
-            total: filteredRewards.length,
-            pending: filteredRewards.filter(r => r.status === 'pending').length,
-            fulfilled: filteredRewards.filter(r => r.status === 'fulfilled').length,
-            totalPoints: filteredRewards.reduce((acc, curr) => acc + (curr.pointsSpent || 0), 0)
+            total: scopedRewards.length,
+            pending: scopedRewards.filter(r => r.status === 'pending').length,
+            fulfilled: scopedRewards.filter(r => r.status === 'fulfilled').length,
+            totalPoints: scopedRewards.reduce((acc, curr) => acc + (curr.pointsSpent || 0), 0)
         };
-    }, [filteredRewards]);
+    }, [scopedRewards]);
 
     // Filtered Inquiries
     const filteredInquiries = useMemo(() => {
@@ -266,6 +281,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
 
     // Save inquiry update
     const handleSaveInquiry = async () => {
+        if (isSavingInquiry) return;
         if (!selectedInquiry) return;
         const canManageInquiries = isSuperAdmin || hasPermission(Permission.MANAGE_SYSTEM);
         if (!canManageInquiries) {
@@ -330,6 +346,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
 
     // Save complaint status update
     const handleSaveComplaint = async () => {
+        if (isSavingComplaint) return;
         if (!selectedComplaint) return;
         if (!canResolveGrievances) {
             if (onNotify) onNotify('You do not have permission to resolve grievances', 'error');
@@ -371,6 +388,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
             const ok = await deleteComplaint(id);
             if (ok) {
                 if (onNotify) onNotify('Grievance deleted', 'info');
+                if (selectedComplaint?.id === id) setSelectedComplaint(null);
             } else {
                 if (onNotify) onNotify('Failed to delete grievance', 'error');
             }
@@ -391,6 +409,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
 
     // Save reward fulfillment
     const handleSaveReward = async () => {
+        if (isSavingReward) return;
         if (!selectedReward) return;
         if (!canManageRewards) {
             if (onNotify) onNotify('You do not have permission to fulfill rewards', 'error');
@@ -571,7 +590,38 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                                 <p className="text-sm text-gray-500 mt-1">There are no employee complaint tickets matching your search filters.</p>
                             </div>
                         ) : (
-                            <div className="overflow-x-auto">
+                            <>
+                            <div className="block md:hidden divide-y divide-gray-100">
+                                {filteredComplaints.map(item => (
+                                    <div key={item.id} className="p-4 space-y-2.5 text-sm">
+                                        <div className="flex items-start justify-between gap-2">
+                                            <div className="min-w-0">
+                                                <div className="font-semibold text-gray-900 break-words">{item.userName || 'Anonymous / Staff'}</div>
+                                                <div className="text-xs text-gray-500 font-mono">{item.userId || 'No ID'}</div>
+                                            </div>
+                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase shrink-0 border ${item.status === 'resolved' ? 'bg-green-100 text-green-800 border-green-200' : item.status === 'in-review' ? 'bg-blue-100 text-blue-800 border-blue-200' : item.status === 'dismissed' ? 'bg-gray-100 text-gray-700 border-gray-200' : 'bg-red-100 text-red-800 border-red-200'}`}>
+                                                {item.status || 'pending'}
+                                            </span>
+                                        </div>
+                                        <p className="text-xs text-gray-700 break-words">{item.text}</p>
+                                        {item.resolutionNotes && <p className="text-[11px] text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">HR Note: {item.resolutionNotes}</p>}
+                                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-100">
+                                            <span className="text-[11px] text-gray-500">{formatTime(item.timestamp)}</span>
+                                            <div className="flex items-center gap-2">
+                                                <Button variant="outline" size="sm" onClick={() => handleOpenComplaintModal(item)} className="text-xs">
+                                                    {canResolveGrievances ? 'Review' : 'View'}
+                                                </Button>
+                                                {canDeleteGrievances && (
+                                                    <button disabled={deletingComplaintId !== null} onClick={() => handleDeleteComplaint(item.id)} className="text-gray-400 hover:text-red-600 p-1.5 disabled:opacity-40" title="Delete">
+                                                        <Trash2 className="h-4 w-4" />
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                            <div className="hidden md:block overflow-x-auto">
                                 <table className="w-full text-left border-collapse text-sm">
                                     <thead>
                                         <tr className="bg-gray-50/80 border-b border-gray-200 text-xs font-bold text-gray-500 uppercase tracking-wider">
@@ -653,6 +703,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                                         ))}
                                     </tbody>
                                 </table>
+                            </div>
                                 {complaints.length >= complaintLimit && (
                                     <div className="p-3 bg-gray-50 border-t border-gray-200 flex justify-center">
                                         <Button
@@ -664,7 +715,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                                         </Button>
                                     </div>
                                 )}
-                            </div>
+                            </>
                         )}
                     </div>
                 </div>
@@ -741,7 +792,33 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                                 <p className="text-sm text-gray-500 mt-1">No employee points redemptions matching your criteria.</p>
                             </div>
                         ) : (
-                            <div className="overflow-x-auto">
+                            <>
+                            <div className="block md:hidden divide-y divide-gray-100">
+                                {filteredRewards.map(item => (
+                                    <div key={item.id} className="p-4 space-y-2 text-sm">
+                                        <div className="flex items-start justify-between gap-2">
+                                            <div className="min-w-0">
+                                                <div className="font-semibold text-gray-900 break-words">{item.userName || 'Employee'}</div>
+                                                <div className="text-xs text-gray-500 font-mono">{item.userId}</div>
+                                            </div>
+                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase shrink-0 border ${item.status === 'fulfilled' ? 'bg-green-100 text-green-800 border-green-200' : item.status === 'rejected' ? 'bg-red-100 text-red-800 border-red-200' : 'bg-amber-100 text-amber-800 border-amber-200'}`}>
+                                                {item.status || 'pending'}
+                                            </span>
+                                        </div>
+                                        <div className="flex items-center justify-between gap-2 text-xs">
+                                            <span className="font-semibold text-indigo-700">{item.rewardTitle}</span>
+                                            <span className="font-bold text-gray-800">{item.pointsSpent} pts</span>
+                                        </div>
+                                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-100">
+                                            <span className="text-[11px] text-gray-500">{formatTime(item.timestamp)}</span>
+                                            <Button variant="outline" size="sm" onClick={() => handleOpenRewardModal(item)} className="text-xs">
+                                                {canManageRewards ? 'Fulfill' : 'View'}
+                                            </Button>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                            <div className="hidden md:block overflow-x-auto">
                                 <table className="w-full text-left border-collapse text-sm">
                                     <thead>
                                         <tr className="bg-gray-50/80 border-b border-gray-200 text-xs font-bold text-gray-500 uppercase tracking-wider">
@@ -802,6 +879,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                                         ))}
                                     </tbody>
                                 </table>
+                            </div>
                                 {redemptions.length >= rewardLimit && (
                                     <div className="p-3 bg-gray-50 border-t border-gray-200 flex justify-center">
                                         <Button
@@ -813,7 +891,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                                         </Button>
                                     </div>
                                 )}
-                            </div>
+                            </>
                         )}
                     </div>
                 </div>
@@ -918,7 +996,40 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                                 </p>
                             </div>
                         ) : (
-                            <div className="overflow-x-auto">
+                            <>
+                            <div className="block md:hidden divide-y divide-gray-200">
+                                {filteredInquiries.map((item) => (
+                                    <div key={item.id} className="p-4 space-y-2 text-sm">
+                                        <div className="flex items-start justify-between gap-2">
+                                            <div className="min-w-0">
+                                                <div className="font-bold text-gray-900 break-words">{item.name || 'Anonymous'}</div>
+                                                <div className="text-[11px] text-gray-500">{formatTime(item.timestamp)}</div>
+                                            </div>
+                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase shrink-0 border ${item.status === 'closed' ? 'bg-green-100 text-green-800 border-green-200' : item.status === 'contacted' ? 'bg-amber-100 text-amber-800 border-amber-200' : 'bg-blue-100 text-blue-800 border-blue-200'}`}>
+                                                {item.status || 'new'}
+                                            </span>
+                                        </div>
+                                        <div className="flex flex-wrap gap-3 text-xs">
+                                            {item.phone && <a href={`tel:${String(item.phone || '').replace(/[^0-9+*#,;]/g, '')}`} className="inline-flex items-center gap-1 text-indigo-600 font-semibold"><Phone size={12} /> {item.phone}</a>}
+                                            {item.email && <a href={`mailto:${encodeURIComponent(String(item.email || '').trim()).replace(/%40/g, '@')}`} className="inline-flex items-center gap-1 text-gray-600 break-all"><Mail size={12} /> {item.email}</a>}
+                                        </div>
+                                        <div>
+                                            <div className="font-bold text-gray-800 text-xs">{item.subject || 'General Inquiry'}</div>
+                                            <p className="text-gray-600 text-xs mt-0.5 break-words">{item.message}</p>
+                                            {item.notes && <div className="text-[11px] text-indigo-600 font-semibold mt-1 bg-indigo-50 px-2 py-0.5 rounded inline-block">Note: {item.notes}</div>}
+                                        </div>
+                                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+                                            <Button variant="outline" size="sm" onClick={() => handleOpenInquiryModal(item)} className="text-xs">View / Update</Button>
+                                            {isSuperAdmin && (
+                                                <button type="button" disabled={deletingInquiryId !== null} onClick={() => handleDeleteInquiry(item.id, item.name)} className="text-gray-400 hover:text-red-600 p-1.5 rounded-lg disabled:opacity-40" title="Delete inquiry">
+                                                    <Trash2 size={16} />
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                            <div className="hidden md:block overflow-x-auto">
                                 <table className="min-w-full divide-y divide-gray-200">
                                     <thead className="bg-gray-50">
                                         <tr>
@@ -943,7 +1054,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                                                     <div className="space-y-1">
                                                         {item.phone && (
                                                             <a 
-                                                                href={`tel:${item.phone}`} 
+                                                                href={`tel:${String(item.phone || '').replace(/[^0-9+*#,;]/g, '')}`} 
                                                                 className="inline-flex items-center gap-1.5 text-xs text-indigo-600 hover:text-indigo-800 font-semibold"
                                                                 title="Click to call"
                                                             >
@@ -953,7 +1064,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                                                         {item.email && (
                                                             <div>
                                                                 <a 
-                                                                    href={`mailto:${item.email}`} 
+                                                                    href={`mailto:${encodeURIComponent(String(item.email || '').trim()).replace(/%40/g, '@')}`} 
                                                                     className="inline-flex items-center gap-1.5 text-xs text-gray-600 hover:text-gray-900"
                                                                     title="Click to email"
                                                                 >
@@ -1016,6 +1127,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                                         ))}
                                     </tbody>
                                 </table>
+                            </div>
                                 {inquiries.length >= inquiryLimit && (
                                     <div className="p-3 bg-gray-50 border-t border-gray-200 flex justify-center">
                                         <Button
@@ -1027,7 +1139,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                                         </Button>
                                     </div>
                                 )}
-                            </div>
+                            </>
                         )}
                     </div>
                 </div>
@@ -1037,7 +1149,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
             {selectedComplaint && (
                 <Modal
                     isOpen={!!selectedComplaint}
-                    onClose={() => setSelectedComplaint(null)}
+                    onClose={() => { if (!isSavingComplaint) setSelectedComplaint(null); }}
                     title="Grievance Incident Review"
                 >
                     <div className="space-y-5">
@@ -1081,7 +1193,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                         </div>
 
                         <div className="flex justify-end gap-3 pt-3 border-t border-gray-200">
-                            <Button variant="outline" onClick={() => setSelectedComplaint(null)}>
+                            <Button variant="outline" disabled={isSavingComplaint} onClick={() => { if (!isSavingComplaint) setSelectedComplaint(null); }}>
                                 {canResolveGrievances ? 'Cancel' : 'Close'}
                             </Button>
                             {canResolveGrievances && (
@@ -1098,7 +1210,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
             {selectedReward && (
                 <Modal
                     isOpen={!!selectedReward}
-                    onClose={() => setSelectedReward(null)}
+                    onClose={() => { if (!isSavingReward) setSelectedReward(null); }}
                     title="Reward Redemption Fulfillment"
                 >
                     <div className="space-y-5">
@@ -1139,7 +1251,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                         </div>
 
                         <div className="flex justify-end gap-3 pt-3 border-t border-gray-200">
-                            <Button variant="outline" onClick={() => setSelectedReward(null)}>
+                            <Button variant="outline" disabled={isSavingReward} onClick={() => { if (!isSavingReward) setSelectedReward(null); }}>
                                 {canManageRewards ? 'Cancel' : 'Close'}
                             </Button>
                             {canManageRewards && (
@@ -1156,7 +1268,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
             {selectedInquiry && (
                 <Modal
                     isOpen={!!selectedInquiry}
-                    onClose={() => setSelectedInquiry(null)}
+                    onClose={() => { if (!isSavingInquiry) setSelectedInquiry(null); }}
                     title="Business Contact Inquiry Details"
                 >
                     <div className="space-y-5">
@@ -1190,7 +1302,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                             <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-200">
                                 {selectedInquiry.phone && (
                                     <a
-                                        href={`tel:${selectedInquiry.phone}`}
+                                        href={`tel:${String(selectedInquiry.phone || '').replace(/[^0-9+*#,;]/g, '')}`}
                                         className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 rounded-lg text-xs font-bold transition-colors"
                                     >
                                         <Phone size={13} /> Call: {selectedInquiry.phone}
@@ -1198,7 +1310,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                                 )}
                                 {selectedInquiry.email && (
                                     <a
-                                        href={`mailto:${selectedInquiry.email}`}
+                                        href={`mailto:${encodeURIComponent(String(selectedInquiry.email || '').trim()).replace(/%40/g, '@')}`}
                                         className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-200 text-slate-700 hover:bg-slate-300 rounded-lg text-xs font-bold transition-colors"
                                     >
                                         <Mail size={13} /> Email: {selectedInquiry.email}
@@ -1254,7 +1366,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
                             ) : <div />}
 
                             <div className="flex gap-2">
-                                <Button variant="outline" onClick={() => setSelectedInquiry(null)}>
+                                <Button variant="outline" disabled={isSavingInquiry} onClick={() => { if (!isSavingInquiry) setSelectedInquiry(null); }}>
                                     Cancel
                                 </Button>
                                 <Button onClick={handleSaveInquiry} disabled={isSavingInquiry}>

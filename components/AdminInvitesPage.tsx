@@ -184,6 +184,7 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
   const [trackerSiteFilter, setTrackerSiteFilter] = useState('ALL');
   const [trackerStaffFilter, setTrackerStaffFilter] = useState('ALL');
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [isRevokingInvite, setIsRevokingInvite] = useState(false);
 
   // Edit Invite States
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -228,9 +229,23 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
   }, [allowedSiteIds, authUser]);
 
   const [inviteBanner, setInviteBanner] = useState<{ text: string; type: 'error' | 'success' } | null>(null);
+  const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const scheduleTimer = (fn: () => void, ms: number) => {
+    const t = setTimeout(() => {
+      timersRef.current.delete(t);
+      fn();
+    }, ms);
+    timersRef.current.add(t);
+  };
+  useEffect(() => {
+    return () => {
+      timersRef.current.forEach(clearTimeout);
+      timersRef.current.clear();
+    };
+  }, []);
   const showInviteAlert = (text: string, type: 'error' | 'success' = 'error') => {
     setInviteBanner({ text, type });
-    setTimeout(() => setInviteBanner(prev => (prev?.text === text ? null : prev)), 6000);
+    scheduleTimer(() => setInviteBanner(prev => (prev?.text === text ? null : prev)), 6000);
   };
 
   useEffect(() => {
@@ -762,9 +777,19 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
 
   // Copy invitation link to clipboard
   const handleCopyLink = (url: string) => {
-    navigator.clipboard.writeText(url);
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2000);
+    if (!navigator.clipboard?.writeText) {
+      showInviteAlert('Clipboard access is unavailable. Please copy the link manually.');
+      return;
+    }
+    navigator.clipboard.writeText(url)
+      .then(() => {
+        setCopiedLink(true);
+        scheduleTimer(() => setCopiedLink(false), 2000);
+      })
+      .catch(err => {
+        log.error('Failed to copy invite link:', err);
+        showInviteAlert('Failed to copy link to clipboard. Please copy it manually.');
+      });
   };
 
   // Share link to WhatsApp helper
@@ -804,6 +829,7 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
   };
 
   const handleSaveReactivation = async () => {
+    if (isSavingReactivation) return;
     if (!inviteToReactivate) return;
     if (!isSuperAdmin && !hasPermission(Permission.INVITES_REACTIVATE)) {
       showInviteAlert('You do not have permission to reactivate invites.');
@@ -853,10 +879,12 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
 
   // Revoke invitation link
   const handleRevokeInvite = async (inviteId: string) => {
+    if (isRevokingInvite) return;
     if (!isSuperAdmin && !hasPermission(Permission.INVITES_DELETE)) {
       showInviteAlert('You do not have permission to revoke invites.');
       return;
     }
+    setIsRevokingInvite(true);
     try {
       await updateDoc(doc(db, 'referral_invites', inviteId), {
         status: 'Revoked'
@@ -867,6 +895,8 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
     } catch (err) {
       log.error('Error revoking invite:', err);
       showInviteAlert('Failed to revoke referral link. Please try again.');
+    } finally {
+      setIsRevokingInvite(false);
     }
   };
 
@@ -880,12 +910,18 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
     setEditIsReusable(invite.isReusable || false);
     
     if (invite.expiresAt) {
-      setEditHasExpiry(true);
-      setEditExpiryDays('custom');
       const date = new Date(invite.expiresAt);
-      const tzoffset = date.getTimezoneOffset() * 60000;
-      const localISOTime = (new Date(date.getTime() - tzoffset)).toISOString().slice(0, 16);
-      setEditCustomExpiryDate(localISOTime);
+      if (!Number.isNaN(date.getTime())) {
+        setEditHasExpiry(true);
+        setEditExpiryDays('custom');
+        const tzoffset = date.getTimezoneOffset() * 60000;
+        const localISOTime = (new Date(date.getTime() - tzoffset)).toISOString().slice(0, 16);
+        setEditCustomExpiryDate(localISOTime);
+      } else {
+        setEditHasExpiry(false);
+        setEditExpiryDays('7');
+        setEditCustomExpiryDate('');
+      }
     } else {
       setEditHasExpiry(false);
       setEditExpiryDays('7');
@@ -898,6 +934,7 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
   };
 
   const handleSaveEditInvite = async () => {
+    if (isSavingEdit) return;
     if (!inviteToEdit) return;
     if (!isSuperAdmin && !hasPermission(Permission.INVITES_EDIT)) {
       showInviteAlert('You do not have permission to edit invites.');
@@ -1383,7 +1420,7 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
               </div>
 
               {generatedInvite.isReusable && (
-                <div className="p-3 bg-emerald-50 border border-emerald-100 rounded-xl flex items-center space-x-2 text-emerald-850 text-xs font-bold">
+                <div className="p-3 bg-emerald-50 border border-emerald-100 rounded-xl flex items-center space-x-2 text-emerald-800 text-xs font-bold">
                   <Users size={16} className="text-emerald-600 flex-shrink-0" />
                   <span>This is a Reusable Link (it does not expire and doesn't lock candidate phone numbers).</span>
                 </div>
@@ -1488,7 +1525,58 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
                 No generated links found.
               </div>
             ) : (
-              <table className="min-w-full divide-y divide-gray-200">
+              <>
+              {/* Mobile Card List (M-52) */}
+              <div className="block md:hidden divide-y divide-gray-200">
+                {filteredInvites.map((invite) => {
+                  const isExpired = (invite.expiresAt ? new Date(invite.expiresAt).getTime() < Date.now() : false) || (!invite.isReusable && (invite.joined || 0) >= 1);
+                  const displayStatus = invite.status === 'Revoked' ? 'Revoked' : (isExpired ? 'Expired' : 'Active');
+                  const inviteCandidates = referredEmployees.filter(c => c.inviteId === invite.id);
+                  const pendingCount = inviteCandidates.filter(c => !c.isActive).length;
+                  const activeJoinedCount = Math.max(inviteCandidates.filter(c => c.isActive).length, invite.joined || 0);
+                  return (
+                    <div key={invite.id} className="p-4 space-y-2.5 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-gray-800 break-words">{invite.siteName}</div>
+                          <div className="text-xs text-gray-500">{invite.designation}</div>
+                          <div className="text-[10px] font-mono text-gray-400 mt-0.5">{invite.id.slice(0, 8)}... • {invite.createdByName}</div>
+                        </div>
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-black uppercase border shrink-0 ${displayStatus === 'Active' ? 'bg-green-50 text-green-700 border-green-200' : displayStatus === 'Expired' ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
+                          {displayStatus}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-2 text-center bg-gray-50 rounded-lg p-2">
+                        <div><div className="text-[9px] text-gray-400 uppercase font-bold">Clicks</div><div className="font-bold text-slate-700">{invite.clicks || 0}</div></div>
+                        <div><div className="text-[9px] text-gray-400 uppercase font-bold">Started</div><div className="font-bold text-amber-600">{invite.started || 0}</div></div>
+                        <div><div className="text-[9px] text-gray-400 uppercase font-bold">Pending</div><div className="font-bold text-amber-700">{pendingCount}</div></div>
+                        <div><div className="text-[9px] text-gray-400 uppercase font-bold">Joined</div><div className="font-bold text-green-700">{activeJoinedCount}</div></div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                        <button onClick={() => handleCopyLink(getInviteUrl(invite.id))} className="p-1.5 bg-gray-50 rounded-lg text-gray-600 border border-gray-200" title="Copy"><Copy size={14} /></button>
+                        <button onClick={() => handleShareToWhatsApp(invite)} className="p-1.5 bg-green-50 rounded-lg text-green-600 border border-green-200" title="WhatsApp"><MessageSquare size={14} /></button>
+                        {(isSuperAdmin || hasPermission(Permission.INVITES_REACTIVATE)) && (displayStatus === 'Expired' || displayStatus === 'Revoked') && (
+                          <button onClick={() => openReactivateModal(invite)} className="p-1.5 bg-emerald-50 rounded-lg text-emerald-600 border border-emerald-200" title="Reactivate"><RefreshCw size={14} /></button>
+                        )}
+                        {(isSuperAdmin || hasPermission(Permission.INVITES_EDIT)) && displayStatus === 'Active' && (
+                          <button onClick={() => openEditModal(invite)} className="p-1.5 bg-blue-50 rounded-lg text-blue-600 border border-blue-200" title="Edit"><Edit size={14} /></button>
+                        )}
+                        {displayStatus !== 'Revoked' && (isSuperAdmin || hasPermission(Permission.INVITES_DELETE)) && (
+                          revokingId === invite.id ? (
+                            <>
+                              <button onClick={() => handleRevokeInvite(invite.id)} disabled={isRevokingInvite} className="px-2 py-1 bg-red-600 text-white rounded text-[10px] font-black uppercase disabled:opacity-50">Confirm</button>
+                              <button onClick={() => setRevokingId(null)} disabled={isRevokingInvite} className="p-1 bg-gray-100 rounded text-gray-500 disabled:opacity-50"><X size={12} /></button>
+                            </>
+                          ) : (
+                            <button onClick={() => setRevokingId(invite.id)} className="p-1.5 bg-red-50 rounded-lg text-red-600 border border-red-200" title="Revoke"><Trash2 size={14} /></button>
+                          )
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <table className="hidden md:table min-w-full divide-y divide-gray-200">
                 <thead className="bg-gray-50 text-[10px] font-black text-gray-400 uppercase tracking-widest border-b border-gray-200">
                   <tr>
                     <th className="px-6 py-4 text-left">Referral ID</th>
@@ -1617,13 +1705,15 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
                                   <div className="flex items-center space-x-1 animate-in slide-in-from-right-2">
                                     <button
                                       onClick={() => handleRevokeInvite(invite.id)}
-                                      className="px-2 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-[10px] font-black uppercase border-none"
+                                      disabled={isRevokingInvite}
+                                      className="px-2 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-[10px] font-black uppercase border-none disabled:opacity-50"
                                     >
                                       Confirm
                                     </button>
                                     <button
                                       onClick={() => setRevokingId(null)}
-                                      className="p-1 bg-gray-100 hover:bg-gray-200 rounded text-gray-500"
+                                      disabled={isRevokingInvite}
+                                      className="p-1 bg-gray-100 hover:bg-gray-200 rounded text-gray-500 disabled:opacity-50"
                                     >
                                       <X size={12} />
                                     </button>
@@ -1646,6 +1736,7 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
                   })}
                 </tbody>
               </table>
+              </>
             )}
             {(invites.length > 0 || hasMoreInvites) && !loadingInvites && (
               <div className="px-6 py-3.5 bg-gray-50/70 border-t border-gray-100 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-gray-500">
@@ -1722,7 +1813,35 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
                 No referred candidates found.
               </div>
             ) : (
-              <table className="min-w-full divide-y divide-gray-200">
+              <>
+              {/* Mobile Card List (M-52) */}
+              <div className="block md:hidden divide-y divide-gray-200">
+                {filteredCandidates.map((cand) => {
+                  const profile = cand.profileData || cand.formData || {};
+                  const name = cand.applicantName || profile['7debf274-baee-4bac-a137-4b4b46719874'] || 'Unknown Applicant';
+                  const designationVal = cand.designation || profile['db307195-cf54-4a6e-9056-f3974b050c4d'] || 'N/A';
+                  const siteIdVal = cand.currentSiteId || cand.siteId || profile.siteId;
+                  const siteNameVal = cand.siteName || profile.siteName || (sites.find(s => s.id === siteIdVal)?.name) || 'N/A';
+                  const displayStatus = cand.isActive ? 'Approved' : 'Pending';
+                  const appliedDate = cand.joiningDate || cand.timestamp || cand.createdAt;
+                  return (
+                    <div key={cand.id} className="p-4 space-y-1.5 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-sm font-bold text-gray-800 break-words">{name}</span>
+                        <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase border shrink-0 ${displayStatus === 'Approved' ? 'bg-green-50 text-green-700 border-green-200' : 'bg-blue-50 text-blue-700 border-blue-200'}`}>
+                          {displayStatus === 'Approved' ? 'Approved' : 'Pending'}
+                        </span>
+                      </div>
+                      <div className="text-gray-600">{siteNameVal} • {designationVal}</div>
+                      <div className="flex items-center justify-between text-[11px] text-gray-500 pt-1">
+                        <span>Ref: {cand.recruitedByName || 'Unknown Staff'}</span>
+                        <span>{appliedDate ? new Date(appliedDate).toLocaleDateString() : 'N/A'}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <table className="hidden md:table min-w-full divide-y divide-gray-200">
                 <thead className="bg-gray-50 text-[10px] font-black text-gray-400 uppercase tracking-widest border-b border-gray-200">
                   <tr>
                     <th className="px-6 py-4 text-left">Candidate Name</th>
@@ -1774,6 +1893,7 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
                   })}
                 </tbody>
               </table>
+              </>
             )}
             {(referredEmployees.length > 0 || hasMoreCandidates) && !loadingEmployees && (
               <div className="px-6 py-3.5 bg-gray-50/70 border-t border-gray-100 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-gray-500">
@@ -2132,7 +2252,7 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
             <div className="space-y-2">
               <label className="block text-xs font-black uppercase text-gray-500">Candidate WhatsApp Number (Optional)</label>
               <div className="flex space-x-2">
-                <span className="flex items-center px-3 bg-gray-150 border border-gray-200 rounded-xl text-sm font-semibold text-gray-500">+91</span>
+                <span className="flex items-center px-3 bg-gray-100 border border-gray-200 rounded-xl text-sm font-semibold text-gray-500">+91</span>
                 <Input
                   type="text"
                   placeholder="10-digit Phone Number"

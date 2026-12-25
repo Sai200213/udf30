@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { User, SubmittedFormData, PortalConfig } from '../../types';
 import { Flame, HelpCircle, Clock, MessageSquareCode, ClipboardCheck, AlertCircle, Sparkles, Smile, ShieldAlert } from 'lucide-react';
 import { getUserStreak, updateOrCreateStreak, submitComplaint, UserStreak, getLocalDateString } from '../../src/services/engagementService';
@@ -28,6 +28,14 @@ const EmployeeEngagementHub: React.FC<EmployeeEngagementHubProps> = ({ authUser,
     const [quizSubmitting, setQuizSubmitting] = useState(false);
     const [quizError, setQuizError] = useState<string | null>(null);
     const [quizResult, setQuizResult] = useState<{ isCorrect: boolean; correctAnswer?: string } | null>(null);
+    const submittingComplaintRef = useRef(false);
+    const complaintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (complaintTimerRef.current) clearTimeout(complaintTimerRef.current);
+        };
+    }, []);
     const [quizzes, setQuizzes] = useState<any[]>([]);
     const [activeQuiz, setActiveQuiz] = useState<any | null>(null);
     
@@ -38,46 +46,47 @@ const EmployeeEngagementHub: React.FC<EmployeeEngagementHubProps> = ({ authUser,
 
     useEffect(() => {
         if (isSafetyQuizEnabled) {
+            let cancelled = false;
+            const loadQuizzes = async () => {
+                try {
+                    const snap = await getDocs(query(collection(db, 'safety_quizzes'), orderBy('createdAt', 'desc')));
+                    if (cancelled) return;
+                    const list = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                    setQuizzes(list);
+                    if (list.length > 0) {
+                        const dayIndex = Math.floor(Date.now() / (1000 * 60 * 60 * 24)) % list.length;
+                        setActiveQuiz(list[dayIndex]);
+                    }
+                } catch (err) {
+                    if (!cancelled) console.error("Failed to load safety quizzes:", err);
+                }
+            };
             loadQuizzes();
+            return () => { cancelled = true; };
         }
     }, [isSafetyQuizEnabled]);
 
-    const loadQuizzes = async () => {
-        try {
-            const snap = await getDocs(query(collection(db, 'safety_quizzes'), orderBy('createdAt', 'desc')));
-            const list = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-            setQuizzes(list);
-            if (list.length > 0) {
-                // Select a quiz deterministically based on today's date
-                const dayIndex = Math.floor(Date.now() / (1000 * 60 * 60 * 24)) % list.length;
-                setActiveQuiz(list[dayIndex]);
-            }
-        } catch (err) {
-            console.error("Failed to load safety quizzes:", err);
-        }
-    };
-
     useEffect(() => {
         if (userId) {
+            let cancelled = false;
+            const loadStreak = async () => {
+                try {
+                    const userStreak = await getUserStreak(userId);
+                    if (cancelled) return;
+                    if (userStreak) {
+                        setStreak(userStreak);
+                    } else {
+                        const newStreak = await updateOrCreateStreak(userId, userName);
+                        if (!cancelled) setStreak(newStreak);
+                    }
+                } catch (err) {
+                    if (!cancelled) console.error("Failed to load user streak:", err);
+                }
+            };
             loadStreak();
+            return () => { cancelled = true; };
         }
     }, [userId]);
-
-    const loadStreak = async () => {
-        try {
-            // Fetch streak
-            const userStreak = await getUserStreak(userId);
-            if (userStreak) {
-                setStreak(userStreak);
-            } else {
-                // Initialize streak on first visit
-                const newStreak = await updateOrCreateStreak(userId, userName);
-                setStreak(newStreak);
-            }
-        } catch (err) {
-            console.error("Failed to load user streak:", err);
-        }
-    };
 
     useEffect(() => {
         if (streak) {
@@ -139,8 +148,9 @@ const EmployeeEngagementHub: React.FC<EmployeeEngagementHubProps> = ({ authUser,
     // Handle complaint submission
     const handleComplaintSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!complaintText.trim()) return;
+        if (submittingComplaintRef.current || submittingComplaint || !complaintText.trim()) return;
 
+        submittingComplaintRef.current = true;
         setSubmittingComplaint(true);
         setComplaintStatus('idle');
         try {
@@ -159,7 +169,8 @@ const EmployeeEngagementHub: React.FC<EmployeeEngagementHubProps> = ({ authUser,
             if (success) {
                 setComplaintStatus('success');
                 setComplaintText('');
-                setTimeout(() => setComplaintStatus('idle'), 4000);
+                if (complaintTimerRef.current) clearTimeout(complaintTimerRef.current);
+                complaintTimerRef.current = setTimeout(() => setComplaintStatus('idle'), 4000);
             } else {
                 setComplaintStatus('error');
             }
@@ -167,6 +178,7 @@ const EmployeeEngagementHub: React.FC<EmployeeEngagementHubProps> = ({ authUser,
             console.error("Failed to submit grievance:", err);
             setComplaintStatus('error');
         } finally {
+            submittingComplaintRef.current = false;
             setSubmittingComplaint(false);
         }
     };
@@ -199,14 +211,14 @@ const EmployeeEngagementHub: React.FC<EmployeeEngagementHubProps> = ({ authUser,
                 </div>
 
                 {complaintStatus === 'success' && (
-                    <div className="bg-emerald-50 border border-emerald-250 text-emerald-800 rounded-xl p-3 text-[10px] font-bold flex items-center space-x-2">
+                    <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl p-3 text-[10px] font-bold flex items-center space-x-2">
                         <ClipboardCheck className="h-4 w-4 text-emerald-600" />
                         <span>Grievance ticket registered. HR Management will audit this.</span>
                     </div>
                 )}
 
                 {complaintStatus === 'error' && (
-                    <div className="bg-red-50 border border-red-250 text-red-800 rounded-xl p-3 text-[10px] font-bold flex items-center space-x-2">
+                    <div className="bg-red-50 border border-red-200 text-red-800 rounded-xl p-3 text-[10px] font-bold flex items-center space-x-2">
                         <AlertCircle className="h-4 w-4" />
                         <span>Grievance registry failed. Please retry.</span>
                     </div>
@@ -358,7 +370,7 @@ const EmployeeEngagementHub: React.FC<EmployeeEngagementHubProps> = ({ authUser,
                                 
                                 <div className="mt-4">
                                     {quizSubmitted ? (
-                                        <div className="text-[10px] font-bold p-3 rounded-xl bg-slate-50 text-slate-700 leading-relaxed border border-slate-150">
+                                        <div className="text-[10px] font-bold p-3 rounded-xl bg-slate-50 text-slate-700 leading-relaxed border border-slate-100">
                                             {quizResult?.isCorrect ? (
                                                 <span className="text-emerald-700">✓ Correct!</span>
                                             ) : quizResult ? (
@@ -379,7 +391,7 @@ const EmployeeEngagementHub: React.FC<EmployeeEngagementHubProps> = ({ authUser,
                                                 type="button"
                                                 disabled={!quizAnswer || quizSubmitting}
                                                 onClick={() => handleQuizSubmit(currentQuiz)}
-                                                className="w-full bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold py-2.5 rounded-xl text-xs transition-all shadow-xs"
+                                                className="w-full bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold py-2.5 rounded-xl text-xs transition-all shadow-sm"
                                             >
                                                 {quizSubmitting ? 'Submitting...' : 'Submit Answer'}
                                             </button>

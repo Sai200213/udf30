@@ -113,10 +113,13 @@ exports.deleteSiteServer = secureOnCall({ timeoutSeconds: 60 }, async (request) 
         );
     }
 
-    // #539: Read & remove site inside a transaction and archive linked vacancies in batches of <= 400
+    // #539 & M-07: Store full snapshot only up to 100 vacancies (plus linkedVacancyIds) to stay well under Firestore's 1 MiB doc limit
     const sitesRef = db.collection('settings').doc('sites');
     const vacSnap = await db.collection('vacancies').where('siteId', '==', siteId).get();
-    const linkedVacancies = vacSnap.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+    const linkedVacancyIds = vacSnap.docs.map(d => d.id);
+    const linkedVacancies = vacSnap.docs.length <= 100
+        ? vacSnap.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }))
+        : vacSnap.docs.slice(0, 100).map(docSnap => ({ id: docSnap.id, status: docSnap.data()?.status || 'Open' }));
     const nowIso = new Date().toISOString();
     const expiryIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
     let resolvedSiteName = siteName || siteId;
@@ -143,7 +146,9 @@ exports.deleteSiteServer = secureOnCall({ timeoutSeconds: 60 }, async (request) 
             subtitle: `${targetSite.city || ''}, ${targetSite.state || ''}`.trim().replace(/^,\s*|,\s*$/g, ''),
             data: targetSite,
             metadata: {
-                linkedVacancies
+                linkedVacancies,
+                linkedVacancyIds: linkedVacancyIds.slice(0, 500),
+                linkedVacancyCount: vacSnap.docs.length
             },
             deletedAt: nowIso,
             deletedBy: request.auth.uid,
@@ -767,13 +772,25 @@ exports.bulkImportEmployeesServer = secureOnCall({ timeoutSeconds: 300, memory: 
                 if (row.address || row.presentAddress) flatCsvFields['Present Address'] = String(row.address || row.presentAddress).trim();
                 if (row.permanentAddress) flatCsvFields['Permanent Address'] = String(row.permanentAddress).trim();
 
+                const BLOCKED_FORMDATA_KEYS = new Set([
+                    '__proto__', 'constructor', 'prototype',
+                    'passwordHash', 'mockPassword', 'isDefaultPassword', 'authProvider',
+                    'uid', 'linkedUid', 'googleUid', 'roleId', 'roles', 'isSuperAdmin',
+                    'permissionOverrides', 'permissions', 'sitesManaged',
+                    'isBlocked', 'isDisabled', 'status', 'isActive', 'isRelieved',
+                    'profileStatus', 'deletedAt', 'deletedBy', 'isDeleted',
+                    'portalId', 'employeeId', 'currentSiteId', 'assignedSiteIds'
+                ]);
+                const rawExtraFormData = (row.formData && typeof row.formData === 'object' && !Array.isArray(row.formData))
+                    ? Object.fromEntries(Object.entries(row.formData).filter(([k]) => !BLOCKED_FORMDATA_KEYS.has(k)))
+                    : {};
                 const mergedFormData = {
                     ...flatCsvFields,
                     fullName: fullNameTrimmed,
                     applicantName: fullNameTrimmed,
                     phoneNumber: row.phoneNumber || '',
                     designation: designationTrimmed,
-                    ...(row.formData || {})
+                    ...rawExtraFormData
                 };
 
                 const employeeRecord = {
@@ -878,19 +895,53 @@ exports.bulkImportEmployeesServer = secureOnCall({ timeoutSeconds: 300, memory: 
 
                 const empRef = db.collection('employees').doc(targetDocId);
                 const subRef = db.collection('onboarding_submissions').doc(targetDocId);
+                const lockRef = db.collection('_employee_id_locks').doc(empId);
 
                 const isOverwriteExisting = overwriteMode === 'overwrite' && Boolean(existingMatch);
-                batch.set(empRef, recordToWrite, { merge: isOverwriteExisting });
+                // H-05: Atomically reserve _employee_id_locks/{empId} so bulk import cannot race with approveOnboardingServer
+                if (!isOverwriteExisting) {
+                    const lockConflict = await db.runTransaction(async (tx) => {
+                        const lockSnap = await tx.get(lockRef);
+                        if (lockSnap.exists && lockSnap.data()?.submissionId && lockSnap.data().submissionId !== targetDocId) {
+                            return true;
+                        }
+                        tx.set(lockRef, {
+                            employeeId: empId,
+                            submissionId: targetDocId,
+                            claimedBy: request.auth.uid,
+                            claimedAt: nowIso
+                        }, { merge: true });
+                        tx.set(empRef, recordToWrite, { merge: false });
+                        tx.set(subRef, {
+                            ...recordToWrite,
+                            formData: mergedFormData,
+                            status: isRelievedMode ? 'Relieved' : 'Approved',
+                            submissionDate: nowIso,
+                            approvedAt: nowIso,
+                            approvedBy: authz.name || 'Bulk Import'
+                        }, { merge: false });
+                        return false;
+                    });
+                    if (lockConflict) {
+                        warnings.push({ row: rowNum, warning: `Skipped "${empId}": Employee ID is currently reserved by another onboarding approval.` });
+                        continue;
+                    }
+                    usedEmpIds.add(empId);
+                    existingEmpByEmpId.set(empId, {
+                        id: targetDocId,
+                        portalId: recordToWrite.portalId,
+                        currentSiteId: siteId,
+                        assignedSiteIds: siteId ? [siteId] : []
+                    });
+                    successfulImports++;
+                    continue;
+                }
+
+                batch.set(empRef, recordToWrite, { merge: true });
                 batch.set(subRef, {
                     ...recordToWrite,
-                    formData: mergedFormData,
-                    ...(isOverwriteExisting ? {} : {
-                        status: isRelievedMode ? 'Relieved' : 'Approved',
-                        submissionDate: nowIso,
-                        approvedAt: nowIso,
-                        approvedBy: authz.name || 'Bulk Import'
-                    })
-                }, { merge: isOverwriteExisting });
+                    formData: mergedFormData
+                }, { merge: true });
 
                 batchOps += 2;
                 successfulImports++;
@@ -1480,8 +1531,17 @@ exports.sendNotificationServer = secureOnCall({ timeoutSeconds: 30 }, async (req
     const isBroadcast = trimmedTarget.startsWith('ROLE:') || trimmedTarget === 'all_admins' || trimmedTarget === 'admin';
 
     if (isBroadcast) {
-        if (!isAdmin) {
-            throw new functions.https.HttpsError('permission-denied', 'Only verified active administrators or staff can broadcast system notifications.');
+        const BROADCAST_ALLOWED_PERMS = [
+            'MANAGE_SYSTEM', 'MANAGE_WORKFLOWS', 'NOTIFICATIONS_BROADCAST',
+            'SUBMISSIONS_APPROVE', 'LEAVES_APPROVE', 'RESIGNATIONS_APPROVE',
+            'ACCOUNT_UPDATES_APPROVE', 'BGV_MANAGE', 'DISCIPLINE_MANAGE',
+            'GRIEVANCES_MANAGE', 'REWARDS_MANAGE'
+        ];
+        const hasBroadcastPerm = isSuperAdmin || (
+            isAdmin && BROADCAST_ALLOWED_PERMS.some(p => authz.permissions.includes(p))
+        );
+        if (!hasBroadcastPerm) {
+            throw new functions.https.HttpsError('permission-denied', 'You do not have permission to broadcast system notifications.');
         }
         const targetRole = trimmedTarget.startsWith('ROLE:') ? trimmedTarget.slice(5).trim() : '';
         if (targetRole && SUPER_ADMIN_ROLE_IDS.has(targetRole) && !isSuperAdmin) {
@@ -1520,28 +1580,29 @@ exports.sendNotificationServer = secureOnCall({ timeoutSeconds: 30 }, async (req
                 const isTargetStaff = staffSnap.exists || userSnap.exists;
                 if (!isTargetStaff) {
                     const empSnap = await resolveEmployeeDocAdmin(db, trimmedTarget).catch(() => null);
-                    if (empSnap && empSnap.exists) {
-                        const ed = empSnap.data() || {};
-                        const empSiteId = String(ed.currentSiteId || ed.siteId || '').trim();
-                        if (!empSiteId || !authz.sitesManaged.includes(empSiteId)) {
-                            throw new functions.https.HttpsError('permission-denied', 'You cannot send notifications to employees outside your assigned sites.');
-                        }
+                    // H-10: Fail closed when target employee cannot be resolved for a site-restricted sender
+                    if (!empSnap || !empSnap.exists) {
+                        throw new functions.https.HttpsError('permission-denied', 'Target employee could not be verified within your assigned sites.');
+                    }
+                    const ed = empSnap.data() || {};
+                    const empSiteId = String(ed.currentSiteId || ed.siteId || '').trim();
+                    if (!empSiteId || !authz.sitesManaged.includes(empSiteId)) {
+                        throw new functions.https.HttpsError('permission-denied', 'You cannot send notifications to employees outside your assigned sites.');
                     }
                 }
             }
         }
     }
-    // Document collision / overwrite protection (UDF-AUD-108 / UDF-F12)
+    // Document collision / overwrite protection (UDF-AUD-108 / UDF-F12 / H-10: atomic .create())
     let notifId = db.collection('notifications').doc().id;
+    let usedClientId = false;
     if (typeof clientProvidedId === 'string' && clientProvidedId.trim()) {
         const candidateId = clientProvidedId.trim();
         if (candidateId.includes('/') || candidateId.includes('..')) {
             throw new functions.https.HttpsError('invalid-argument', 'Invalid notification ID format.');
         }
-        const existingSnap = await db.collection('notifications').doc(candidateId).get();
-        if (!existingSnap.exists) {
-            notifId = candidateId;
-        }
+        notifId = candidateId;
+        usedClientId = true;
     }
 
     const notifDoc = {
@@ -1559,7 +1620,14 @@ exports.sendNotificationServer = secureOnCall({ timeoutSeconds: 30 }, async (req
         timestamp: new Date().toISOString()
     };
 
-    await db.collection('notifications').doc(notifId).set(notifDoc);
+    try {
+        await db.collection('notifications').doc(notifId).create(notifDoc);
+    } catch (createErr) {
+        if (usedClientId && (createErr?.code === 6 || String(createErr?.message || '').toLowerCase().includes('already exists'))) {
+            throw new functions.https.HttpsError('already-exists', 'A notification with this ID already exists.');
+        }
+        throw createErr;
+    }
 
     return {
         success: true,
@@ -1654,112 +1722,117 @@ exports.completeBgvReviewServer = secureOnCall({ timeoutSeconds: 60 }, async (re
     const empData = empSnap && empSnap.exists ? empSnap.data() : {};
     const empSiteId = bgvData.siteId || empData.currentSiteId || empData.siteId || '';
 
-    // Multi-tenant site check for BGV using verified Firestore sitesManaged & permissions (UDF13-06 / UDF-AUD-10)
-    if (!isSuperAdmin) {
-        const hasGlobalScope = permissions.includes('BGV_VIEW_SCOPE_ALL') ||
-            permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL') ||
-            permissions.includes('SUBMISSIONS_VIEW_SCOPE_ALL') ||
-            permissions.includes('MANAGE_SITES') ||
-            permissions.includes('MANAGE_ALL_SITES');
-        if (!hasGlobalScope && (!empSiteId || !authz.sitesManaged.includes(empSiteId))) {
-            throw new functions.https.HttpsError('permission-denied', `You do not have management authority for site "${empSiteId || 'Unassigned'}".`);
-        }
-    }
+    // H-03: Module-only BGV global scope + transactional finalized-state check
+    const hasBgvGlobalScope = isSuperAdmin || permissions.includes('BGV_VIEW_SCOPE_ALL');
+    const FINAL_BGV_SET = new Set(['completed', 'failed', 'rejected', 'verified', 'cleared']);
 
     const approverName = authz.name || token.name || token.email || 'Admin';
     const nowIso = new Date().toISOString();
-    const batch = db.batch();
-
     let finalStatus = '';
     let notificationMessage = '';
 
-    if (action === 'APPROVE') {
-        finalStatus = 'Completed';
-        const bgvUpdates = {
-            status: finalStatus,
-            approvedBy: approverName,
-            approvedDate: nowIso,
-            approvedAt: admin.firestore.FieldValue.serverTimestamp(),
-            notes: (notes || bgvData.notes || '').trim(),
-            updatedAt: nowIso
-        };
-        if (bgvDocumentUrl) bgvUpdates.bgvDocumentUrl = bgvDocumentUrl;
-        if (bgvDocumentPath) bgvUpdates.bgvDocumentPath = bgvDocumentPath;
-        if (bgvDocumentName) bgvUpdates.bgvDocumentName = bgvDocumentName;
-        if (vendorName) bgvUpdates.vendorName = vendorName.trim();
-        if (vendorCaseId) bgvUpdates.vendorCaseId = vendorCaseId.trim();
+    await db.runTransaction(async (tx) => {
+        const freshBgvSnap = await tx.get(bgvRef);
+        if (!freshBgvSnap.exists) {
+            throw new functions.https.HttpsError('not-found', `BGV record "${recordId}" not found.`);
+        }
+        const freshBgvData = freshBgvSnap.data() || {};
+        const currentBgvStatus = String(freshBgvData.status || '').trim().toLowerCase();
+        if (FINAL_BGV_SET.has(currentBgvStatus)) {
+            throw new functions.https.HttpsError('failed-precondition', `BGV record is already finalized ("${freshBgvData.status}").`);
+        }
 
-        batch.update(bgvRef, bgvUpdates);
+        const authSiteId = freshBgvData.siteId || empData.currentSiteId || empData.siteId || '';
+        if (!hasBgvGlobalScope && (!authSiteId || !authz.sitesManaged.includes(authSiteId))) {
+            throw new functions.https.HttpsError('permission-denied', `You do not have management authority for site "${authSiteId || 'Unassigned'}".`);
+        }
 
-        if (empSnap && empSnap.exists) {
-            batch.update(empSnap.ref, {
-                bgvStatus: finalStatus,
-                bgvCompletedAt: nowIso,
-                bgvNotes: (notes || '').trim(),
+        if (action === 'APPROVE') {
+            finalStatus = 'Completed';
+            const bgvUpdates = {
+                status: finalStatus,
+                approvedBy: approverName,
+                approvedDate: nowIso,
+                approvedAt: admin.firestore.FieldValue.serverTimestamp(),
+                notes: (notes || freshBgvData.notes || '').trim(),
                 updatedAt: nowIso
+            };
+            if (bgvDocumentUrl) bgvUpdates.bgvDocumentUrl = bgvDocumentUrl;
+            if (bgvDocumentPath) bgvUpdates.bgvDocumentPath = bgvDocumentPath;
+            if (bgvDocumentName) bgvUpdates.bgvDocumentName = bgvDocumentName;
+            if (vendorName) bgvUpdates.vendorName = vendorName.trim();
+            if (vendorCaseId) bgvUpdates.vendorCaseId = vendorCaseId.trim();
+
+            tx.update(bgvRef, bgvUpdates);
+
+            if (empSnap && empSnap.exists) {
+                tx.update(empSnap.ref, {
+                    bgvStatus: finalStatus,
+                    bgvCompletedAt: nowIso,
+                    bgvNotes: (notes || '').trim(),
+                    updatedAt: nowIso
+                });
+            }
+
+            notificationMessage = 'Your Background Verification (BGV) has been verified and marked Completed.';
+        } else {
+            finalStatus = 'Failed';
+            const reason = (rejectionReason || notes || 'Adverse findings').trim();
+            const bgvUpdates = {
+                status: finalStatus,
+                rejectionReason: reason,
+                rejectedBy: approverName,
+                rejectedDate: nowIso,
+                rejectedAt: admin.firestore.FieldValue.serverTimestamp(),
+                notes: `Adverse / Rejected by ${approverName}: ${reason}`,
+                updatedAt: nowIso
+            };
+
+            tx.update(bgvRef, bgvUpdates);
+
+            if (empSnap && empSnap.exists) {
+                tx.update(empSnap.ref, {
+                    bgvStatus: finalStatus,
+                    bgvNotes: `Adverse / Rejected: ${reason}`,
+                    updatedAt: nowIso
+                });
+            }
+
+            notificationMessage = `Your Background Verification (BGV) status was updated: Adverse findings recorded. Reason: ${reason}`;
+        }
+
+        // Direct notification to employee
+        if (empSnap && empSnap.exists) {
+            const notifTarget = empSnap.data().employeeId || empSnap.id;
+            const notifRef = db.collection('notifications').doc();
+            tx.set(notifRef, {
+                id: notifRef.id,
+                targetUserId: notifTarget,
+                message: notificationMessage,
+                type: action === 'APPROVE' ? 'success' : 'error',
+                read: false,
+                senderId: request.auth.uid,
+                senderName: approverName,
+                createdAt: admin.firestore.FieldValue.serverTimestamp(),
+                timestamp: nowIso
             });
         }
 
-        notificationMessage = 'Your Background Verification (BGV) has been verified and marked Completed.';
-    } else {
-        finalStatus = 'Failed';
-        const reason = (rejectionReason || notes || 'Adverse findings').trim();
-        const bgvUpdates = {
-            status: finalStatus,
-            rejectionReason: reason,
-            rejectedBy: approverName,
-            rejectedDate: nowIso,
-            rejectedAt: admin.firestore.FieldValue.serverTimestamp(),
-            notes: `Adverse / Rejected by ${approverName}: ${reason}`,
-            updatedAt: nowIso
-        };
-
-        batch.update(bgvRef, bgvUpdates);
-
-        if (empSnap && empSnap.exists) {
-            batch.update(empSnap.ref, {
-                bgvStatus: finalStatus,
-                bgvNotes: `Adverse / Rejected: ${reason}`,
-                updatedAt: nowIso
-            });
-        }
-
-        notificationMessage = `Your Background Verification (BGV) status was updated: Adverse findings recorded. Reason: ${reason}`;
-    }
-
-    // Direct notification to employee
-    if (empSnap && empSnap.exists) {
-        const notifTarget = empSnap.data().employeeId || empSnap.id;
-        const notifRef = db.collection('notifications').doc();
-        batch.set(notifRef, {
-            id: notifRef.id,
-            targetUserId: notifTarget,
-            message: notificationMessage,
-            type: action === 'APPROVE' ? 'success' : 'error',
-            read: false,
-            senderId: request.auth.uid,
-            senderName: approverName,
-            createdAt: admin.firestore.FieldValue.serverTimestamp(),
-            timestamp: nowIso
+        // Audit Log
+        const auditRef = db.collection('audit_logs').doc();
+        tx.set(auditRef, {
+            action: action === 'APPROVE' ? 'BGV_APPROVE' : 'BGV_REJECT',
+            actionType: action === 'APPROVE' ? 'APPROVAL' : 'REJECTION',
+            category: 'BGV',
+            targetModule: 'BGV',
+            targetId: recordId,
+            actorId: request.auth.uid,
+            actorEmail: token.email || 'Admin',
+            actorName: approverName || token.name || 'Admin',
+            details: `${approverName} marked BGV for ${targetEmpId || recordId} as "${finalStatus}". Notes/Reason: ${notes || rejectionReason || 'None'}`,
+            timestamp: admin.firestore.FieldValue.serverTimestamp()
         });
-    }
-
-    // Audit Log
-    const auditRef = db.collection('audit_logs').doc();
-    batch.set(auditRef, {
-        action: action === 'APPROVE' ? 'BGV_APPROVE' : 'BGV_REJECT',
-        actionType: action === 'APPROVE' ? 'APPROVAL' : 'REJECTION',
-        category: 'BGV',
-        targetModule: 'BGV',
-        targetId: recordId,
-        actorId: request.auth.uid,
-        actorEmail: token.email || 'Admin',
-        actorName: approverName || token.name || 'Admin',
-        details: `${approverName} marked BGV for ${targetEmpId || recordId} as "${finalStatus}". Notes/Reason: ${notes || rejectionReason || 'None'}`,
-        timestamp: admin.firestore.FieldValue.serverTimestamp()
     });
-
-    await batch.commit();
 
     return {
         success: true,
@@ -1830,13 +1903,9 @@ exports.updateEmployeeIdServer = secureOnCall({ timeoutSeconds: 120 }, async (re
     const subData = subSnap?.exists ? (subSnap.data() || {}) : {};
     const empData = empSnap?.exists ? (empSnap.data() || {}) : {};
 
-    // Site authorization check for non-global staff
+    // Site authorization check for non-global staff (H-08: EMPLOYEES_VIEW_SCOPE_ALL only)
     if (!authz.isSuperAdmin) {
-        const hasGlobalScope =
-            authz.permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL') ||
-            authz.permissions.includes('SUBMISSIONS_VIEW_SCOPE_ALL') ||
-            authz.permissions.includes('MANAGE_ALL_SITES') ||
-            authz.permissions.includes('MANAGE_SITES');
+        const hasGlobalScope = authz.permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL');
         const targetSites = Array.from(new Set([
             empData.currentSiteId,
             empData.siteId,
@@ -1860,10 +1929,13 @@ exports.updateEmployeeIdServer = secureOnCall({ timeoutSeconds: 120 }, async (re
     }
     const nowIso = new Date().toISOString();
 
+    const copiedDestPaths = new Set();
     const rewriteIdPathsDeep = (val, oldPref, newPref) => {
         if (!oldPref || oldPref === newPref || !val) return val;
         if (typeof val === 'string') {
-            return val.startsWith(oldPref) ? val.replace(oldPref, newPref) : val;
+            if (!val.startsWith(oldPref)) return val;
+            const dest = val.replace(oldPref, newPref);
+            return copiedDestPaths.has(dest) ? dest : val;
         }
         if (Array.isArray(val)) return val.map(v => rewriteIdPathsDeep(v, oldPref, newPref));
         if (typeof val === 'object') {
@@ -1886,7 +1958,12 @@ exports.updateEmployeeIdServer = secureOnCall({ timeoutSeconds: 120 }, async (re
             const [files] = await bucket.getFiles({ prefix: oldStoragePrefix });
             for (const f of files) {
                 const dest = f.name.replace(oldStoragePrefix, newStoragePrefix);
-                await f.copy(dest).catch(() => { });
+                try {
+                    await f.copy(dest);
+                    copiedDestPaths.add(dest);
+                } catch (copyErr) {
+                    console.warn(`[updateEmployeeIdServer] Skipped failed copy ${f.name} -> ${dest}:`, copyErr.message);
+                }
             }
         } catch (storageErr) {
             console.warn('[updateEmployeeIdServer] Storage migration warning:', storageErr.message);
@@ -2298,26 +2375,28 @@ exports.updateStaffUserServer = secureOnCall({ timeoutSeconds: 60 }, async (requ
         }
     }
 
+    // M-04: Capture Auth state and pre-check email conflict BEFORE mutating Auth; apply Auth update AFTER Firestore tx commits
     let priorClaims = null;
+    let pendingAuthUpdates = {};
+    let authUserExists = false;
     try {
         const authUser = await admin.auth().getUser(cleanUid);
+        authUserExists = true;
         priorClaims = authUser.customClaims || null;
-        const authUpdates = {};
         if ((authUser.email || '').toLowerCase() !== cleanEmail) {
-            authUpdates.email = cleanEmail;
+            const existingByEmail = await admin.auth().getUserByEmail(cleanEmail).catch(() => null);
+            if (existingByEmail && existingByEmail.uid !== cleanUid) {
+                throw new functions.https.HttpsError('already-exists', `Email "${cleanEmail}" already exists in Authentication.`);
+            }
+            pendingAuthUpdates.email = cleanEmail;
         }
         if ((authUser.displayName || '') !== cleanName) {
-            authUpdates.displayName = cleanName;
-        }
-        if (Object.keys(authUpdates).length > 0) {
-            await admin.auth().updateUser(cleanUid, authUpdates);
+            pendingAuthUpdates.displayName = cleanName;
         }
     } catch (authErr) {
-        if (authErr.code === 'auth/email-already-exists') {
-            throw new functions.https.HttpsError('already-exists', `Email "${cleanEmail}" already exists in Authentication.`);
-        }
+        if (authErr instanceof functions.https.HttpsError) throw authErr;
         if (authErr.code !== 'auth/user-not-found') {
-            throw new functions.https.HttpsError('internal', authErr.message || 'Failed to update Firebase Auth user.');
+            throw new functions.https.HttpsError('internal', authErr.message || 'Failed to inspect Firebase Auth user.');
         }
     }
 
@@ -2362,8 +2441,8 @@ exports.updateStaffUserServer = secureOnCall({ timeoutSeconds: 60 }, async (requ
         updatedBy: callerUid
     };
 
-    // Read active staff IDs outside transaction to avoid redundant collection scans on tx retries (UDF-AUD-483)
-    const activeStaffSnap = await db.collection('staff_accounts').select().get();
+    // Read active staff IDs outside transaction to avoid redundant collection scans on tx retries (UDF-AUD-483, L-04 bounded)
+    const activeStaffSnap = await db.collection('staff_accounts').select().limit(500).get();
     const validStaffIds = new Set(activeStaffSnap.docs.map(d => d.id));
     validStaffIds.add(cleanUid);
 
@@ -2426,6 +2505,26 @@ exports.updateStaffUserServer = secureOnCall({ timeoutSeconds: 60 }, async (requ
             }
         }
     });
+
+    // M-04: Apply Firebase Auth updates strictly AFTER Firestore tx commits (roll back email/name on rare race error)
+    if (authUserExists && Object.keys(pendingAuthUpdates).length > 0) {
+        try {
+            await admin.auth().updateUser(cleanUid, pendingAuthUpdates);
+        } catch (authErr) {
+            const rollback = {
+                name: currentData.name || cleanName,
+                email: currentEmail || cleanEmail
+            };
+            await Promise.all([
+                staffSnap.exists ? staffRef.set(rollback, { merge: true }).catch(() => { }) : Promise.resolve(),
+                legacyUserSnap.exists ? legacyUserRef.set(rollback, { merge: true }).catch(() => { }) : Promise.resolve()
+            ]);
+            if (authErr.code === 'auth/email-already-exists') {
+                throw new functions.https.HttpsError('already-exists', `Email "${cleanEmail}" already exists in Authentication.`);
+            }
+            throw new functions.https.HttpsError('internal', authErr.message || 'Failed to update Firebase Auth user.');
+        }
+    }
 
     const mergedAfter = { ...currentData, ...allowlistedUpdates };
     const claimsRes = await computeAndApplyUserClaims(cleanUid, cleanUid, mergedAfter).catch(() => null);
@@ -2603,12 +2702,7 @@ exports.deleteWorkflowRequestServer = secureOnCall(async (request) => {
     const initialData = initialSnap.data() || {};
     const siteId = initialData.siteId || '';
     if (!authz.isSuperAdmin) {
-        const hasGlobalScope =
-            authz.permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL') ||
-            authz.permissions.includes('SUBMISSIONS_VIEW_SCOPE_ALL') ||
-            authz.permissions.includes('MANAGE_SITES') ||
-            authz.permissions.includes('MANAGE_ALL_SITES') ||
-            authz.permissions.includes(`${cfg.mod}_VIEW_SCOPE_ALL`);
+        const hasGlobalScope = authz.permissions.includes(`${cfg.mod}_VIEW_SCOPE_ALL`);
         if (!hasGlobalScope && (!siteId || !authz.sitesManaged.includes(siteId))) {
             throw new functions.https.HttpsError('permission-denied', `You are not authorized for site "${siteId || 'Unassigned'}".`);
         }
@@ -2629,39 +2723,46 @@ exports.deleteWorkflowRequestServer = secureOnCall(async (request) => {
             empTxSnap = await tx.get(empSnap.ref);
         }
 
-        if (cfg.col === 'leave_requests' && freshData.status === 'Approved' && freshData.startDate && freshData.endDate && empTxSnap && empTxSnap.exists) {
-            const [sY, sM, sD] = String(freshData.startDate).split('-').map(Number);
-            const [eY, eM, eD] = String(freshData.endDate).split('-').map(Number);
-            if (!isNaN(sY) && !isNaN(eY)) {
-                const daysTaken = Math.round((Date.UTC(eY, eM - 1, eD) - Date.UTC(sY, sM - 1, sD)) / (1000 * 3600 * 24)) + 1;
-                if (daysTaken > 0) {
-                    const balanceKey = resolveLeaveBalanceKey(freshData.leaveType);
-                    const ed = empTxSnap.data() || {};
-                    const curBal = (ed.leaveBalance && ed.leaveBalance[balanceKey] !== undefined && !isNaN(Number(ed.leaveBalance[balanceKey])))
-                        ? Number(ed.leaveBalance[balanceKey])
-                        : 0;
-                    const nextBal = curBal + daysTaken;
-                    tx.update(empSnap.ref, {
-                        [`leaveBalance.${balanceKey}`]: nextBal
-                    });
-                    appendLeaveLedgerEntry(tx, db, {
-                        employeeId: ed.employeeId || freshData.employeeId || empSnap.id,
-                        employeeDocId: empSnap.id,
-                        siteId: ed.currentSiteId || ed.siteId || freshData.siteId || '',
-                        leaveType: freshData.leaveType || balanceKey,
-                        balanceKey,
-                        entryType: 'CREDIT_DELETE_REFUND',
-                        previousBalance: curBal,
-                        delta: daysTaken,
-                        newBalance: nextBal,
-                        requestId: reqRef.id,
-                        reason: `Refund on permanent deletion of approved leave request (${freshData.startDate || ''} to ${freshData.endDate || ''})`,
-                        actorId: uid,
-                        actorName: authz.name || 'Admin',
-                        actorEmail: token.email || authz.email || ''
-                    });
-                    refundedDays = daysTaken;
+        if (cfg.col === 'leave_requests' && freshData.status === 'Approved' && empTxSnap && empTxSnap.exists) {
+            // M-12: Prefer stored deductedDays from approval to avoid minting free leave days; fall back to date span only when absent
+            let daysTaken = 0;
+            const storedDeducted = Number(freshData.deductedDays);
+            if (Number.isFinite(storedDeducted) && storedDeducted > 0) {
+                daysTaken = storedDeducted;
+            } else if (freshData.startDate && freshData.endDate) {
+                const [sY, sM, sD] = String(freshData.startDate).split('-').map(Number);
+                const [eY, eM, eD] = String(freshData.endDate).split('-').map(Number);
+                if (!isNaN(sY) && !isNaN(eY)) {
+                    daysTaken = Math.round((Date.UTC(eY, eM - 1, eD) - Date.UTC(sY, sM - 1, sD)) / (1000 * 3600 * 24)) + 1;
                 }
+            }
+            if (daysTaken > 0) {
+                const balanceKey = resolveLeaveBalanceKey(freshData.leaveType);
+                const ed = empTxSnap.data() || {};
+                const curBal = (ed.leaveBalance && ed.leaveBalance[balanceKey] !== undefined && !isNaN(Number(ed.leaveBalance[balanceKey])))
+                    ? Number(ed.leaveBalance[balanceKey])
+                    : 0;
+                const nextBal = curBal + daysTaken;
+                tx.update(empSnap.ref, {
+                    [`leaveBalance.${balanceKey}`]: nextBal
+                });
+                appendLeaveLedgerEntry(tx, db, {
+                    employeeId: ed.employeeId || freshData.employeeId || empSnap.id,
+                    employeeDocId: empSnap.id,
+                    siteId: ed.currentSiteId || ed.siteId || freshData.siteId || '',
+                    leaveType: freshData.leaveType || balanceKey,
+                    balanceKey,
+                    entryType: 'CREDIT_DELETE_REFUND',
+                    previousBalance: curBal,
+                    delta: daysTaken,
+                    newBalance: nextBal,
+                    requestId: reqRef.id,
+                    reason: `Refund on permanent deletion of approved leave request (${freshData.startDate || ''} to ${freshData.endDate || ''})`,
+                    actorId: uid,
+                    actorName: authz.name || 'Admin',
+                    actorEmail: token.email || authz.email || ''
+                });
+                refundedDays = daysTaken;
             }
         }
 
@@ -2730,11 +2831,7 @@ exports.adjustLeaveBalanceServer = secureOnCall(async (request) => {
     const initialEmpData = empSnap.data() || {};
     const empSiteId = initialEmpData.currentSiteId || initialEmpData.siteId || '';
     if (!authz.isSuperAdmin) {
-        const hasGlobalScope =
-            authz.permissions.includes('LEAVES_VIEW_SCOPE_ALL') ||
-            authz.permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL') ||
-            authz.permissions.includes('MANAGE_SITES') ||
-            authz.permissions.includes('MANAGE_ALL_SITES');
+        const hasGlobalScope = authz.permissions.includes('LEAVES_VIEW_SCOPE_ALL');
         if (!hasGlobalScope && (!empSiteId || !authz.sitesManaged.includes(empSiteId))) {
             throw new functions.https.HttpsError('permission-denied', `You are not authorized for site "${empSiteId || 'Unassigned'}".`);
         }
@@ -2856,7 +2953,8 @@ exports.createDisciplinaryActionServer = secureOnCall(async (request) => {
         throw new functions.https.HttpsError('not-found', `Employee "${cleanEmpId}" not found.`);
     }
     const empData = empSnap.data() || {};
-    const resolvedSiteId = String(empData.currentSiteId || empData.siteId || siteId || '').trim();
+    // H-12: Always derive site authorization strictly from authoritative employee record
+    const resolvedSiteId = String(empData.currentSiteId || empData.siteId || empData.lastSiteId || '').trim();
     const resolvedName = String(
         empData.applicantName ||
         empData.name ||
@@ -2867,12 +2965,7 @@ exports.createDisciplinaryActionServer = secureOnCall(async (request) => {
     ).trim();
 
     if (!authz.isSuperAdmin) {
-        const hasGlobalScope =
-            authz.permissions.includes('DISCIPLINE_VIEW_SCOPE_ALL') ||
-            authz.permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL') ||
-            authz.permissions.includes('SUBMISSIONS_VIEW_SCOPE_ALL') ||
-            authz.permissions.includes('MANAGE_SITES') ||
-            authz.permissions.includes('MANAGE_ALL_SITES');
+        const hasGlobalScope = authz.permissions.includes('DISCIPLINE_VIEW_SCOPE_ALL');
         if (!hasGlobalScope && (!resolvedSiteId || !authz.sitesManaged.includes(resolvedSiteId))) {
             throw new functions.https.HttpsError('permission-denied', `You are not authorized for site "${resolvedSiteId || 'Unassigned'}".`);
         }
@@ -3080,9 +3173,7 @@ exports.updateRewardRedemptionServer = secureOnCall({ timeoutSeconds: 30 }, asyn
         }
         const data = snap.data() || {};
         if (!authz.isSuperAdmin) {
-            const hasGlobalScope =
-                authz.permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL') ||
-                authz.permissions.includes('GRIEVANCES_VIEW_SCOPE_ALL');
+            const hasGlobalScope = authz.permissions.includes('REWARDS_VIEW_SCOPE_ALL');
             const recSiteId = data.siteId || '';
             if (!hasGlobalScope && (!recSiteId || !authz.sitesManaged.includes(recSiteId))) {
                 throw new functions.https.HttpsError('permission-denied', 'You do not have site authority for this redemption.');

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Search, Filter, Link2, Copy, Check, Trash2, ShieldAlert, RotateCcw, AlertTriangle, Clock, CheckCircle2, AlertCircle } from 'lucide-react';
 import { CorrectionRequest, FormSection, Role, Permission, User } from '../types';
 import { getAllCorrectionRequests, revokeCorrectionRequest, deleteCorrectionRequest } from '../src/services/employeeService';
@@ -35,18 +35,35 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isClearingExpired, setIsClearingExpired] = useState(false);
   const [deletingRequestId, setDeletingRequestId] = useState<string | null>(null);
+  const [revokingRequestId, setRevokingRequestId] = useState<string | null>(null);
+  const isMountedRef = useRef(true);
+  const fetchReqIdRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   // Load correction requests
   const fetchRequests = async (silent = false) => {
+    const reqId = ++fetchReqIdRef.current;
     if (!silent) setIsLoading(true);
     try {
       const data = await getAllCorrectionRequests();
+      if (!isMountedRef.current || reqId !== fetchReqIdRef.current) return;
       setRequests(data);
     } catch (error: any) {
+      if (!isMountedRef.current || reqId !== fetchReqIdRef.current) return;
       console.error("Failed to fetch correction requests:", error);
       onNotify("Failed to fetch correction requests", "error");
     } finally {
-      setIsLoading(false);
+      if (isMountedRef.current && reqId === fetchReqIdRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -100,7 +117,8 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
       .then(() => {
         setCopiedId(req.id);
         onNotify("Correction link copied to clipboard!", "success");
-        setTimeout(() => setCopiedId(null), 2000);
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => setCopiedId(null), 2000);
       })
       .catch(err => {
         console.error("Failed to copy link:", err);
@@ -110,9 +128,15 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
 
   // Revoke Handler
   const handleRevoke = async (req: CorrectionRequest) => {
+    if (revokingRequestId) return;
+    if (!canRevokeCorrection) {
+      onNotify("You do not have permission to revoke correction requests.", "error");
+      return;
+    }
     if (!window.confirm(`Are you sure you want to revoke this correction link for ${req.applicantName}? The recipient will no longer be able to make edits.`)) {
       return;
     }
+    setRevokingRequestId(req.id);
     try {
       await revokeCorrectionRequest(req.id);
       onNotify("Correction link revoked successfully.", "success");
@@ -123,6 +147,8 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
     } catch (error: any) {
       console.error("Failed to revoke request:", error);
       onNotify("Failed to revoke correction request", "error");
+    } finally {
+      setRevokingRequestId(null);
     }
   };
 
@@ -348,8 +374,68 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
         </div>
       </div>
 
+      {/* Mobile Card List (M-52) */}
+      <div className="block md:hidden space-y-3">
+        {isLoading ? (
+          <div className="bg-white rounded-xl border border-gray-200 px-4 py-12 text-center text-gray-400 shadow-sm">
+            <div className="flex flex-col items-center justify-center space-y-2">
+              <RotateCcw size={24} className="animate-spin text-blue-500" />
+              <span className="text-sm font-medium">Fetching secure tokens...</span>
+            </div>
+          </div>
+        ) : filteredRequests.length === 0 ? (
+          <div className="bg-white rounded-xl border border-gray-200 px-4 py-12 text-center text-gray-400 italic shadow-sm">
+            No matching correction requests found.
+          </div>
+        ) : (
+          filteredRequests.map(req => {
+            const isExpired = req.status === 'expired' || new Date(req.expiresAt) < new Date();
+            const canRevokeActive = req.status === 'pending' && !isExpired;
+            return (
+              <div key={req.id} className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-gray-900 break-words">{req.applicantName}</div>
+                    <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-tight ${req.targetType === 'employee' ? 'bg-purple-100 text-purple-800' : 'bg-amber-100 text-amber-800'}`}>
+                        {req.targetType === 'employee' ? 'Employee' : 'Onboarding'}
+                      </span>
+                      <span className="text-xs font-mono text-gray-500">{req.targetId}</span>
+                    </div>
+                  </div>
+                  <div className="shrink-0">{getStatusBadge(req.status, req.expiresAt)}</div>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {req.requestedFields.map(fieldId => (
+                    <span key={fieldId} className="px-2 py-0.5 text-[11px] bg-slate-100 text-slate-700 rounded border border-slate-200">
+                      {getFieldLabel(fieldId)}
+                    </span>
+                  ))}
+                </div>
+                <div className="text-[11px] text-gray-500 space-y-0.5">
+                  <div>Created: {new Date(req.createdAt).toLocaleString()}</div>
+                  <div>Expires: {new Date(req.expiresAt).toLocaleString()}</div>
+                  <div>By: {req.createdBy || 'System'} • {req.deleteOldFiles ? 'Clean Replace' : 'Keep Old Files'}</div>
+                </div>
+                <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
+                  <Button variant="secondary" size="sm" onClick={() => handleCopyLink(req)} title="Copy Correction Link" className="bg-white hover:bg-slate-50">
+                    {copiedId === req.id ? <Check size={14} className="text-green-600" /> : <Copy size={14} className="text-gray-500" />}
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={() => handleRevoke(req)} disabled={!canRevokeActive || !canRevokeCorrection || revokingRequestId !== null} className={`bg-white ${canRevokeActive ? 'hover:bg-amber-50 hover:border-amber-200' : 'opacity-40 cursor-not-allowed'}`}>
+                    <ShieldAlert size={14} className={canRevokeActive ? 'text-amber-500' : 'text-gray-400'} />
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={() => handleDelete(req)} disabled={!canDeleteCorrection || deletingRequestId !== null} className="bg-white hover:bg-red-50 hover:border-red-200">
+                    <Trash2 size={14} className="text-red-500" />
+                  </Button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
       {/* Requests Table */}
-      <div className="bg-white shadow-md rounded-lg overflow-hidden border border-gray-200">
+      <div className="hidden md:block bg-white shadow-md rounded-lg overflow-hidden border border-gray-200">
         <div className="overflow-x-auto">
           <table className="min-w-full divide-y divide-gray-200">
             <thead className="bg-gray-50">
@@ -467,7 +553,7 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
                             variant="secondary"
                             size="sm"
                             onClick={() => handleRevoke(req)}
-                            disabled={!canRevokeActive || !canRevokeCorrection}
+                            disabled={!canRevokeActive || !canRevokeCorrection || revokingRequestId !== null}
                             title={canRevokeActive ? "Revoke / Expire Link" : "Cannot Revoke (Already Expired/Used)"}
                             className={`bg-white ${canRevokeActive ? 'hover:bg-amber-50 hover:border-amber-200' : 'opacity-40 cursor-not-allowed'}`}
                           >

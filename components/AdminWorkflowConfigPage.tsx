@@ -25,25 +25,27 @@ const AdminWorkflowConfigPage: React.FC<AdminWorkflowConfigPageProps> = ({ workf
   };
   
   const addLevel = (moduleId: 'LEAVES' | 'ACCOUNT_UPDATES' | 'SUBMISSIONS' | 'RESIGNATIONS') => {
+    const existing = workflowConfigs.find(c => c.moduleId === moduleId);
+    const nextLevel = existing ? existing.levels.length + 1 : 1;
     setWorkflowConfigs(prev => prev.map(config => {
       if (config.moduleId === moduleId) {
-        const nextLevel = config.levels.length + 1;
         const activeRoles = roles.filter(r => !r.isDisabled);
-        if(logAction) logAction('UPDATE', 'SYSTEM', `Added Level ${nextLevel} to ${moduleId} workflow`);
         return {
           ...config,
-          levels: [...config.levels, { level: nextLevel, roleId: activeRoles[0]?.id || roles[0]?.id || '' }]
+          levels: [...config.levels, { level: config.levels.length + 1, roleId: activeRoles[0]?.id || roles[0]?.id || '' }]
         };
       }
       return config;
     }));
+    if (existing && logAction) logAction('UPDATE', 'SYSTEM', `Added Level ${nextLevel} to ${moduleId} workflow`);
   };
 
   const removeLevel = (moduleId: 'LEAVES' | 'ACCOUNT_UPDATES' | 'SUBMISSIONS' | 'RESIGNATIONS', levelNum: number) => {
+    const existing = workflowConfigs.find(c => c.moduleId === moduleId);
+    if (!existing || existing.levels.length <= 1) return;
     setWorkflowConfigs(prev => prev.map(config => {
       if (config.moduleId === moduleId) {
         if (config.levels.length === 1) return config; // Must have at least one
-        if(logAction) logAction('UPDATE', 'SYSTEM', `Removed Level ${levelNum} from ${moduleId} workflow`);
         const newLevels = config.levels
           .filter(l => l.level !== levelNum)
           .map((l, i) => ({ ...l, level: i + 1 }));
@@ -51,6 +53,7 @@ const AdminWorkflowConfigPage: React.FC<AdminWorkflowConfigPageProps> = ({ workf
       }
       return config;
     }));
+    if (logAction) logAction('UPDATE', 'SYSTEM', `Removed Level ${levelNum} from ${moduleId} workflow`);
   };
 
   const updateLevelRole = (moduleId: 'LEAVES' | 'ACCOUNT_UPDATES' | 'SUBMISSIONS' | 'RESIGNATIONS', levelNum: number, roleId: string) => {

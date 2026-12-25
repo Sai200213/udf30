@@ -317,6 +317,8 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
 
   const handleGuestVerify = async (e: React.FormEvent) => {
     e.preventDefault();
+    // H-60: Guard re-entry and always reset spinner on { success: false }
+    if (verifyingGuest) return;
     setVerificationError(null);
 
     if (!verificationDob) {
@@ -338,7 +340,7 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
     setVerifyingGuest(true);
 
     try {
-// SEC-15: Strict server-side verification with rate limiting (eliminates plaintext client leak)
+      // SEC-15: Strict server-side verification with rate limiting (eliminates plaintext client leak)
       try {
         const serverVerify = await verifyCorrectionIdentityClient(token, verificationDob, verificationPhone);
         if (serverVerify && serverVerify.success) {
@@ -349,12 +351,13 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
           await ensureAuthenticated();
           setGuestVerified(true);
           await loadCorrectionDetails(true);
-          setVerifyingGuest(false);
+          return;
+        } else {
+          setVerificationError((serverVerify as any)?.message || "Verification failed: details do not match our records.");
           return;
         }
       } catch (srvErr: any) {
         setVerificationError(srvErr.message || "Verification failed: details do not match our records.");
-        setVerifyingGuest(false);
         return;
       }
     } catch (err: any) {
@@ -777,7 +780,7 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
 
   if (!initialSignOutDone || loading) {
     return (
-      <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center p-6">
+      <div className="min-h-screen-safe bg-gray-50 flex flex-col items-center justify-center p-6">
         <Loader2 className="animate-spin text-blue-600 mb-3" size={40} />
         <p className="text-gray-600 font-medium">Validating correction request details...</p>
       </div>
@@ -787,8 +790,8 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
   // Error State (Invalid token, expired, completed, wrong auth match)
   if (error) {
     return (
-      <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center p-4">
-        <div className="w-full max-w-md bg-white rounded-3xl border border-gray-150 p-6 md:p-8 shadow-sm text-center">
+      <div className="min-h-screen-safe bg-gray-50 flex flex-col items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white rounded-3xl border border-gray-100 p-6 md:p-8 shadow-sm text-center">
           <div className="w-12 h-12 bg-red-50 text-red-600 rounded-xl flex items-center justify-center mx-auto mb-6">
             <AlertTriangle size={24} />
           </div>
@@ -800,7 +803,7 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
             type="button"
             onClick={() => navigate('/')}
             variant="secondary"
-            className="w-full bg-white border-gray-250 hover:bg-gray-50 text-gray-700 rounded-xl py-2.5 font-semibold shadow-sm flex items-center justify-center gap-2"
+            className="w-full bg-white border-gray-200 hover:bg-gray-50 text-gray-700 rounded-xl py-2.5 font-semibold shadow-sm flex items-center justify-center gap-2"
           >
             <ArrowLeft size={16} />
             Back to Home
@@ -813,8 +816,8 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
   // Verification Screen for Manual Guests
   if (requestDoc && requestDoc.status === 'pending' && authNeededProvider === null && !guestVerified) {
     return (
-      <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center p-4">
-        <div className="w-full max-w-md bg-white rounded-3xl border border-gray-150 p-6 md:p-8 shadow-sm">
+      <div className="min-h-screen-safe bg-gray-50 flex flex-col items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white rounded-3xl border border-gray-100 p-6 md:p-8 shadow-sm">
           <div className="w-12 h-12 bg-blue-50 text-blue-600 rounded-xl flex items-center justify-center mb-6">
             <Lock size={24} />
           </div>
@@ -866,8 +869,8 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
   // Sign In Screens (Google Redirect or Manual Login Prompt)
   if (requestDoc && requestDoc.status === 'pending' && !isIdentityVerified) {
     return (
-      <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center p-4">
-        <div className="w-full max-w-md bg-white rounded-3xl border border-gray-150 p-6 md:p-8 shadow-sm text-center">
+      <div className="min-h-screen-safe bg-gray-50 flex flex-col items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white rounded-3xl border border-gray-100 p-6 md:p-8 shadow-sm text-center">
           <div className="w-12 h-12 bg-amber-50 text-amber-600 rounded-xl flex items-center justify-center mx-auto mb-6">
             <Lock size={24} />
           </div>
@@ -886,7 +889,7 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
               )}
 
               {currentUser && (
-                <div className="p-4 bg-red-50 border border-red-150 rounded-2xl text-left text-sm text-red-800 space-y-2 mb-4">
+                <div className="p-4 bg-red-50 border border-red-100 rounded-2xl text-left text-sm text-red-800 space-y-2 mb-4">
                   <div className="flex items-start gap-2.5">
                     <AlertCircle size={18} className="flex-shrink-0 text-red-500 mt-0.5" />
                     <div>
@@ -940,8 +943,8 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
   // Success State (Form submitted successfully)
   if (success) {
     return (
-      <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center p-4">
-        <div className="w-full max-w-md bg-white rounded-3xl border border-gray-150 p-6 md:p-8 shadow-sm text-center">
+      <div className="min-h-screen-safe bg-gray-50 flex flex-col items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white rounded-3xl border border-gray-100 p-6 md:p-8 shadow-sm text-center">
           <div className="w-12 h-12 bg-green-50 text-green-600 rounded-xl flex items-center justify-center mx-auto mb-6">
             <CheckCircle2 size={24} />
           </div>
@@ -969,8 +972,8 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
 
   // Active Correction Form View
   return (
-    <div className="min-h-screen bg-gray-50 p-4 md:p-8 flex items-center justify-center">
-      <div className="w-full max-w-2xl bg-white rounded-3xl border border-gray-150 shadow-sm overflow-hidden">
+    <div className="min-h-screen-safe bg-gray-50 p-4 md:p-8 flex items-center justify-center">
+      <div className="w-full max-w-2xl bg-white rounded-3xl border border-gray-100 shadow-sm overflow-hidden">
         
         {/* Header */}
         <div className="p-6 md:p-8 border-b border-gray-100 bg-gradient-to-r from-blue-50/50 to-indigo-50/10">

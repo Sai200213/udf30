@@ -23,7 +23,7 @@ const TermsOfServicePage: React.FC = () => {
     }, []);
 
     return (
-        <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+        <div className="min-h-screen-safe bg-slate-50 flex flex-col font-sans">
             <SEOHead
                 title="Terms of Service | Unique Delta Force Security"
                 description="Read the official Terms of Service and terms of use for Unique Delta Force Pvt Ltd services and online portal."

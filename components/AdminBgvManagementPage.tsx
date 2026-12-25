@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { BgvRecord, BgvStatus, Site, Role, User, Permission, FormSection, PortalConfig } from '../types';
 import Button from './common/Button';
 import Input from './common/Input';
@@ -145,6 +145,13 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [isSubmittingAction, setIsSubmittingAction] = useState(false);
   const [copiedCandidateId, setCopiedCandidateId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   // Private photo blob URL cache
   const [photoBlobUrls, setPhotoBlobUrls] = useState<Record<string, string>>({});
@@ -169,16 +176,22 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
 
   // 2. Fetch secure photo blob when packet modal is opened
   useEffect(() => {
-    if (selectedCandidate && selectedCandidate.photoUrl && !photoBlobUrls[selectedCandidate.id]) {
-      getSecureURL(selectedCandidate.photoUrl)
-        .then(blobUrl => {
-          if (blobUrl) {
-            setPhotoBlobUrls(prev => ({ ...prev, [selectedCandidate.id]: blobUrl }));
-          }
-        })
-        .catch(err => log.error('Failed to resolve photo blob:', err));
+    if (!selectedCandidate || !selectedCandidate.photoUrl || photoBlobUrls[selectedCandidate.id]) {
+      return;
     }
-  }, [selectedCandidate]);
+    let cancelled = false;
+    const candidateId = selectedCandidate.id;
+    getSecureURL(selectedCandidate.photoUrl)
+      .then(blobUrl => {
+        if (!cancelled && blobUrl) {
+          setPhotoBlobUrls(prev => (prev[candidateId] ? prev : { ...prev, [candidateId]: blobUrl }));
+        }
+      })
+      .catch(err => {
+        if (!cancelled) log.error('Failed to resolve photo blob:', err);
+      });
+    return () => { cancelled = true; };
+  }, [selectedCandidate, photoBlobUrls]);
 
   // Sites requiring BGV (#589: filter strictly to authorized sites when lacking global scope)
   const scopedSites = useMemo(() => {
@@ -194,6 +207,8 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
 
   // Handle Syncing candidates from active employees using configured fields
   const handleSyncCandidates = async () => {
+    // M-37: Early busy-return guard
+    if (isSyncing) return;
     setIsSyncing(true);
     try {
       const added = await syncBgvCandidates(
@@ -220,7 +235,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
 
   // Save Extraction Fields Configuration
   const handleSaveExtractionFields = async () => {
-    if (!canConfigureFields) return;
+    if (!canConfigureFields || isSavingConfig) return;
     setIsSavingConfig(true);
     try {
       const currentConfig = portalConfig || {
@@ -268,8 +283,8 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
     }
   };
 
-  // Filter records
-  const filteredRecords = useMemo(() => {
+  // H-22: Split branch/vendor-scoped records from search/status filters so KPI cards always show full scoped totals
+  const scopedRecords = useMemo(() => {
     return records.filter(record => {
       // Scope to allowed sites if supervisor and doesn't have BGV_VIEW_SCOPE_ALL
       if (!hasScopeAll && allowedSiteIds !== undefined) {
@@ -303,6 +318,13 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
         }
       }
 
+      return true;
+    });
+  }, [records, hasScopeAll, allowedSiteIds, isVendor, authUser?.id, authUser?.name, authUser?.email, (authUser as any)?.username]);
+
+  // Filter records
+  const filteredRecords = useMemo(() => {
+    return scopedRecords.filter(record => {
       // Site filter
       if (selectedSiteFilter !== 'ALL' && record.siteId !== selectedSiteFilter && record.siteName !== selectedSiteFilter) {
         return false;
@@ -327,18 +349,18 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
 
       return true;
     });
-  }, [records, hasScopeAll, allowedSiteIds, isVendor, authUser?.id, authUser?.name, authUser?.email, (authUser as any)?.username, selectedSiteFilter, statusFilter, searchQuery]);
+  }, [scopedRecords, selectedSiteFilter, statusFilter, searchQuery]);
 
-  // Statistics calculation
+  // Statistics calculation (from unfiltered scopedRecords so KPIs do not collapse on filter/search)
   const stats = useMemo(() => {
-    const total = filteredRecords.length;
-    const pending = filteredRecords.filter(r => r.status === BgvStatus.PENDING).length;
-    const underProcess = filteredRecords.filter(r => r.status === BgvStatus.UNDER_PROCESS).length;
-    const vendorSubmitted = filteredRecords.filter(r => r.status === BgvStatus.VENDOR_SUBMITTED).length;
-    const completed = filteredRecords.filter(r => r.status === BgvStatus.COMPLETED).length;
-    const failed = filteredRecords.filter(r => r.status === BgvStatus.FAILED).length;
+    const total = scopedRecords.length;
+    const pending = scopedRecords.filter(r => r.status === BgvStatus.PENDING).length;
+    const underProcess = scopedRecords.filter(r => r.status === BgvStatus.UNDER_PROCESS).length;
+    const vendorSubmitted = scopedRecords.filter(r => r.status === BgvStatus.VENDOR_SUBMITTED).length;
+    const completed = scopedRecords.filter(r => r.status === BgvStatus.COMPLETED).length;
+    const failed = scopedRecords.filter(r => r.status === BgvStatus.FAILED).length;
     return { total, pending, underProcess, vendorSubmitted, completed, failed };
-  }, [filteredRecords]);
+  }, [scopedRecords]);
 
   // Check if a field is hidden by Role permissions
   const isFieldHiddenForRole = (fieldId: string) => {
@@ -404,16 +426,27 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
     lines.push(`Date Generated     : ${new Date().toLocaleDateString('en-IN')}`);
     lines.push(`=================================================`);
 
-    navigator.clipboard.writeText(lines.join('\n'));
-    setCopiedCandidateId(candidate.id);
-    onNotify(`Copied verification dossier for ${candidate.employeeName} to clipboard!`, 'success');
-    setTimeout(() => setCopiedCandidateId(null), 3000);
+    if (!navigator.clipboard?.writeText) {
+      onNotify('Clipboard access is unavailable in this browser.', 'error');
+      return;
+    }
+    navigator.clipboard.writeText(lines.join('\n'))
+      .then(() => {
+        setCopiedCandidateId(candidate.id);
+        onNotify(`Copied verification dossier for ${candidate.employeeName} to clipboard!`, 'success');
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => setCopiedCandidateId(null), 3000);
+      })
+      .catch(err => {
+        log.error('Failed to copy BGV dossier:', err);
+        onNotify('Failed to copy verification dossier to clipboard.', 'error');
+      });
   };
 
   // Action: Submit to Vendor (Mark Under Process)
   const handleConfirmSendToVendor = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedCandidate || !canDispatch) return;
+    if (!selectedCandidate || !canDispatch || isSubmittingAction) return;
     const selectedVendor = selectedVendorId !== '__MANUAL__'
       ? vendorUsers.find(v => v.id === selectedVendorId)
       : undefined;
@@ -451,7 +484,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
   // Action: Staff Direct Complete (Mode A - Staff received certificate by email)
   const handleConfirmDirectComplete = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedCandidate || !canUpload) return;
+    if (!selectedCandidate || !canUpload || isSubmittingAction) return;
     if (!uploadedFile) {
       onNotify('Please select the BGV certificate file (PDF or Image).', 'warning');
       return;
@@ -487,7 +520,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
   // Action: Vendor Self-Submission (Mode B - Vendor logs in directly)
   const handleConfirmVendorSubmission = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedCandidate) return;
+    if (!selectedCandidate || isSubmittingAction) return;
     if (!uploadedFile) {
       onNotify('Please select your BGV report/certificate to submit.', 'warning');
       return;
@@ -515,7 +548,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
 
   // Action: Staff Approve Vendor-Submitted Report
   const handleApproveVendorReport = async () => {
-    if (!selectedCandidate || !canApproveReject) return;
+    if (!selectedCandidate || !canApproveReject || isSubmittingAction) return;
     setIsSubmittingAction(true);
     try {
       await staffApproveBgv(
@@ -541,7 +574,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
 
   // Action: Staff Reject / Flag Adverse Findings
   const handleRejectVendorReport = async () => {
-    if (!selectedCandidate || !canApproveReject) return;
+    if (!selectedCandidate || !canApproveReject || isSubmittingAction) return;
     if (!rejectionReasonInput.trim()) {
       onNotify('Please provide a reason or describe adverse findings.', 'warning');
       return;
@@ -746,7 +779,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="bg-white p-4 rounded-xl shadow-xs border border-slate-200 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+      <div className="bg-white p-4 rounded-xl shadow-sm border border-slate-200 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
         <div className="flex-1 relative">
           <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
@@ -799,7 +832,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
       </div>
 
       {/* Main Table */}
-      <div className="bg-white rounded-xl shadow-xs border border-slate-200 overflow-hidden">
+      <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
         {loading ? (
           <div className="p-12 text-center text-slate-500 flex flex-col items-center justify-center gap-3">
             <RefreshCw size={24} className="animate-spin text-purple-600" />
@@ -830,7 +863,101 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+          {/* Mobile Card List (M-52) */}
+          <div className="block md:hidden divide-y divide-slate-100">
+            {filteredRecords.map((item) => {
+              const isCopied = copiedCandidateId === item.id;
+              return (
+                <div key={item.id} className="p-4 space-y-2.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                        <span>{item.employeeName}</span>
+                        {canCopyDossier && (
+                          <button
+                            onClick={() => handleCopyPacket(item)}
+                            className={`p-1 rounded transition-colors ${isCopied ? 'text-emerald-600 bg-emerald-50' : 'text-slate-400 hover:text-slate-700'}`}
+                            title="Copy Verification Dossier"
+                          >
+                            {isCopied ? <Check size={12} /> : <Copy size={12} />}
+                          </button>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1 flex-wrap">
+                        <span className="font-mono bg-slate-100 px-1 py-0.5 rounded text-[10px] font-semibold text-slate-700">{item.employeeId}</span>
+                        <span>• {item.designation || 'Guard'}</span>
+                      </div>
+                    </div>
+                    <div className="shrink-0">{getStatusBadge(item.status)}</div>
+                  </div>
+                  <div className="text-[11px] text-slate-600 space-y-0.5">
+                    <div className="font-semibold text-slate-800">{item.siteName}</div>
+                    {!isFieldHiddenForRole('phone') && item.phoneNumber && <div>Phone: {item.phoneNumber}</div>}
+                    <div>Vendor: {item.vendorName ? `${item.vendorName}${item.vendorCaseId ? ` (Ref: ${item.vendorCaseId})` : ''}` : 'Unassigned'}</div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
+                    {canViewDossier && (
+                      <Button variant="secondary" size="sm" onClick={() => { setSelectedCandidate(item); setIsPacketModalOpen(true); }} className="bg-slate-100 text-slate-700 text-xs px-2.5 py-1">
+                        <Eye size={13} className="mr-1" /> Dossier
+                      </Button>
+                    )}
+                    {item.status === BgvStatus.PENDING && canDispatch && (
+                      <Button variant="primary" size="sm" onClick={() => {
+                        setSelectedCandidate(item);
+                        const defaultVendor = vendorUsers[0];
+                        setSelectedVendorId(defaultVendor ? defaultVendor.id : '__MANUAL__');
+                        setVendorNameInput(defaultVendor ? (defaultVendor.name || defaultVendor.email || 'HP Investigative Service') : 'HP Investigative Service');
+                        setVendorCaseIdInput('');
+                        setActionNotesInput('');
+                        setIsSendVendorModalOpen(true);
+                      }} className="bg-blue-600 text-white text-xs px-2.5 py-1 font-bold">
+                        <Send size={13} className="mr-1" /> Send to Vendor
+                      </Button>
+                    )}
+                    {item.status === BgvStatus.UNDER_PROCESS && canUpload && !isVendor && (
+                      <Button variant="primary" size="sm" onClick={() => {
+                        setSelectedCandidate(item);
+                        setUploadedFile(null);
+                        setVendorNameInput(item.vendorName || 'HP Investigative Service');
+                        setVendorCaseIdInput(item.vendorCaseId || '');
+                        setActionNotesInput('');
+                        setIsDirectCompleteModalOpen(true);
+                      }} className="bg-emerald-600 text-white text-xs px-2.5 py-1 font-bold">
+                        <Upload size={13} className="mr-1" /> Upload BGV
+                      </Button>
+                    )}
+                    {isVendor && item.status === BgvStatus.UNDER_PROCESS && (
+                      <Button variant="primary" size="sm" onClick={() => {
+                        setSelectedCandidate(item);
+                        setUploadedFile(null);
+                        setActionNotesInput('');
+                        setIsVendorSubmitModalOpen(true);
+                      }} className="bg-purple-600 text-white text-xs px-2.5 py-1">
+                        <Upload size={13} className="mr-1" /> Submit Certificate
+                      </Button>
+                    )}
+                    {item.status === BgvStatus.VENDOR_SUBMITTED && canApproveReject && (
+                      <Button variant="primary" size="sm" onClick={() => {
+                        setSelectedCandidate(item);
+                        setActionNotesInput('');
+                        setRejectionReasonInput('');
+                        setIsReviewModalOpen(true);
+                      }} className="bg-purple-600 text-white text-xs px-2.5 py-1 font-bold">
+                        <FileCheck size={13} className="mr-1" /> Review
+                      </Button>
+                    )}
+                    {item.status === BgvStatus.COMPLETED && item.bgvDocumentUrl && (
+                      <SecureDocumentLink fileUrl={item.bgvDocumentUrl} className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        <FileText size={13} /> Certificate
+                      </SecureDocumentLink>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-black uppercase tracking-wider text-slate-500">
@@ -1050,6 +1177,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
 
@@ -1059,7 +1187,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
       {isConfigFieldsModalOpen && canConfigureFields && (
         <Modal
           isOpen={isConfigFieldsModalOpen}
-          onClose={() => setIsConfigFieldsModalOpen(false)}
+          onClose={() => { if (!isSavingConfig) setIsConfigFieldsModalOpen(false); }}
           title="Configure BGV Dossier Extraction Fields"
           size="lg"
         >
@@ -1146,7 +1274,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
             </div>
 
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
-              <Button variant="secondary" onClick={() => setIsConfigFieldsModalOpen(false)}>
+              <Button variant="secondary" disabled={isSavingConfig} onClick={() => { if (!isSavingConfig) setIsConfigFieldsModalOpen(false); }}>
                 Cancel
               </Button>
               <Button
@@ -1178,7 +1306,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
           <div className="space-y-5">
             {/* Header with Photo & Name */}
             <div className="flex items-start gap-4 p-4 rounded-xl bg-slate-50 border border-slate-100">
-              <div className="w-16 h-20 rounded-lg bg-purple-100 text-purple-700 flex items-center justify-center font-bold text-xl overflow-hidden border border-purple-200 shrink-0 shadow-xs">
+              <div className="w-16 h-20 rounded-lg bg-purple-100 text-purple-700 flex items-center justify-center font-bold text-xl overflow-hidden border border-purple-200 shrink-0 shadow-sm">
                 {selectedCandidate.photoUrl && !isFieldHiddenForRole('photo') ? (
                   <img
                     src={photoBlobUrls[selectedCandidate.id] || selectedCandidate.photoUrl}
@@ -1392,6 +1520,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
         <Modal
           isOpen={isSendVendorModalOpen}
           onClose={() => {
+            if (isSubmittingAction) return;
             setIsSendVendorModalOpen(false);
             setSelectedCandidate(null);
           }}
@@ -1478,7 +1607,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
             </div>
 
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
-              <Button variant="secondary" onClick={() => setIsSendVendorModalOpen(false)}>
+              <Button variant="secondary" disabled={isSubmittingAction} onClick={() => { if (!isSubmittingAction) setIsSendVendorModalOpen(false); }}>
                 Cancel
               </Button>
               <Button type="submit" variant="primary" disabled={isSubmittingAction} className="bg-blue-600 hover:bg-blue-700 text-white font-bold">
@@ -1496,6 +1625,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
         <Modal
           isOpen={isDirectCompleteModalOpen}
           onClose={() => {
+            if (isSubmittingAction) return;
             setIsDirectCompleteModalOpen(false);
             setSelectedCandidate(null);
           }}
@@ -1557,7 +1687,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
             </div>
 
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
-              <Button variant="secondary" onClick={() => setIsDirectCompleteModalOpen(false)}>
+              <Button variant="secondary" disabled={isSubmittingAction} onClick={() => { if (!isSubmittingAction) setIsDirectCompleteModalOpen(false); }}>
                 Cancel
               </Button>
               <Button type="submit" variant="primary" disabled={isSubmittingAction || !uploadedFile} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold">
@@ -1575,6 +1705,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
         <Modal
           isOpen={isReviewModalOpen}
           onClose={() => {
+            if (isSubmittingAction) return;
             setIsReviewModalOpen(false);
             setSelectedCandidate(null);
           }}
@@ -1603,7 +1734,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
                 </div>
                 <SecureDocumentLink
                   fileUrl={selectedCandidate.bgvDocumentUrl}
-                  className="px-3 py-1.5 rounded-lg bg-purple-600 text-white font-bold hover:bg-purple-700 transition-colors inline-flex items-center gap-1.5 shadow-xs"
+                  className="px-3 py-1.5 rounded-lg bg-purple-600 text-white font-bold hover:bg-purple-700 transition-colors inline-flex items-center gap-1.5 shadow-sm"
                 >
                   <Eye size={14} /> Open Private Document
                 </SecureDocumentLink>
@@ -1654,7 +1785,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
               </Button>
 
               <div className="flex gap-2 w-full sm:w-auto justify-end">
-                <Button variant="secondary" onClick={() => setIsReviewModalOpen(false)}>
+                <Button variant="secondary" disabled={isSubmittingAction} onClick={() => { if (!isSubmittingAction) setIsReviewModalOpen(false); }}>
                   Cancel
                 </Button>
                 <Button
@@ -1678,6 +1809,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
         <Modal
           isOpen={isVendorSubmitModalOpen}
           onClose={() => {
+            if (isSubmittingAction) return;
             setIsVendorSubmitModalOpen(false);
             setSelectedCandidate(null);
           }}
@@ -1720,7 +1852,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
             </div>
 
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
-              <Button variant="secondary" onClick={() => setIsVendorSubmitModalOpen(false)}>
+              <Button variant="secondary" disabled={isSubmittingAction} onClick={() => { if (!isSubmittingAction) setIsVendorSubmitModalOpen(false); }}>
                 Cancel
               </Button>
               <Button

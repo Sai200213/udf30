@@ -25,9 +25,10 @@ export const checkImageBlurry = (imgElement: HTMLImageElement): { score: number;
     return { score: 0, isBlurry: false };
   }
 
-  // Downscale image for speed and to reduce high-frequency noise
-  const width = 200;
-  const height = Math.round((200 * imgElement.naturalHeight) / imgElement.naturalWidth);
+  // M-25: Clamp largest dimension (width OR height) so extreme aspect-ratio images cannot crash tab memory
+  const blurScale = Math.min(1, 200 / Math.max(imgElement.naturalWidth, imgElement.naturalHeight));
+  const width = Math.max(1, Math.round(imgElement.naturalWidth * blurScale));
+  const height = Math.max(1, Math.round(imgElement.naturalHeight * blurScale));
   canvas.width = width;
   canvas.height = height;
   ctx.drawImage(imgElement, 0, 0, width, height);
@@ -101,9 +102,10 @@ export const detectDocumentBounds = (
     return null;
   }
 
-  // Downscale to 300px width for fast computation
-  const width = 300;
-  const height = Math.round((300 * imgElement.naturalHeight) / imgElement.naturalWidth);
+  // M-25: Clamp largest dimension (width OR height) to 300px max
+  const boundsScale = Math.min(1, 300 / Math.max(imgElement.naturalWidth, imgElement.naturalHeight));
+  const width = Math.max(1, Math.round(imgElement.naturalWidth * boundsScale));
+  const height = Math.max(1, Math.round(imgElement.naturalHeight * boundsScale));
   canvas.width = width;
   canvas.height = height;
   ctx.drawImage(imgElement, 0, 0, width, height);

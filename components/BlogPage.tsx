@@ -144,7 +144,7 @@ const BlogPage: React.FC = () => {
 
     if (loading) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-slate-50">
+            <div className="min-h-screen-safe flex items-center justify-center bg-slate-50">
                 <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
             </div>
         );
@@ -156,7 +156,7 @@ const BlogPage: React.FC = () => {
     const services = config?.services || [];
 
     return (
-        <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+        <div className="min-h-screen-safe bg-slate-50 flex flex-col font-sans">
             <SEOHead
                 title="Unique Delta Force Pvt Ltd | Security Services & HR Management Portal"
                 description="Unique Delta Force Pvt Ltd (UDF) — Premier security services provider in India. Guard manpower solutions, corporate security, and HR portal."
@@ -441,7 +441,7 @@ const BlogPage: React.FC = () => {
                                                         )}
                                                         {vacancy.contactNumber && (
                                                             <a
-                                                                href={`tel:${vacancy.contactNumber}`}
+                                                                href={`tel:${String(vacancy.contactNumber || '').replace(/[^0-9+*#,;]/g, '')}`}
                                                                 className="p-2 text-slate-500 hover:text-green-600 bg-slate-100 hover:bg-green-50 rounded-xl transition-colors"
                                                                 title="Call Site"
                                                             >
@@ -503,7 +503,7 @@ const BlogPage: React.FC = () => {
                                 a: <p className="text-slate-600 text-sm">Duty shifts are configured on 8-hour or 12-hour schedules, depending on client site requirements. Shift preferences can be requested at the time of onboarding.</p>
                             }
                         ].map((faq, index) => (
-                            <div key={index} className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+                            <div key={index} className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
                                 <button
                                     onClick={() => toggleFaq(index)}
                                     className="w-full text-left px-6 py-5 bg-white hover:bg-slate-50 transition-colors flex justify-between items-center focus:outline-none"
@@ -551,7 +551,7 @@ const BlogPage: React.FC = () => {
                         {/* Article body */}
                         <div className="p-6 sm:p-8 flex-1">
                             {selectedPost.imageUrl && (
-                                <div className="h-56 sm:h-80 w-full rounded-2xl overflow-hidden shadow-xs bg-slate-50 mb-6">
+                                <div className="h-56 sm:h-80 w-full rounded-2xl overflow-hidden shadow-sm bg-slate-50 mb-6">
                                     <img 
                                         src={getFormattedImageUrl(selectedPost.imageUrl)} 
                                         alt={selectedPost.title} 

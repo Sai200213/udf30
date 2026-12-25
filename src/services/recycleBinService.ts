@@ -175,7 +175,7 @@ async function _purgeRecycleBinRecord(recycleBinItemId: string, binData: any): P
       } else if (binData.itemType === 'SITE') {
         // Clean up soft-deleted vacancies linked to this site (UDF-AUD-95)
         try {
-          const vacSnap = await getDocs(query(collection(db, 'vacancies'), where('siteId', '==', originalId)));
+          const vacSnap = await getDocs(query(collection(db, 'vacancies'), where('siteId', '==', originalId), limit(500)));
           const vacDeletes = vacSnap.docs.filter(d => (d.data() as any).isDeleted === true).map(d => deleteDoc(d.ref));
           await Promise.all(vacDeletes);
         } catch (e) {

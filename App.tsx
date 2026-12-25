@@ -246,10 +246,19 @@ const App: React.FC = () => {
       const lower = tabParam.toLowerCase();
       const resolved = ADMIN_TAB_SLUGS[lower] || (Object.values(AppView).includes(tabParam as AppView) ? tabParam as AppView : null);
       if (resolved) {
+        // H-19: Never apply cross-role ?tab=/?view= params when authUser role does not match target portal view
+        const isAdminView = resolved.startsWith('ADMIN_');
+        const isEmployeeView = resolved.startsWith('EMPLOYEE_');
+        if (
+          (isAdminView && authUser?.type !== UserType.ADMIN) ||
+          (isEmployeeView && authUser?.type !== UserType.EMPLOYEE)
+        ) {
+          return;
+        }
         setCurrentView(resolved);
         try {
-          if (resolved.startsWith('ADMIN_')) sessionStorage.setItem('activeAdminView', resolved);
-          else if (resolved.startsWith('EMPLOYEE_')) sessionStorage.setItem('activeEmployeeView', resolved);
+          if (isAdminView) sessionStorage.setItem('activeAdminView', resolved);
+          else if (isEmployeeView) sessionStorage.setItem('activeEmployeeView', resolved);
         } catch (e) {}
         return;
       }
@@ -282,6 +291,9 @@ const App: React.FC = () => {
   // Debug: Track recursive render count (safeguard)
   const renderCount = useRef(0);
   const lastRenderReset = useRef(Date.now());
+  const adminLoginInFlightRef = useRef(false);
+  const confirmDeleteInFlightRef = useRef(false);
+  const bulkDeleteInFlightRef = useRef(false);
   useEffect(() => {
     const now = Date.now();
     if (now - lastRenderReset.current > 1000) {
@@ -436,6 +448,12 @@ const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, []);
 
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => { isMountedRef.current = false; };
+  }, []);
+
   const testConnectivity = useCallback(async () => {
     const domains = {
       'Firestore API': 'https://firestore.googleapis.com',
@@ -446,7 +464,7 @@ const App: React.FC = () => {
     const results: Record<string, 'Testing' | 'Success' | 'Fail'> = {};
     for (const [name, url] of Object.entries(domains)) {
       results[name] = 'Testing';
-      setConnectivityStatus({ ...results });
+      if (isMountedRef.current) setConnectivityStatus({ ...results });
       try {
         // Use a simple HEAD request to check availability without triggering 400/403 errors on specific API paths
         await fetch(url, { mode: 'no-cors', method: 'HEAD' });
@@ -454,7 +472,7 @@ const App: React.FC = () => {
       } catch (e) {
         results[name] = 'Fail';
       }
-      setConnectivityStatus({ ...results });
+      if (isMountedRef.current) setConnectivityStatus({ ...results });
     }
   }, []);
 
@@ -525,7 +543,9 @@ const App: React.FC = () => {
   }, [submittedForms, sites, staffUsers, employeeData, notifyRole, sendNotification]);
 
   // Persistent Admin Handlers
+  // M-32: Guard config/role/policy mutations to active Admin sessions
   const handleUpdateRoles = async (newRoles: Role[] | ((prev: Role[]) => Role[])) => {
+    if (authUser?.type !== UserType.ADMIN) throw new Error('Admin access required.');
     const updated = typeof newRoles === 'function' ? newRoles(roles) : newRoles;
     await updateRoles(updated);
   };
@@ -536,14 +556,17 @@ const App: React.FC = () => {
     setCachedConfig('sites', updated, false);
   }, [setSites]);
   const handleUpdateWorkflows = async (newConfigs: WorkflowConfig[] | ((prev: WorkflowConfig[]) => WorkflowConfig[])) => {
+    if (authUser?.type !== UserType.ADMIN) throw new Error('Admin access required.');
     const updated = typeof newConfigs === 'function' ? newConfigs(workflowConfigs) : newConfigs;
     await updateWorkflows(updated);
   };
   const handleUpdatePortalConfig = async (newCfg: PortalConfig | ((prev: PortalConfig) => PortalConfig)) => {
+    if (authUser?.type !== UserType.ADMIN) throw new Error('Admin access required.');
     const updated = typeof newCfg === 'function' ? newCfg(portalConfig) : newCfg;
     await updatePortalConfig(updated);
   };
   const handleUpdateEditableFields = async (newIds: string[] | ((prev: string[]) => string[])) => {
+    if (authUser?.type !== UserType.ADMIN) throw new Error('Admin access required.');
     const updated = typeof newIds === 'function' ? newIds(editableFieldIds) : newIds;
     await updateEditableFields(updated);
   };
@@ -554,16 +577,27 @@ const App: React.FC = () => {
     setCachedConfig('staff_accounts', updated, false);
   }, [setStaffUsers]);
   const handleUpdateLeavePolicy = async (newPol: LeavePolicy | ((prev: LeavePolicy) => LeavePolicy)) => {
+    if (authUser?.type !== UserType.ADMIN) throw new Error('Admin access required.');
     const updatedPolicy = typeof newPol === 'function' ? newPol(leavePolicy) : newPol;
     await updateLeavePolicy(updatedPolicy);
     logSystemAction('UPDATE', 'SYSTEM', `Updated leave policy quotas.`);
+    // M-33: Keep remaining days aligned when leave quotas change or new types are added
     setLeaveBalances(prevBalances => prevBalances.map(empBalance => {
       const newBalances = { ...empBalance.balances };
       updatedPolicy.leaveTypes.forEach(policyType => {
         if (newBalances[policyType.typeId]) {
-          newBalances[policyType.typeId] = { ...newBalances[policyType.typeId], total: policyType.defaultQuota };
+          const used = Number(newBalances[policyType.typeId].used || 0);
+          newBalances[policyType.typeId] = {
+            ...newBalances[policyType.typeId],
+            total: policyType.defaultQuota,
+            remaining: Math.max(0, policyType.defaultQuota - used)
+          } as any;
         } else {
-          newBalances[policyType.typeId] = { total: policyType.defaultQuota, used: 0 };
+          newBalances[policyType.typeId] = {
+            total: policyType.defaultQuota,
+            used: 0,
+            remaining: policyType.defaultQuota
+          } as any;
         }
       });
       const activeTypeIds = updatedPolicy.leaveTypes.map(t => t.typeId);
@@ -629,10 +663,12 @@ const App: React.FC = () => {
 
   const reorderSections = useCallback(async (src: number, dest: number) => {
     try {
+      const sorted = [...sectionsRef.current].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      if (src < 0 || src >= sorted.length || dest < 0 || dest >= sorted.length || src === dest) return;
       sendNotification(authUser?.id || 'admin', `Moving section...`, 'info');
       // Sort by current order first so visual index matches array index (UDF-AUD-65)
-      const sorted = [...sectionsRef.current].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
       const [rem] = sorted.splice(src, 1);
+      if (!rem) return;
       sorted.splice(dest, 0, rem);
       const nextSections = sorted.map((s, i) => ({ ...s as any, order: i }));
       await updateFormSections(nextSections);
@@ -782,7 +818,9 @@ const App: React.FC = () => {
 
   const handleAdminLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    localStorage.setItem('portalType', 'management'); // HINT: Lock AuthContext to Admin/Staff scope
+    // M-29: Synchronous re-entry lock; set portalType only AFTER verified Admin/Staff login
+    if (adminLoginInFlightRef.current) return;
+    adminLoginInFlightRef.current = true;
     setAdminLoginError('');
     setIsLoading(true);
 
@@ -819,6 +857,7 @@ const App: React.FC = () => {
         const user = admin || staff;
 
         if (user) {
+          localStorage.setItem('portalType', 'management');
           setAuthUser(user);
           logSystemAction('LOGIN', 'AUTH', `User logged in: ${user.name}`, { id: user.id || 'unknown', name: user.name || 'Unknown' });
 
@@ -854,15 +893,18 @@ const App: React.FC = () => {
               error.code === 'auth/user-not-found' ? 'User not found in Firebase.' :
                 error.code === 'auth/wrong-password' ? 'Incorrect password.' :
                   error.code === 'auth/invalid-credential' ? 'Invalid credentials (email or password).' :
-                    `Login failed (${error.code}). Please try again.`;
+                    `Login failed: ${error?.code || error?.message || 'Unknown error'}. Please try again.`;
       setAdminLoginError(msg);
       setIsLoading(false);
+    } finally {
+      adminLoginInFlightRef.current = false;
     }
   };
 
   const handleGoogleLogin = async () => {
+    if (adminLoginInFlightRef.current) return;
+    adminLoginInFlightRef.current = true;
     log.log("App.tsx: handleGoogleLogin triggered");
-    localStorage.setItem('portalType', 'management'); // HINT: Lock AuthContext to Admin/Staff scope
     setAdminLoginError('');
     setIsLoading(true);
     try {
@@ -877,7 +919,7 @@ const App: React.FC = () => {
         const user = admin || staff;
 
         if (user) {
-          setAuthUser(user);
+          localStorage.setItem('portalType', 'management');
           setAuthUser(user); // Sync Context immediately
           logSystemAction('LOGIN', 'AUTH', `User logged in via Google: ${user.name}`, { id: user.id || 'unknown', name: user.name || 'Unknown' });
           log.log("App.tsx: Navigating to dashboard...");
@@ -916,6 +958,8 @@ const App: React.FC = () => {
         setAdminLoginError(`Google login failed: ${error.message}`);
       }
       setIsLoading(false);
+    } finally {
+      adminLoginInFlightRef.current = false;
     }
   };
 
@@ -972,12 +1016,7 @@ const App: React.FC = () => {
       sessionStorage.removeItem('activeStaffProfileId');
     } catch (e) {}
 
-    // Immediately evict user from React state so protected pages unmount right away
-    setAuthUser(null);
-    setCurrentView(AppView.LANDING);
-    navigateTo(AppView.LANDING);
-
-    // 2. Perform server-side audit logging and Firebase sign-out in the background
+    // 2. M-34: Await Firebase sign-out before redirecting so an instant re-login cannot race with stale logout
     try {
       if (userSnapshot) {
         logSystemAction('LOGOUT', 'AUTH', `User logged out: ${userSnapshot.name}`).catch(() => {});
@@ -985,7 +1024,11 @@ const App: React.FC = () => {
       const { logoutUser } = await import('./src/services/authService');
       await logoutUser();
     } catch (err: any) {
-      log.error("Background logout error", err);
+      log.error("Logout error", err);
+    } finally {
+      setAuthUser(null);
+      setCurrentView(AppView.LANDING);
+      navigateTo(AppView.LANDING);
     }
   }, [authUser, logSystemAction, navigateTo, setAuthUser]);
 
@@ -1052,6 +1095,10 @@ const App: React.FC = () => {
             sessionStorage.removeItem('activeAdminView');
             sessionStorage.removeItem('activeEmployeeView');
             sessionStorage.removeItem('adminInvitesActiveTab');
+            // M-34: Also clear timeline & staff profile keys on inactivity timeout
+            sessionStorage.removeItem('activeTimelineEmployeeId');
+            sessionStorage.removeItem('adminTimelineSearchQuery');
+            sessionStorage.removeItem('activeStaffProfileId');
           } catch (e) {}
 
           const timedOutUser = authUser;
@@ -1813,16 +1860,18 @@ const App: React.FC = () => {
   }, [authUser]);
 
   const handleConfirmDeletion = async (deep: boolean) => {
-    if (!deletionSummary) return;
+    // M-30: Synchronous re-entry lock covers Google re-auth popup window
+    if (!deletionSummary || confirmDeleteInFlightRef.current) return;
+    confirmDeleteInFlightRef.current = true;
 
-    if (deep) {
-      // Dual Authentication: Require Google Re-Authentication for permanent Deep Purge
-      const authorized = await requireGoogleReauth();
-      if (!authorized) return;
-    }
-
-    setIsDeleting(true);
     try {
+      if (deep) {
+        // Dual Authentication: Require Google Re-Authentication for permanent Deep Purge
+        const authorized = await requireGoogleReauth();
+        if (!authorized) return;
+      }
+
+      setIsDeleting(true);
       const { id, name, context } = deletionSummary;
       const targetId = context?.employeeId || context?.docId || id;
 
@@ -1848,6 +1897,7 @@ const App: React.FC = () => {
       alert(`Deletion Failed: ${error.message}`);
     } finally {
       setIsDeleting(false);
+      confirmDeleteInFlightRef.current = false;
     }
   };
 
@@ -1884,10 +1934,30 @@ const App: React.FC = () => {
           const res = await bulkSoftDeleteSubmissions(resolvedSubIds);
           totalSuccess += res.success;
         }
+        const succeededIds = new Set<string>();
+        const failedIds: string[] = [];
         for (const id of orphanEmpIds) {
-          await softDeleteEmployee(id);
-          totalSuccess++;
+          try {
+            await softDeleteEmployee(id);
+            succeededIds.add(id);
+            totalSuccess++;
+          } catch (singleErr) {
+            console.error(`Failed to soft-delete employee ${id}:`, singleErr);
+            failedIds.push(id);
+          }
         }
+        const deletedIdsSet = new Set([...subIds, ...resolvedSubIds, ...succeededIds]);
+        setSubmittedForms(prev => prev.map(s => deletedIdsSet.has(s.id) || (s.employeeId && deletedIdsSet.has(s.employeeId)) ? { ...s, status: SubmissionStatus.REJECTED, deletedAt: new Date().toISOString() } : s));
+        logSystemAction('DELETE', 'EMPLOYEES', `Bulk soft deleted ${totalSuccess} records${failedIds.length > 0 ? ` (${failedIds.length} failed)` : ''}.`);
+        sendNotification(
+          authUser?.id || 'admin',
+          failedIds.length > 0
+            ? `Moved ${totalSuccess} items to Recycle Bin; ${failedIds.length} failed.`
+            : `Bulk move to Recycle Bin successful (${totalSuccess} items).`,
+          failedIds.length > 0 ? (totalSuccess > 0 ? 'warning' : 'error') : 'success'
+        );
+        refreshGlobalStats();
+        return;
       }
 
       setSubmittedForms(prev => prev.map(s => ids.includes(s.id) || (s.employeeId && ids.includes(s.employeeId)) ? { ...s, status: SubmissionStatus.REJECTED, deletedAt: new Date().toISOString() } : s));
@@ -1900,6 +1970,9 @@ const App: React.FC = () => {
   }, [logSystemAction, authUser, sendNotification, refreshGlobalStats]);
 
   const handleBulkDeleteSubmissions = useCallback(async (ids: string[]) => {
+    // M-30: Synchronous re-entry lock + M-31: honest status toast based on actual success/failure counts
+    if (bulkDeleteInFlightRef.current || ids.length === 0) return;
+    bulkDeleteInFlightRef.current = true;
     try {
       const authorized = await requireGoogleReauth();
       if (!authorized) return;
@@ -1919,14 +1992,25 @@ const App: React.FC = () => {
         }
       }
 
-      setSubmittedForms(prev => prev.filter(s => !idsToRemove.has(s.id) && !(s.employeeId && idsToRemove.has(s.employeeId))));
-      setEmployees(prev => prev.filter(e => !idsToRemove.has(e.id) && !(e.employeeId && idsToRemove.has(e.employeeId))));
-      window.dispatchEvent(new CustomEvent('udf:record-deleted', { detail: { id: ids[0], allIds: Array.from(idsToRemove) } }));
-      logSystemAction('DELETE', 'EMPLOYEES', `Bulk permanently deleted ${totalSuccess} records.`);
-      sendNotification(authUser?.id || 'admin', `Bulk permanent deletion successful (${totalSuccess} items).`, 'success');
+      const totalFailed = ids.length - totalSuccess;
+      if (totalSuccess > 0) {
+        setSubmittedForms(prev => prev.filter(s => !idsToRemove.has(s.id) && !(s.employeeId && idsToRemove.has(s.employeeId))));
+        setEmployees(prev => prev.filter(e => !idsToRemove.has(e.id) && !(e.employeeId && idsToRemove.has(e.employeeId))));
+        window.dispatchEvent(new CustomEvent('udf:record-deleted', { detail: { id: ids[0], allIds: Array.from(idsToRemove) } }));
+      }
+      logSystemAction('DELETE', 'EMPLOYEES', `Bulk permanently deleted ${totalSuccess} of ${ids.length} records.`);
+      const toastType: 'success' | 'warning' | 'error' = totalSuccess === 0 ? 'error' : (totalFailed > 0 ? 'warning' : 'success');
+      const toastMsg = totalSuccess === 0
+        ? `Bulk permanent deletion failed (0 of ${ids.length} deleted).`
+        : (totalFailed > 0
+          ? `Bulk deletion partially completed (${totalSuccess} deleted, ${totalFailed} failed).`
+          : `Bulk permanent deletion successful (${totalSuccess} items).`);
+      sendNotification(authUser?.id || 'admin', toastMsg, toastType);
       refreshGlobalStats();
     } catch (error: any) {
       alert(error.message);
+    } finally {
+      bulkDeleteInFlightRef.current = false;
     }
   }, [requireGoogleReauth, logSystemAction, authUser, sendNotification, refreshGlobalStats, setSubmittedForms, setEmployees]);
 
@@ -1989,10 +2073,10 @@ const App: React.FC = () => {
     try {
       const targetId = existingDraftId || activeDraft?.id;
       const invId = (data as any)?.__referralInviteId || activeDraft?.inviteId || (typeof window !== 'undefined' ? (sessionStorage.getItem('referralInviteId') || localStorage.getItem('referralInviteId') || null) : null);
-      if (invId && data && !data.__referralInviteId) {
-        data.__referralInviteId = invId;
-      }
-      const draftId = await saveFormDraft(data, sectionIndex, targetId);
+      const draftPayload = (invId && data && !data.__referralInviteId)
+        ? { ...data, __referralInviteId: invId }
+        : data;
+      const draftId = await saveFormDraft(draftPayload, sectionIndex, targetId);
       // Do not call setActiveDraft here — echoing the saved snapshot back down triggers
       // an initialDraft update in EmployeeFormPage that can overwrite live user input or jump tabs.
       return draftId;
@@ -2004,7 +2088,7 @@ const App: React.FC = () => {
       alert(`Save Draft Failed: ${err.message}`);
       throw err;
     }
-  }, [activeDraft]);
+  }, [activeDraft, checkWritesBlock]);
 
   const handleRetrieveDraft = useCallback(async (draftId: string, silent: boolean = true) => {
     try {
@@ -2174,17 +2258,35 @@ const App: React.FC = () => {
           empData?.uid
         ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)));
 
-        // Migrate files in storage across all possible onboarding prefixes
+        // H-21: Track succeeded moves strictly; only rewrite paths at folder boundaries when that prefix move succeeded
         const { moveStorageFiles } = await import('./src/services/storageService');
+        const movedPrefixes: string[] = [];
+        const failedPrefixes: string[] = [];
         for (const prefixId of candidatePrefixes) {
+          const oldPref = `onboarding/${prefixId}`;
           try {
-            await moveStorageFiles(`onboarding/${prefixId}`, `employees/${employeeId}`);
-          } catch {}
+            await moveStorageFiles(oldPref, `employees/${employeeId}`);
+            movedPrefixes.push(oldPref);
+          } catch (moveErr: any) {
+            console.warn(`[handleApproveProfileCompletion] Move failed for ${oldPref}:`, moveErr);
+            failedPrefixes.push(`${oldPref} (${moveErr?.message || 'storage error'})`);
+          }
+        }
+        if (failedPrefixes.length > 0) {
+          throw new Error(`Could not move all documents before approval: ${failedPrefixes.join(', ')}`);
         }
 
-        if (empData) {
+        if (empData && movedPrefixes.length > 0) {
           const newPrefix = `employees/${employeeId}`;
-          const oldPrefixes = candidatePrefixes.map(p => `onboarding/${p}`);
+          const oldPrefixes = [...movedPrefixes].sort((a, b) => b.length - a.length);
+          const replaceAtBoundary = (raw: string): string => {
+            for (const op of oldPrefixes) {
+              if (raw === op || raw.startsWith(`${op}/`)) {
+                return `${newPrefix}${raw.slice(op.length)}`;
+              }
+            }
+            return raw;
+          };
           const rewriteStoragePaths = (obj: any): any => {
             if (!obj) return obj;
             if (typeof obj !== 'object') return obj;
@@ -2195,23 +2297,9 @@ const App: React.FC = () => {
             for (const key of Object.keys(obj)) {
               const val = obj[key];
               if (val && typeof val === 'object' && val.storagePath && typeof val.storagePath === 'string') {
-                let updatedPath = val.storagePath;
-                for (const op of oldPrefixes) {
-                  if (updatedPath.includes(op)) {
-                    updatedPath = updatedPath.replace(op, newPrefix);
-                    break;
-                  }
-                }
-                newObj[key] = { ...val, storagePath: updatedPath };
-              } else if (typeof val === 'string' && oldPrefixes.some(op => val.includes(op))) {
-                let updatedStr = val;
-                for (const op of oldPrefixes) {
-                  if (updatedStr.includes(op)) {
-                    updatedStr = updatedStr.replace(op, newPrefix);
-                    break;
-                  }
-                }
-                newObj[key] = updatedStr;
+                newObj[key] = { ...val, storagePath: replaceAtBoundary(val.storagePath) };
+              } else if (typeof val === 'string') {
+                newObj[key] = replaceAtBoundary(val);
               } else {
                 newObj[key] = rewriteStoragePaths(val);
               }
@@ -2253,7 +2341,7 @@ const App: React.FC = () => {
   const handleUpdateSubmissionComment = useCallback(async (submissionId: string, historyIndex: number, newComment: string) => {
     try {
       const { db } = await import('./src/firebase/config');
-      const { doc, getDoc, updateDoc } = await import('firebase/firestore');
+      const { doc, getDoc, writeBatch } = await import('firebase/firestore');
       const subRef = doc(db, 'onboarding_submissions', submissionId);
       const subSnap = await getDoc(subRef);
       if (subSnap.exists()) {
@@ -2262,16 +2350,18 @@ const App: React.FC = () => {
         if (history[historyIndex]) {
           const oldComment = history[historyIndex].comments;
           history[historyIndex].comments = newComment;
-          await updateDoc(subRef, { approvalHistory: history });
 
-          // Also update the employee record if approved
+          // M-27: Commit submission + employee comment update atomically in one writeBatch
+          const batch = writeBatch(db);
+          batch.update(subRef, { approvalHistory: history });
           if (data.employeeId) {
             const { resolveEmployeeDoc } = await import('./src/services/employeeService');
             const resolved = await resolveEmployeeDoc(data.employeeId);
             if (resolved) {
-              await updateDoc(resolved.ref, { approvalHistory: history });
+              batch.update(resolved.ref, { approvalHistory: history });
             }
           }
+          await batch.commit();
           logSystemAction('UPDATE', 'SUBMISSION', `Updated review comment at step ${historyIndex} from "${oldComment || ''}" to "${newComment}"`);
           sendNotification(authUser?.id || 'admin', `Review comment updated successfully.`, 'success');
         }
@@ -2418,6 +2508,10 @@ const App: React.FC = () => {
 
   const handleCompleteProfile = useCallback(async (updatedData?: Record<string, any>) => {
     if (!authUser || !employeeData) throw new Error("Not logged in");
+    // M-28: Match C-01 employee rule (employees can only submit profile completion when needsProfileCompletion is true, always as waiting_for_admin)
+    if (!(employeeData as any).needsProfileCompletion) {
+      throw new Error("Your profile completion has already been submitted or approved.");
+    }
 
     try {
       const { db } = await import('./src/firebase/config');
@@ -2427,18 +2521,11 @@ const App: React.FC = () => {
       const { resolveEmployeeDoc } = await import('./src/services/employeeService');
       const resolved = await resolveEmployeeDoc(userUniqueId);
       const empRef = resolved ? resolved.ref : doc(db, 'employees', userUniqueId);
-      const requiresAdminApproval = (employeeData as any).importedVia === 'pending_profile_import';
 
       const employeePayload: any = {
-        lastUpdated: new Date().toISOString()
+        lastUpdated: new Date().toISOString(),
+        profileStatus: 'waiting_for_admin'
       };
-
-      if (requiresAdminApproval) {
-        employeePayload.profileStatus = 'waiting_for_admin';
-      } else {
-        employeePayload.needsProfileCompletion = false;
-        employeePayload.profileStatus = 'approved';
-      }
 
       if (updatedData) {
         // Merge updated profile data fields directly
@@ -2454,15 +2541,9 @@ const App: React.FC = () => {
           const subRef = doc(db, 'onboarding_submissions', subId);
 
           const submissionPayload: any = {
-            lastUpdated: new Date().toISOString()
+            lastUpdated: new Date().toISOString(),
+            profileStatus: 'waiting_for_admin'
           };
-
-          if (requiresAdminApproval) {
-            submissionPayload.profileStatus = 'waiting_for_admin';
-          } else {
-            submissionPayload.needsProfileCompletion = false;
-            submissionPayload.profileStatus = 'approved';
-          }
 
           if (updatedData) {
             submissionPayload.formData = { ...employeeData.formData, ...updatedData };
@@ -2475,12 +2556,7 @@ const App: React.FC = () => {
         console.warn("[handleCompleteProfile] Submissions doc sync bypassed or restricted by rules:", subErr);
       }
 
-      if (requiresAdminApproval) {
-        sendNotification(userUniqueId, "Profile submitted for admin approval! You will be notified once activated.", "info");
-      } else {
-        setAuthUser(prev => prev ? { ...prev, needsProfileCompletion: false } : null);
-        sendNotification(userUniqueId, "Profile completed successfully! Welcome aboard.", "success");
-      }
+      sendNotification(userUniqueId, "Profile submitted for admin approval! You will be notified once activated.", "info");
       navigateTo(AppView.EMPLOYEE_DASHBOARD);
     } catch (err: any) {
       console.error("Finalize profile error:", err);

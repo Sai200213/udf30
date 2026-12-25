@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../src/context/AuthContext';
 import { ExternalLink, LogOut, Menu, X, UserCircle, UserPlus, ChevronDown } from 'lucide-react';
@@ -10,6 +10,13 @@ const PublicHeader: React.FC = () => {
     const { user } = useAuth();
     const [isOpen, setIsOpen] = useState(false);
     const [showDropdown, setShowDropdown] = useState(false);
+    const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+        };
+    }, []);
 
     const handleLogoutClick = async () => {
         try {
@@ -47,7 +54,8 @@ const PublicHeader: React.FC = () => {
                 }
             } else {
                 navigate({ pathname: '/', hash: targetId });
-                setTimeout(() => {
+                if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+                scrollTimerRef.current = setTimeout(() => {
                     const el = document.getElementById(targetId);
                     if (el) {
                         el.scrollIntoView({ behavior: 'smooth' });
@@ -95,9 +103,9 @@ const PublicHeader: React.FC = () => {
                             <div className="relative">
                                 <button
                                     onClick={() => setShowDropdown(!showDropdown)}
-                                    className="flex items-center space-x-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 px-3 py-1.5 rounded-full transition-all focus:outline-none shadow-xs"
+                                    className="flex items-center space-x-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 px-3 py-1.5 rounded-full transition-all focus:outline-none shadow-sm"
                                 >
-                                    <div className="w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center font-bold text-xs shadow-2xs">
+                                    <div className="w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center font-bold text-xs shadow-sm">
                                         {user.name && user.name !== 'N/A' ? user.name[0].toUpperCase() : (user.employeeId ? user.employeeId[0].toUpperCase() : 'U')}
                                     </div>
                                     <span className="text-xs font-bold text-slate-700 max-w-[120px] truncate">

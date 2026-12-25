@@ -92,6 +92,10 @@ const FieldEditorModal: React.FC<FieldEditorModalProps> = ({ isOpen, onClose, on
     };
 
     if (condFieldId) {
+      if (!String(condValue ?? '').trim() && condOperator !== 'is_empty' && condOperator !== 'is_not_empty') {
+        alert('Please enter a condition value for the visibility rule.');
+        return;
+      }
       fieldData.visibilityCondition = {
         fieldId: condFieldId,
         operator: condOperator,
@@ -101,13 +105,39 @@ const FieldEditorModal: React.FC<FieldEditorModalProps> = ({ isOpen, onClose, on
       fieldData.visibilityCondition = null; // Clear if empty
     }
 
+    const parsedMinLen = (minLength !== undefined && minLength !== null && minLength !== "") ? Number(minLength) : null;
+    const parsedMaxLen = (maxLength !== undefined && maxLength !== null && maxLength !== "") ? Number(maxLength) : null;
+    const parsedMaxSize = (maxFileSizeMB !== undefined && maxFileSizeMB !== null && maxFileSizeMB !== "") ? Number(maxFileSizeMB) : null;
+    const parsedMinAge = (minAge !== undefined && minAge !== null && minAge !== "") ? Number(minAge) : null;
+
+    if (parsedMinLen !== null && (!Number.isFinite(parsedMinLen) || parsedMinLen < 0)) {
+      alert('Minimum length must be 0 or greater.');
+      return;
+    }
+    if (parsedMaxLen !== null && (!Number.isFinite(parsedMaxLen) || parsedMaxLen < 0)) {
+      alert('Maximum length must be 0 or greater.');
+      return;
+    }
+    if (parsedMinLen !== null && parsedMaxLen !== null && parsedMinLen > parsedMaxLen) {
+      alert('Minimum length cannot be greater than maximum length.');
+      return;
+    }
+    if (parsedMaxSize !== null && (!Number.isFinite(parsedMaxSize) || parsedMaxSize <= 0)) {
+      alert('Maximum file size (MB) must be greater than 0.');
+      return;
+    }
+    if (parsedMinAge !== null && (!Number.isFinite(parsedMinAge) || parsedMinAge < 0)) {
+      alert('Minimum age must be 0 or greater.');
+      return;
+    }
+
     fieldData.parentFieldId = parentFieldId || null;
     fieldData.optionsMap = optionsMap;
-    if (minLength !== undefined && minLength !== null && minLength !== "") fieldData.minLength = Number(minLength);
-    if (maxLength !== undefined && maxLength !== null && maxLength !== "") fieldData.maxLength = Number(maxLength);
+    if (parsedMinLen !== null) fieldData.minLength = parsedMinLen;
+    if (parsedMaxLen !== null) fieldData.maxLength = parsedMaxLen;
     if (allowedFileTypes) fieldData.allowedFileTypes = allowedFileTypes;
-    if (maxFileSizeMB !== undefined && maxFileSizeMB !== null && maxFileSizeMB !== "") fieldData.maxFileSizeMB = Number(maxFileSizeMB);
-    if (minAge !== undefined && minAge !== null && minAge !== "") fieldData.minAge = Number(minAge);
+    if (parsedMaxSize !== null) fieldData.maxFileSizeMB = parsedMaxSize;
+    if (parsedMinAge !== null) fieldData.minAge = parsedMinAge;
 
     if (FIELD_TYPES_WITH_OPTIONS.includes(type)) {
       fieldData.options = optionsStr.split(',').map(opt => opt.trim()).filter(opt => opt.length > 0);

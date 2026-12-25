@@ -928,29 +928,53 @@ export const getBulkImportTemplate = (formSections: FormSection[] = []): string 
             return !isExactCore;
         });
 
-    // Combine headers
-    const headers = [...coreFields.map(cf => cf.label), ...customFields.map(f => f.label)];
-    const csvHeader = headers.join(',');
-
-    // Generate example rows
-    const exampleRows = [
-        [...coreFields.map(cf => cf.example), ...customFields.map(f => {
-            // Provide a better example value based on type if possible
+    // M-23: Build structured template rows so CSV escapes/neutralizes formulas safely and Excel never splits on commas
+    const headers = [...coreFields.map(cf => String(cf.label ?? '')), ...customFields.map(f => String(f.label ?? ''))];
+    const exampleRows: string[][] = [
+        [...coreFields.map(cf => String(cf.example ?? '')), ...customFields.map(f => {
             if (f.type === FieldType.DATE) return 'YYYY-MM-DD';
-            if (f.type === FieldType.DROPDOWN && f.options && f.options.length > 0) return f.options[0];
+            if (f.type === FieldType.DROPDOWN && f.options && f.options.length > 0) return String(f.options[0]);
             return '...';
-        })].join(','),
-        ['Jane Smith', '9123456789', '1985-03-20', 'T4 ODC', 'EMP002', 'Supervisor', '2024-01-15', ...customFields.map(() => '...')].join(','),
-        ['Robert Brown', '9998887776', '1988-11-10', 'U101', 'EMP003', 'Assistant', '2024-01-15', ...customFields.map(() => '...')].join(',')
+        })],
+        ['Jane Smith', '9123456789', '1985-03-20', 'T4 ODC', 'EMP002', 'Supervisor', '2024-01-15', ...customFields.map(() => '...')],
+        ['Robert Brown', '9998887776', '1988-11-10', 'U101', 'EMP003', 'Assistant', '2024-01-15', ...customFields.map(() => '...')]
     ];
 
-    return [csvHeader, ...exampleRows].join('\n');
+    const escapeCsvCell = (raw: string): string => {
+        const s = String(raw ?? '');
+        const safe = /^[\s]*[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+        return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+    };
+
+    return [headers, ...exampleRows].map(row => row.map(escapeCsvCell).join(',')).join('\n');
 };
 
 // Export template native Excel (.xlsx) where ALL cells are formatted as Text (@)
 export const getBulkImportExcelTemplateBlob = (formSections: FormSection[] = []): Blob => {
     const csvContent = getBulkImportTemplate(formSections);
-    const rows = csvContent.split('\n').map(r => r.split(','));
+    // RFC 4180 parse of template CSV so embedded commas/quotes remain intact
+    const rows: string[][] = [];
+    let currentRow: string[] = [];
+    let currentCell = '';
+    let inQuotes = false;
+    for (let i = 0; i < csvContent.length; i++) {
+        const ch = csvContent[i];
+        const next = csvContent[i + 1];
+        if (inQuotes) {
+            if (ch === '"' && next === '"') { currentCell += '"'; i++; }
+            else if (ch === '"') { inQuotes = false; }
+            else { currentCell += ch; }
+        } else {
+            if (ch === '"') { inQuotes = true; }
+            else if (ch === ',') { currentRow.push(currentCell); currentCell = ''; }
+            else if (ch === '\n') { currentRow.push(currentCell); rows.push(currentRow); currentRow = []; currentCell = ''; }
+            else if (ch !== '\r') { currentCell += ch; }
+        }
+    }
+    if (currentCell.length > 0 || currentRow.length > 0) {
+        currentRow.push(currentCell);
+        rows.push(currentRow);
+    }
     const ws = XLSX.utils.aoa_to_sheet(rows);
 
     const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');

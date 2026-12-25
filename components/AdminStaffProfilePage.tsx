@@ -104,23 +104,11 @@ const AdminStaffProfilePage: React.FC<AdminStaffProfilePageProps> = ({
   const isSuperAdmin = serverAuthz.loaded ? serverAuthz.isSuperAdmin : false;
 
   const hasPermission = useCallback((p: Permission) => {
-    if (serverAuthz.loaded) {
-      if (serverAuthz.isDisabled) return false;
-      if (serverAuthz.isSuperAdmin) return true;
-      return serverAuthz.permissions.includes(p);
-    }
-    if (Array.isArray((authUser as any)?.effectivePermissions)) {
-      if ((authUser as any)?.serverIsSuperAdmin) return true;
-      return (authUser as any).effectivePermissions.includes(p);
-    }
-    if (isSuperAdmin) return true;
-    if (userRole?.isDisabled === true) return false;
-    const overrides = (authUser as any)?.permissionOverrides;
-    if (overrides && overrides[p] !== undefined) {
-      return Boolean(overrides[p]);
-    }
-    return userRole?.permissions?.includes(p) || false;
-  }, [serverAuthz, authUser, isSuperAdmin, userRole]);
+    if (!serverAuthz.loaded) return false;
+    if (serverAuthz.isDisabled) return false;
+    if (serverAuthz.isSuperAdmin) return true;
+    return serverAuthz.permissions.includes(p);
+  }, [serverAuthz]);
 
   const hasSiteViewScopeAll = useMemo(() => (
     isSuperAdmin ||

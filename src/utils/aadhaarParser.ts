@@ -343,11 +343,16 @@ export const removePdfPassword = async (file: File, password?: string): Promise<
 
         // Step 3: Rasterize - render each page to canvas, embed as images in new PDF
         // This is the "print to PDF" equivalent - guaranteed to strip ALL encryption
+        const MAX_UNLOCK_PAGES = 10;
+        if (pdf.numPages > MAX_UNLOCK_PAGES) {
+            throw new Error(`PDF has ${pdf.numPages} pages, exceeding the maximum allowed ${MAX_UNLOCK_PAGES} pages.`);
+        }
         const { PDFDocument } = await import('pdf-lib');
         const newPdfDoc = await PDFDocument.create();
 
         for (let i = 1; i <= pdf.numPages; i++) {
             const page = await pdf.getPage(i);
+            try {
             // Use scale 2.5 for high quality (Aadhaar PDFs are typically A4, this gives ~600 DPI equivalent)
             const viewport = page.getViewport({ scale: 2.5 });
 
@@ -382,9 +387,12 @@ export const removePdfPassword = async (file: File, password?: string): Promise<
                 height: origViewport.height,
             });
 
-            // Clean up canvas
+            // Clean up canvas and PDF.js page resources
             canvas.width = 0;
             canvas.height = 0;
+            } finally {
+                page?.cleanup?.();
+            }
         }
 
         const savedBytes = await newPdfDoc.save();

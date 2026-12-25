@@ -16,20 +16,8 @@ export const sendFirestoreNotification = async (
         const sendFn = httpsCallable<{ targetUserId: string; message: string; type: string; link?: string | null }, { success: boolean }>(functions, 'sendNotificationServer');
         await sendFn({ targetUserId, message, type, link: link || null });
     } catch (error) {
-        console.error("Error sending notification via server function, attempting client fallback:", error);
-        try {
-            await addDoc(collection(db, NOTIF_COL), {
-                targetUserId,
-                message,
-                type,
-                link: link || null,
-                read: false,
-                createdAt: serverTimestamp(),
-                timestamp: new Date().toISOString()
-            });
-        } catch (clientErr) {
-            console.error("Fallback client notification error:", clientErr);
-        }
+        // M-08: Removed dead client addDoc fallback (notifications create is denied by firestore.rules)
+        console.error("Error sending notification via server function:", error);
     }
 };
 

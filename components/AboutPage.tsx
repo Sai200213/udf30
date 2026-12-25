@@ -42,7 +42,7 @@ const AboutPage: React.FC = () => {
     }, []);
 
     return (
-        <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+        <div className="min-h-screen-safe bg-slate-50 flex flex-col font-sans">
             <SEOHead
                 title="About Us | Unique Delta Force Security"
                 description="Learn about Unique Delta Force Pvt Ltd, a premier licensed security agency providing corporate guarding, executive protection, and facility security in India."
@@ -76,14 +76,14 @@ const AboutPage: React.FC = () => {
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
                     
                     {/* Left Column: Main Story */}
-                    <div className="lg:col-span-7 bg-white rounded-3xl border border-slate-200 p-8 shadow-xs space-y-6">
+                    <div className="lg:col-span-7 bg-white rounded-3xl border border-slate-200 p-8 shadow-sm space-y-6">
                         <span className="text-xs uppercase font-extrabold text-blue-600 tracking-widest bg-blue-50 px-3 py-1 rounded-md">
                             Corporate Profile
                         </span>
                         <h2 className="text-2xl font-bold text-slate-900 leading-tight">
                             {config?.aboutIntroTitle || 'Providing Security Guarding Services for Over a Decade'}
                         </h2>
-                        <div className="text-sm text-slate-650 leading-relaxed space-y-4 font-semibold">
+                        <div className="text-sm text-slate-600 leading-relaxed space-y-4 font-semibold">
                             <p>
                                 {config?.aboutStoryText1 || 'Unique Delta Force Pvt Ltd is a premier provider of customized security services across commercial, industrial, and software facilities. Established with a vision to deliver disciplined, reliable, and compliant protection schemes, we have grown to secure multiple branches and offices.'}
                             </p>

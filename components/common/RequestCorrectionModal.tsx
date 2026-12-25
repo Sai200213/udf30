@@ -87,32 +87,34 @@ const RequestCorrectionModal: React.FC<RequestCorrectionModalProps> = ({
     const isUnit = fieldId === '52ae217b-2602-4337-a1cd-a1f9bd36a4b0' || 
                    field?.label?.toLowerCase().includes('unit') || 
                    field?.label?.toLowerCase().includes('facility');
-
-    setSelectedFields(prev => {
-      const updated = { ...prev, [fieldId]: !prev[fieldId] };
-
-      // If unit is selected, automatically select designation too
-      if (isUnit && updated[fieldId]) {
-        const designationField = formSections
+    const willSelect = !selectedFields[fieldId];
+    const designationField = isUnit && willSelect
+      ? formSections
           .flatMap(s => s.fields || [])
           .find(f => f.id === 'db307195-cf54-4a6e-9056-f3974b050c4d' || 
                      f.label?.toLowerCase().includes('designation') || 
                      f.label?.toLowerCase().includes('post of apply')
-          );
-        if (designationField && !prev[designationField.id]) {
-          updated[designationField.id] = true;
-          setFieldReasons(rPrev => ({
-            ...rPrev,
-            [designationField.id]: rPrev[designationField.id] || "Review and align designation with the new unit selection."
-          }));
-        }
-      }
+          )
+      : undefined;
+    const shouldAutoSelectDesignation = Boolean(designationField && !selectedFields[designationField.id]);
 
+    setSelectedFields(prev => {
+      const updated = { ...prev, [fieldId]: willSelect };
+      if (shouldAutoSelectDesignation && designationField) {
+        updated[designationField.id] = true;
+      }
       return updated;
     });
 
-    // Reset individual comment if deselected
-    if (selectedFields[fieldId]) {
+    if (shouldAutoSelectDesignation && designationField) {
+      setFieldReasons(rPrev => ({
+        ...rPrev,
+        [designationField.id]: rPrev[designationField.id] || "Review and align designation with the new unit selection."
+      }));
+    }
+
+    // Reset individual comment if deselected (M-100: avoid reading stale state or updating inside updater)
+    if (!willSelect) {
       setFieldReasons(prev => {
         const copy = { ...prev };
         delete copy[fieldId];
@@ -156,11 +158,17 @@ const RequestCorrectionModal: React.FC<RequestCorrectionModalProps> = ({
 
   // Generate Request Link
   const handleGenerateLink = async () => {
+    if (generating) return;
     setError(null);
     const fieldsToRequest = Object.keys(selectedFields).filter(id => selectedFields[id]);
 
     if (fieldsToRequest.length === 0) {
       setError("Please select at least one field or document to correct.");
+      return;
+    }
+
+    if (!Number.isFinite(Number(expiryMinutes)) || Number(expiryMinutes) <= 0) {
+      setError("Expiry time must be a positive number of minutes.");
       return;
     }
 
@@ -261,7 +269,7 @@ const RequestCorrectionModal: React.FC<RequestCorrectionModalProps> = ({
               </p>
             </div>
 
-            <div className="p-4 bg-gray-50 border border-gray-150 rounded-2xl flex items-center gap-3">
+            <div className="p-4 bg-gray-50 border border-gray-100 rounded-2xl flex items-center gap-3">
               <span className="text-xs font-mono text-gray-600 truncate block text-left flex-1 select-all">
                 {generatedLink}
               </span>
@@ -336,7 +344,7 @@ const RequestCorrectionModal: React.FC<RequestCorrectionModalProps> = ({
                         setExpiryMinutes(Number(val));
                       }
                     }}
-                    className="w-full h-10 px-3 border border-gray-250 rounded-xl text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+                    className="w-full h-10 px-3 border border-gray-200 rounded-xl text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
                   >
                     <option value={5}>5 Minutes (for testing)</option>
                     <option value={10}>10 Minutes (for testing)</option>
@@ -369,15 +377,15 @@ const RequestCorrectionModal: React.FC<RequestCorrectionModalProps> = ({
               )}
 
               {/* Storage Policy Configuration */}
-              <div className="flex items-center gap-2.5 p-3 bg-gray-50 border border-gray-150 rounded-2xl select-none">
+              <div className="flex items-center gap-2.5 p-3 bg-gray-50 border border-gray-100 rounded-2xl select-none">
                 <input
                   id="deleteOldFiles"
                   type="checkbox"
                   checked={deleteOldFiles}
                   onChange={(e) => setDeleteOldFiles(e.target.checked)}
-                  className="w-4 h-4 text-blue-600 border-gray-250 rounded focus:ring-blue-500 cursor-pointer"
+                  className="w-4 h-4 text-blue-600 border-gray-200 rounded focus:ring-blue-500 cursor-pointer"
                 />
-                <label htmlFor="deleteOldFiles" className="text-xs text-gray-650 font-medium cursor-pointer leading-normal">
+                <label htmlFor="deleteOldFiles" className="text-xs text-gray-600 font-medium cursor-pointer leading-normal">
                   Permanently delete replaced document files from Storage (clean replace)
                 </label>
               </div>
@@ -399,9 +407,9 @@ const RequestCorrectionModal: React.FC<RequestCorrectionModalProps> = ({
                 const someSelected = selectedInSec.length > 0 && !allSelected;
 
                 return (
-                  <div key={sec.id} className="border border-gray-150 rounded-2xl overflow-hidden bg-white shadow-sm">
+                  <div key={sec.id} className="border border-gray-100 rounded-2xl overflow-hidden bg-white shadow-sm">
                     {/* Section Header */}
-                    <div className="bg-gray-50 border-b border-gray-150 px-4 py-3 flex items-center justify-between">
+                    <div className="bg-gray-50 border-b border-gray-100 px-4 py-3 flex items-center justify-between">
                       <span className="text-sm font-bold text-gray-800">{sec.name}</span>
                       
                       <button

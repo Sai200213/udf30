@@ -18,6 +18,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { getEmployeeProfile, getAdminProfile, getStaffProfile } from '../services/authService';
 import { resolveEffectivePortalType } from '../utils/portalUtils';
 import { invalidateConfigCache, clearPrivateConfigCaches } from '../services/configCache';
+import { clearSignedUrlCache } from '../services/storageService';
 import log from '../utils/logger';
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -102,6 +103,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 if (hadAuthenticatedUserRef.current) {
                     hadAuthenticatedUserRef.current = false;
                     clearPrivateConfigCaches();
+                    clearSignedUrlCache();
                     try {
                         sessionStorage.removeItem('activeTimelineEmployeeId');
                         sessionStorage.clear();
@@ -130,10 +132,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         let unsubPrimary: (() => void) | null = null;
         let unsubFallback: (() => void) | null = null;
         let cancelled = false;
+        let isSigningOut = false;
 
         const forceSignOut = async (reason: string) => {
+            // H-20: Re-entrancy guard + purge private session/local keys before single redirect
+            if (isSigningOut || cancelled) return;
+            isSigningOut = true;
             log.warn(`AuthContext: ${reason}. Terminating session immediately.`);
             clearPrivateConfigCaches();
+            clearSignedUrlCache();
+            try {
+                const keysToClear = [
+                    'activeAdminView', 'activeEmployeeView', 'activeTimelineEmployeeId',
+                    'adminTimelineSearchQuery', 'activeStaffProfileId',
+                    'udf_onboarding_draft', 'portalType'
+                ];
+                keysToClear.forEach(k => {
+                    sessionStorage.removeItem(k);
+                    localStorage.removeItem(k);
+                });
+            } catch (_) {}
             try {
                 await auth.signOut();
             } catch (_) {}
@@ -169,6 +187,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     };
                     const empRef = doc(db, 'employees', user.id);
                     unsubPrimary = onSnapshot(empRef, async (snap) => {
+                        if (cancelled) return;
                         if (snap.exists()) {
                             sawRecord = true;
                             if (unsubFallback) { unsubFallback(); unsubFallback = null; }
@@ -178,6 +197,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         } else if (!unsubFallback) {
                             const subRef = doc(db, 'onboarding_submissions', user.id);
                             unsubFallback = onSnapshot(subRef, async (sSnap) => {
+                                if (cancelled) return;
                                 if (sSnap.exists()) {
                                     sawRecord = true;
                                     await checkEmployeeData(sSnap.data());
@@ -195,8 +215,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 }
 
                 let lastClaimsSig: string | null = null;
+                let sawStaffRecord = false;
 
                 const handleProfileData = async (data: Record<string, any>) => {
+                    if (cancelled) return;
                     // Check if account has been disabled, deleted, or suspended (UDF-AUD-179 / #569)
                     if (
                         data.isDisabled === true ||
@@ -255,9 +277,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         try {
                             log.log('AuthContext: Detected permissions/claims/sites update, refreshing JWT and role cache...');
                             await auth.currentUser?.getIdToken(true);
+                            if (cancelled) return;
                             invalidateConfigCache('roles');
                             invalidateConfigCache('staff_accounts');
                         } catch (tokenErr: any) {
+                            if (cancelled) return;
                             log.warn('AuthContext: Could not refresh token on claims change:', tokenErr);
                             const errCode = String(tokenErr?.code || '');
                             const errMsg = String(tokenErr?.message || '');
@@ -270,16 +294,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
                 const staffRef = doc(db, 'staff_accounts', user.id);
                 unsubPrimary = onSnapshot(staffRef, async (snap) => {
+                    if (cancelled) return;
                     if (snap.exists()) {
+                        sawStaffRecord = true;
                         if (unsubFallback) { unsubFallback(); unsubFallback = null; }
                         await handleProfileData(snap.data());
                     } else if (!unsubFallback) {
-                        // Fallback listener for users/{user.id} (e.g. SuperAdmin); sign out immediately if missing from both (#569)
+                        // M-26: Track sawStaffRecord so transient users/ misses do not falsely sign out on initial mount
                         const userDocRef = doc(db, 'users', user.id);
                         unsubFallback = onSnapshot(userDocRef, async (uSnap) => {
+                            if (cancelled) return;
                             if (uSnap.exists()) {
+                                sawStaffRecord = true;
                                 await handleProfileData(uSnap.data());
-                            } else {
+                            } else if (sawStaffRecord) {
                                 await forceSignOut('Staff account record was deleted from both staff_accounts and users');
                             }
                         }, (uErr) => {

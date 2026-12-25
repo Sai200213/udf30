@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Site, Vacancy, Role, Permission } from '../types';
 import { useData } from '../src/contexts/DataContext';
 import { getVacancies, getOpenVacancies, createVacancy, updateVacancy, deleteVacancy } from '../src/services/vacancyService';
@@ -100,17 +100,24 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
         return designationOptions;
     }, [designationOptions, editingVacancy]);
 
+    const openSummaryReqIdRef = useRef(0);
+    const siteVacanciesReqIdRef = useRef(0);
+
     const loadOpenSummary = useCallback(async () => {
+        // M-43: Ignore stale responses on rapid reload/site switches
+        const reqId = ++openSummaryReqIdRef.current;
         setLoadingSummary(true);
         setSummaryError(null);
         try {
             const openList = await getOpenVacancies();
+            if (reqId !== openSummaryReqIdRef.current) return;
             setOpenVacancies(openList);
         } catch (err) {
+            if (reqId !== openSummaryReqIdRef.current) return;
             console.error('Failed to load open vacancies summary:', err);
             setSummaryError('Could not load open vacancy counts. Please try again.');
         } finally {
-            setLoadingSummary(false);
+            if (reqId === openSummaryReqIdRef.current) setLoadingSummary(false);
         }
     }, []);
 
@@ -178,14 +185,17 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
     );
 
     const loadVacancies = useCallback(async (siteId: string) => {
+        const reqId = ++siteVacanciesReqIdRef.current;
         setLoading(true);
         try {
             const data = await getVacancies(siteId);
+            if (reqId !== siteVacanciesReqIdRef.current) return;
             setSiteVacancies(data);
         } catch (error) {
+            if (reqId !== siteVacanciesReqIdRef.current) return;
             console.error(error);
         } finally {
-            setLoading(false);
+            if (reqId === siteVacanciesReqIdRef.current) setLoading(false);
         }
     }, []);
 
@@ -229,8 +239,12 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
             alert('You do not have permission to post or edit vacancies.');
             return;
         }
-        const site = sites.find(s => s.id === targetSiteId);
-        if (!site) return;
+        // H-27: Validate target site strictly against visibleSites (user's allowed branch scope)
+        const site = visibleSites.find(s => s.id === targetSiteId);
+        if (!site) {
+            alert('You are not authorized to manage vacancies for this site.');
+            return;
+        }
 
         if (!vacancyForm.title || !vacancyForm.title.trim()) {
             alert('Please select a job title or designation.');
@@ -304,7 +318,17 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                     deletedByName: adminName,
                     metadata: { siteId: vacToDelete.siteId, siteName: vacToDelete.siteName }
                 });
-                await deleteVacancy(id, adminUid, adminName);
+                try {
+                    await deleteVacancy(id, adminUid, adminName);
+                } catch (delErr) {
+                    // H-26: Roll back Recycle Bin entry if deleting the live vacancy fails
+                    try {
+                        const { deleteDoc, doc } = await import('firebase/firestore');
+                        const { db } = await import('../src/firebase/config');
+                        await deleteDoc(doc(db, 'recycle_bin', binId));
+                    } catch {}
+                    throw delErr;
+                }
                 setSiteVacancies(prev => prev.filter(v => v.id !== id));
                 await loadOpenSummary();
                 if (selectedSiteId) await loadVacancies(selectedSiteId);
@@ -499,7 +523,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                     {canPostVacancy && activePostableSites.length > 0 && (
                         <button
                             onClick={() => openCreateModal()}
-                            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-green-600 hover:bg-green-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-xs"
+                            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-green-600 hover:bg-green-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm"
                         >
                             <Plus size={18} /> Post Vacancy
                         </button>
@@ -513,7 +537,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                             onClick={() => setActiveTab('active')}
                             className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all flex items-center gap-2 ${
                                 activeTab === 'active'
-                                    ? 'bg-white text-blue-600 shadow-xs'
+                                    ? 'bg-white text-blue-600 shadow-sm'
                                     : 'text-gray-600 hover:text-gray-900'
                             }`}
                         >
@@ -529,7 +553,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                             onClick={() => setActiveTab('all_sites')}
                             className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all flex items-center gap-2 ${
                                 activeTab === 'all_sites'
-                                    ? 'bg-white text-blue-600 shadow-xs'
+                                    ? 'bg-white text-blue-600 shadow-sm'
                                     : 'text-gray-600 hover:text-gray-900'
                             }`}
                         >
@@ -629,7 +653,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                                     <div
                                         key={site.id}
                                         onClick={() => setSelectedSiteId(site.id)}
-                                        className="bg-white p-5 rounded-xl shadow-xs border border-gray-200 cursor-pointer hover:border-blue-500 hover:shadow-md transition-all flex flex-col justify-between"
+                                        className="bg-white p-5 rounded-xl shadow-sm border border-gray-200 cursor-pointer hover:border-blue-500 hover:shadow-md transition-all flex flex-col justify-between"
                                     >
                                         <div>
                                             <div className="flex items-start justify-between gap-2 mb-1.5">
@@ -671,8 +695,43 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                         </div>
                     )
                 ) : (
-                    <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
-                        <div className="overflow-x-auto">
+                    <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+                        {/* Mobile Card List (M-52) */}
+                        <div className="block md:hidden divide-y divide-gray-100">
+                            {filteredAllSites.length === 0 ? (
+                                <div className="px-6 py-10 text-center text-gray-400 text-sm">No sites match your filter.</div>
+                            ) : (
+                                filteredAllSites.map(site => {
+                                    const openList = openBySiteId.get(site.id) || [];
+                                    const totalOpenings = openList.reduce((sum, v) => sum + (Number(v.count) || 0), 0);
+                                    return (
+                                        <div key={site.id} onClick={() => setSelectedSiteId(site.id)} className="p-4 space-y-2 text-xs cursor-pointer active:bg-blue-50/40">
+                                            <div className="flex items-start justify-between gap-2">
+                                                <div className="min-w-0">
+                                                    <div className="text-sm font-semibold text-gray-900 break-words">{site.name}</div>
+                                                    <div className="text-gray-600">{site.location}</div>
+                                                </div>
+                                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${site.status === 'Active' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>
+                                                    {site.status}
+                                                </span>
+                                            </div>
+                                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-gray-100">
+                                                <span className="text-gray-500">{site.contactNumber || '—'} {site.googleMapsLink ? '• Map linked' : ''}</span>
+                                                <div className="flex items-center gap-2">
+                                                    {totalOpenings > 0 ? (
+                                                        <span className="inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold bg-green-100 text-green-800">{totalOpenings} Open</span>
+                                                    ) : (
+                                                        <span className="text-gray-400">None</span>
+                                                    )}
+                                                    <span className="text-blue-600 font-semibold inline-flex items-center gap-1">{canPostVacancy ? 'Manage' : 'View'} <ExternalLink size={12} /></span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    );
+                                })
+                            )}
+                        </div>
+                        <div className="hidden md:block overflow-x-auto">
                             <table className="min-w-full divide-y divide-gray-200 text-sm">
                                 <thead className="bg-gray-50">
                                     <tr>
@@ -768,7 +827,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
             </button>
 
             {/* Read-only Site Details Summary */}
-            <div className="bg-white rounded-xl shadow-xs border border-gray-200 p-5 sm:p-6 mb-8">
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5 sm:p-6 mb-8">
                 <div className="flex flex-wrap justify-between items-start gap-3 mb-4">
                     <div>
                         <h2 className="text-2xl font-bold text-gray-900">{activeSite?.name}</h2>
@@ -819,7 +878,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                 {canPostVacancy && (
                     <button
                         onClick={() => openCreateModal(selectedSiteId)}
-                        className="bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 flex items-center shadow-xs font-semibold text-sm"
+                        className="bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 flex items-center shadow-sm font-semibold text-sm"
                     >
                         <Plus size={18} className="mr-1" /> Post Vacancy
                     </button>
@@ -837,7 +896,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                     siteVacancies.map(vacancy => (
                         <div
                             key={vacancy.id}
-                            className="bg-white p-4 rounded-xl border border-gray-200 shadow-xs flex flex-wrap justify-between items-center gap-3 group hover:border-blue-300 transition-all"
+                            className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex flex-wrap justify-between items-center gap-3 group hover:border-blue-300 transition-all"
                         >
                             <div>
                                 <h4 className="font-bold text-gray-900">{vacancy.title}</h4>

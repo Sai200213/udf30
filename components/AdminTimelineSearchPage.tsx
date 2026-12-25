@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { Search, User, FileText, Clock, ChevronRight, Loader } from 'lucide-react';
 import Input from './common/Input';
 import Button from './common/Button';
@@ -15,23 +15,29 @@ const AdminTimelineSearchPage: React.FC<AdminTimelineSearchPageProps> = ({ onVie
     const [loading, setLoading] = useState(false);
     const [hasSearched, setHasSearched] = useState(false);
     const [searchError, setSearchError] = useState<string | null>(null);
+    const searchReqIdRef = useRef(0);
 
     const handleSearch = async (e?: React.FormEvent) => {
         if (e) e.preventDefault();
-        if (!searchTerm.trim()) return;
+        if (loading || !searchTerm.trim()) return;
 
+        const reqId = ++searchReqIdRef.current;
         setLoading(true);
         setHasSearched(true);
         setSearchError(null);
         try {
             const data = await searchAllEmployees(searchTerm, allowedSiteIds);
+            if (reqId !== searchReqIdRef.current) return;
             setResults(data);
         } catch (error: any) {
+            if (reqId !== searchReqIdRef.current) return;
             console.error("Search failed:", error);
             setSearchError(error?.message || "Failed to execute search. Please retry.");
             setResults([]);
         } finally {
-            setLoading(false);
+            if (reqId === searchReqIdRef.current) {
+                setLoading(false);
+            }
         }
     };
 

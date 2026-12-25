@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { httpsCallable } from 'firebase/functions';
 import { signInWithCustomToken } from 'firebase/auth';
@@ -45,13 +45,21 @@ const ProfileClaimPage: React.FC = () => {
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [error, setError] = useState('');
     const [success, setSuccess] = useState(false);
+    const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+        };
+    }, []);
 
     // Load the legacy claim config to know which metric to ask for
     useEffect(() => {
         let cancelled = false;
         let unsub: (() => void) | undefined;
-        import('../../src/firebase/config').then(({ ensureAuthenticated }) =>
-            ensureAuthenticated().then(() => {
+        import('../../src/firebase/config')
+            .then(({ ensureAuthenticated }) => ensureAuthenticated())
+            .then(() => {
                 if (cancelled) return;
                 unsub = onSnapshot(doc(db, 'settings', 'legacy_claim_config'), (snap) => {
                     if (cancelled) return;
@@ -67,7 +75,11 @@ const ProfileClaimPage: React.FC = () => {
                     setConfigLoading(false);
                 });
             })
-        );
+            .catch((err) => {
+                if (cancelled) return;
+                console.warn('[ProfileClaimPage] Failed to initialize config listener:', err?.message || err);
+                setConfigLoading(false);
+            });
         return () => {
             cancelled = true;
             if (unsub) unsub();
@@ -93,10 +105,10 @@ const ProfileClaimPage: React.FC = () => {
                 legacyData: Record<string, any>;
             };
 
-            setSuccess(true);
-
-            // Sign in with the custom token
+            // Sign in with the custom token BEFORE showing success (M-93)
             await signInWithCustomToken(auth, data.token);
+
+            setSuccess(true);
 
             // Store legacy data in sessionStorage so the Join form can pick it up
             sessionStorage.setItem('legacyClaim', JSON.stringify({
@@ -108,7 +120,8 @@ const ProfileClaimPage: React.FC = () => {
             }));
 
             // Brief delay to show success, then redirect to join form
-            setTimeout(() => {
+            if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+            redirectTimerRef.current = setTimeout(() => {
                 navigate('/join');
             }, 1500);
 
@@ -122,7 +135,7 @@ const ProfileClaimPage: React.FC = () => {
     // Feature is disabled or config doesn't exist
     if (!configLoading && (!config || !config.enabled)) {
         return (
-            <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-gray-800 to-gray-900 p-6 text-white">
+            <div className="min-h-screen-safe flex flex-col items-center justify-center bg-gradient-to-br from-gray-800 to-gray-900 p-6 text-white">
                 <div className="bg-white/10 backdrop-blur-md p-8 rounded-2xl max-w-md w-full text-center">
                     <AlertCircle size={48} className="mx-auto text-amber-400 mb-4" />
                     <h2 className="text-xl font-bold mb-2">Feature Not Available</h2>
@@ -139,7 +152,7 @@ const ProfileClaimPage: React.FC = () => {
 
     if (configLoading) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-amber-600 to-orange-700">
+            <div className="min-h-screen-safe flex items-center justify-center bg-gradient-to-br from-amber-600 to-orange-700">
                 <Loader2 size={32} className="animate-spin text-white" />
             </div>
         );
@@ -149,7 +162,7 @@ const ProfileClaimPage: React.FC = () => {
     const isFormValid = employeeId.trim() !== '' && metrics.every(m => (metricsData[m] || '').trim() !== '');
 
     return (
-        <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-amber-600 to-orange-700 p-6 text-white font-sans">
+        <div className="min-h-screen-safe flex flex-col items-center justify-center bg-gradient-to-br from-amber-600 to-orange-700 p-6 text-white font-sans">
             {/* Header */}
             <header className="text-center mb-8">
                 <img src="/logo.png" alt="Logo" className="mx-auto h-20 w-auto mb-4 drop-shadow-lg" />

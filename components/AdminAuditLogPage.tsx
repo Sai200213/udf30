@@ -1,5 +1,5 @@
 import log from '../src/utils/logger';
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { Search, Filter, FileClock, Calendar, Loader2, X } from 'lucide-react';
 import { AuditLogEntry, Role, Permission } from '../types';
 import { useAuth } from '../src/context/AuthContext';
@@ -27,6 +27,7 @@ const AdminAuditLogPage: React.FC<AdminAuditLogPageProps> = ({ userRole, isSuper
     const [isLoading, setIsLoading] = useState(true);
     const [isLoadingMore, setIsLoadingMore] = useState(false);
     const [queryError, setQueryError] = useState<string | null>(null);
+    const filterGenRef = useRef(0);
 
     const serverFilter = useMemo<AuditLogQueryFilter>(() => {
         const hasPermission = (p: Permission) => {
@@ -77,10 +78,12 @@ const AdminAuditLogPage: React.FC<AdminAuditLogPageProps> = ({ userRole, isSuper
 
     // ─── Server-Filtered Data Subscription (UDF-AUD-137) ─────────────────────
     useEffect(() => {
+        filterGenRef.current += 1;
         setOlderLogs([]);
         setLastDoc(null);
         setHasMore(false);
         setQueryError(null);
+        setIsLoadingMore(false);
 
         if (isAuthorizedEmpty) {
             setLiveLogs([]);
@@ -112,9 +115,11 @@ const AdminAuditLogPage: React.FC<AdminAuditLogPageProps> = ({ userRole, isSuper
 
     const handleLoadMore = useCallback(async () => {
         if (!lastDoc || isLoadingMore || !hasMore) return;
+        const reqGen = filterGenRef.current;
         setIsLoadingMore(true);
         try {
             const res = await fetchMoreAuditLogs(lastDoc, AUDIT_PAGE_SIZE, serverFilter);
+            if (reqGen !== filterGenRef.current) return;
             setOlderLogs(prev => {
                 const seen = new Set(prev.map(l => l.id));
                 const nextNew = res.logs.filter(l => !seen.has(l.id));
@@ -123,10 +128,13 @@ const AdminAuditLogPage: React.FC<AdminAuditLogPageProps> = ({ userRole, isSuper
             setLastDoc(res.lastDoc);
             setHasMore(res.hasMore);
         } catch (err: any) {
+            if (reqGen !== filterGenRef.current) return;
             log.error("Failed to load older audit logs:", err);
             setQueryError(err?.message || 'Failed to load older audit logs.');
         } finally {
-            setIsLoadingMore(false);
+            if (reqGen === filterGenRef.current) {
+                setIsLoadingMore(false);
+            }
         }
     }, [lastDoc, isLoadingMore, hasMore, serverFilter]);
 
@@ -279,7 +287,36 @@ const AdminAuditLogPage: React.FC<AdminAuditLogPageProps> = ({ userRole, isSuper
                 )}
             </div>
 
-            <div className="bg-white shadow-md rounded-lg overflow-x-auto border border-gray-200">
+            {/* Mobile Card List (M-52) */}
+            <div className="block md:hidden space-y-3">
+                {isLoading ? (
+                    <div className="bg-white rounded-xl border border-gray-200 px-4 py-8 text-center text-gray-400 italic shadow-sm">Loading...</div>
+                ) : filteredLogs.length === 0 ? (
+                    <div className="bg-white rounded-xl border border-gray-200 px-4 py-8 text-center text-gray-400 italic shadow-sm">No logs found matching criteria.</div>
+                ) : (
+                    filteredLogs.map(entry => {
+                        const actionLabel = entry.actionType || (entry as any).action || 'LOG';
+                        return (
+                            <div key={entry.id} className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm space-y-2">
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <span className={`px-2 py-0.5 text-[10px] font-bold rounded border ${getActionColor(actionLabel)}`}>
+                                        {actionLabel}
+                                    </span>
+                                    <span className="text-[11px] text-gray-500">{new Date(entry.timestamp).toLocaleString()}</span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2 text-xs">
+                                    <span className="font-semibold text-gray-900 truncate">{entry.actorName || (entry as any).performedBy || (entry as any).actorEmail || 'System'}</span>
+                                    <span className="text-gray-500 font-medium shrink-0">{entry.targetModule || (entry as any).module || (entry as any).category || 'SYSTEM'}</span>
+                                </div>
+                                <p className="text-xs text-gray-700 break-words pt-1 border-t border-gray-100">{entry.details || (entry as any).description || '—'}</p>
+                            </div>
+                        );
+                    })
+                )}
+            </div>
+
+            <div className="bg-white shadow-md rounded-lg overflow-hidden border border-gray-200">
+                <div className="hidden md:block overflow-x-auto">
                 <table className="min-w-full divide-y divide-gray-200">
                     <thead className="bg-gray-50">
                         <tr>
@@ -322,6 +359,7 @@ const AdminAuditLogPage: React.FC<AdminAuditLogPageProps> = ({ userRole, isSuper
                         )}
                     </tbody>
                 </table>
+                </div>
                 {(auditLogs.length > 0 || hasMore) && (
                     <div className="px-6 py-3 bg-gray-50 border-t border-gray-200 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-gray-500">
                         <span>

@@ -107,8 +107,10 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
         const a = document.createElement('a');
         a.href = url;
         a.download = 'employee_import_template.xlsx';
+        document.body.appendChild(a);
         a.click();
-        URL.revokeObjectURL(url);
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
 
     const handleDownloadCsvTemplate = () => {
@@ -118,11 +120,15 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
         const a = document.createElement('a');
         a.href = url;
         a.download = 'employee_import_template.csv';
+        document.body.appendChild(a);
         a.click();
-        URL.revokeObjectURL(url);
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
 
     const handleProceedToImport = async () => {
+        // M-42: Early busy-return guards & await handleStartImport()
+        if (isCheckingDuplicates || step === 'importing') return;
         setIsCheckingDuplicates(true);
         try {
             const conflicts = await checkForDatabaseDuplicates(parsedData, formSections);
@@ -130,7 +136,7 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
             if (conflicts.length > 0) {
                 setStep('duplicates');
             } else {
-                handleStartImport();
+                await handleStartImport();
             }
         } catch (err: any) {
             console.error("Duplicate check failed:", err);
@@ -141,6 +147,7 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
     };
 
     const handleStartImport = async () => {
+        if (step === 'importing') return;
         setStep('importing');
 
         try {
@@ -176,6 +183,7 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
     };
 
     const handleClose = () => {
+        if (step === 'importing' || isCheckingDuplicates) return;
         setStep('upload');
         setParsedData([]);
         setValidationErrors([]);
@@ -264,7 +272,16 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                                     <AlertTriangle size={16} className="mr-2" />
                                     Validation Errors ({validationErrors.length})
                                 </h4>
-                                <div className="max-h-32 overflow-y-auto overflow-x-auto border border-red-100 rounded bg-white">
+                                <div className="block md:hidden divide-y divide-red-100 bg-white border border-red-100 rounded max-h-40 overflow-y-auto">
+                                    {validationErrors.slice(0, 50).map((err, i) => (
+                                        <div key={i} className="p-2 text-[11px] space-y-0.5">
+                                            <div className="font-bold text-red-600">Row {(err as any).row} • {(err as any).field || '-'}</div>
+                                            <div className="text-red-700">{(err as any).error}</div>
+                                        </div>
+                                    ))}
+                                    {validationErrors.length > 50 && <div className="p-2 text-[11px] text-center text-red-600 italic">Showing first 50 of {validationErrors.length} errors.</div>}
+                                </div>
+                                <div className="hidden md:block max-h-32 overflow-y-auto overflow-x-auto border border-red-100 rounded bg-white">
                                     <table className="w-full text-[11px]">
                                         <thead className="bg-red-50 text-red-800 sticky top-0">
                                             <tr>
@@ -322,7 +339,16 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                         )}
 
                         {/* Data Preview Table */}
-                        <div className="max-h-48 overflow-y-auto overflow-x-auto border border-gray-200 rounded-lg">
+                        <div className="block md:hidden max-h-48 overflow-y-auto divide-y divide-gray-100 border border-gray-200 rounded-lg bg-white">
+                            {parsedData.slice(0, 10).map((row, i) => (
+                                <div key={i} className="p-2.5 text-xs space-y-0.5">
+                                    <div className="font-bold text-gray-900">#{i + 1} {row.fullName}</div>
+                                    <div className="text-gray-600">{row.location || '—'} • ID: {row.employeeId || '(auto)'}</div>
+                                </div>
+                            ))}
+                            {parsedData.length > 10 && <div className="p-2 text-xs text-center text-gray-500 italic">... and {parsedData.length - 10} more rows</div>}
+                        </div>
+                        <div className="hidden md:block max-h-48 overflow-y-auto overflow-x-auto border border-gray-200 rounded-lg">
                             <table className="w-full text-sm">
                                 <thead className="bg-gray-100 sticky top-0">
                                     <tr>
@@ -368,8 +394,9 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                                 {importOptions.generateIds && (
                                     <input
                                         type="text"
+                                        maxLength={10}
                                         value={importOptions.idPrefix}
-                                        onChange={e => setImportOptions(prev => ({ ...prev, idPrefix: e.target.value }))}
+                                        onChange={e => setImportOptions(prev => ({ ...prev, idPrefix: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '') }))}
                                         className="w-20 px-2 py-1 text-sm border border-gray-300 rounded"
                                         placeholder="Prefix"
                                     />
@@ -440,7 +467,21 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                             </div>
                         </div>
 
-                        <div className="max-h-60 overflow-y-auto overflow-x-auto border border-amber-100 rounded-lg bg-white">
+                        <div className="block md:hidden max-h-60 overflow-y-auto divide-y divide-amber-100 border border-amber-100 rounded-lg bg-white">
+                            {duplicateConflicts.slice(0, 50).map((c, i) => (
+                                <div key={i} className="p-2.5 text-xs space-y-1">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="font-bold text-amber-800">Row {c.row}: {c.fullName}</span>
+                                        <span className="bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-bold uppercase text-[9px] shrink-0">
+                                            {c.matchType === 'EmployeeID' ? 'ID' : c.matchType === 'Phone' ? 'PHONE' : c.matchType === 'PAN' ? 'PAN' : 'AADHAR'}
+                                        </span>
+                                    </div>
+                                    <div className="text-gray-500 font-mono text-[11px]">Existing: {c.employeeId || c.existingRecordId.substring(0, 8)}</div>
+                                </div>
+                            ))}
+                            {duplicateConflicts.length > 50 && <div className="p-2 text-xs text-center text-amber-700 italic">Showing first 50 of {duplicateConflicts.length} duplicates</div>}
+                        </div>
+                        <div className="hidden md:block max-h-60 overflow-y-auto overflow-x-auto border border-amber-100 rounded-lg bg-white">
                             <table className="w-full text-xs">
                                 <thead className="bg-amber-50 text-amber-900 sticky top-0">
                                     <tr>
@@ -561,7 +602,16 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                                     <XCircle size={16} className="mr-2" />
                                     Failed Records ({importResult.errors.length})
                                 </h4>
-                                <div className="max-h-48 overflow-y-auto overflow-x-auto border border-red-100 rounded bg-white">
+                                <div className="block md:hidden max-h-48 overflow-y-auto divide-y divide-red-100 border border-red-100 rounded bg-white">
+                                    {importResult.errors.slice(0, 50).map((err, i) => (
+                                        <div key={i} className="p-2.5 text-xs space-y-0.5">
+                                            <div className="font-bold text-red-700">Row {err.row}: {(err as any).field ? `${(err as any).field} (${(err as any).value})` : (err.data?.fullName || 'Unknown')}</div>
+                                            <div className="text-red-600">{err.error}</div>
+                                        </div>
+                                    ))}
+                                    {importResult.errors.length > 50 && <div className="p-2 text-xs text-center text-red-600 italic">Showing first 50 of {importResult.errors.length} failed records</div>}
+                                </div>
+                                <div className="hidden md:block max-h-48 overflow-y-auto overflow-x-auto border border-red-100 rounded bg-white">
                                     <table className="w-full text-xs">
                                         <thead className="bg-red-50 text-red-800 sticky top-0">
                                             <tr>

@@ -249,12 +249,6 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
 
   const restoreReferralFromDraft = useCallback((inviteId?: string | null) => {
     if (!inviteId) return;
-    sessionStorage.setItem('referralInviteId', inviteId);
-    localStorage.setItem('referralInviteId', inviteId);
-    setFormData(prev => ({
-      ...prev,
-      __referralInviteId: inviteId
-    }));
     import('../src/services/employeeService').then(({ getReferralInvite }) => {
       getReferralInvite(inviteId).then(invite => {
         if (!invite || invite.status === 'Revoked') {
@@ -269,9 +263,15 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
           clearOnboardingSession();
           return;
         }
+        sessionStorage.setItem('referralInviteId', inviteId);
+        localStorage.setItem('referralInviteId', inviteId);
+        setFormData(prev => ({
+          ...prev,
+          __referralInviteId: inviteId
+        }));
         setReferralInvite(invite);
       }).catch(e => console.warn('[Draft] Failed to restore referral invite:', e));
-    });
+    }).catch(e => console.warn('[Draft] Failed to load referral invite helper:', e));
   }, []);
 
   // ─── Session Continuity Check: active within 30 minutes and matching referral ───
@@ -571,7 +571,11 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
       if (!isSessionActive()) {
         console.warn('[Onboarding] Session timed out after 30 minutes of inactivity.');
         setHasSelectedAuth(false);
-        sessionStorage.removeItem(SS_HAS_AUTH);
+        // H-56: Clear both sessionStorage and localStorage onboarding keys on inactivity timeout
+        [SS_HAS_AUTH, SS_FORM_DATA, SS_SAVED_DRAFT_ID].forEach(k => {
+          try { sessionStorage.removeItem(k); } catch {}
+          try { localStorage.removeItem(k); } catch {}
+        });
         setAuthError('Your session has timed out due to 30 minutes of inactivity. Please select Google or Guest to resume your application.');
       }
     }, 60 * 1000);
@@ -592,38 +596,52 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
     if (resolution === 'cloud') {
       // Overwrite local edits with Cloud Draft
       setFormData(conflictDraft.data || {});
+      formDataRef.current = conflictDraft.data || {};
       if (conflictDraft.sectionIndex !== undefined) {
         setCurrentStep(conflictDraft.sectionIndex);
+        currentStepRef.current = conflictDraft.sectionIndex;
       }
       const draftId = conflictDraft.id || linkedUid || '';
       setSavedDraftId(draftId);
+      savedDraftIdRef.current = draftId;
       if (conflictDraft.inviteId) {
         restoreReferralFromDraft(conflictDraft.inviteId);
       }
       sessionStorage.setItem(SS_SAVED_DRAFT_ID, JSON.stringify(draftId));
+      localStorage.setItem(SS_SAVED_DRAFT_ID, JSON.stringify(draftId));
       sessionStorage.setItem(SS_FORM_DATA, JSON.stringify(conflictDraft.data || {}));
+      localStorage.setItem(SS_FORM_DATA, JSON.stringify(conflictDraft.data || {}));
       sessionStorage.setItem(SS_CURRENT_STEP, JSON.stringify(conflictDraft.sectionIndex || 0));
+      localStorage.setItem(SS_CURRENT_STEP, JSON.stringify(conflictDraft.sectionIndex || 0));
       // Initialize lastSavedDataRef to match loaded draft to prevent immediate auto-save trigger
       const snapshot = JSON.stringify({ data: conflictDraft.data || {}, step: conflictDraft.sectionIndex || 0 });
       lastSavedDataRef.current = snapshot;
+      setShowConflictModal(false);
+      setConflictDraft(null);
     } else {
-      // Keep local edits & update Cloud Draft immediately
+      // Keep local edits & update Cloud Draft immediately using live refs (M-82)
+      const latestData = formDataRef.current;
+      const latestStep = currentStepRef.current;
       try {
-        const draftId = await onSaveDraft(formData, currentStep, conflictDraft.id || undefined);
+        const draftId = await onSaveDraft(latestData, latestStep, conflictDraft.id || undefined);
         setSavedDraftId(draftId);
+        savedDraftIdRef.current = draftId;
         sessionStorage.setItem(SS_SAVED_DRAFT_ID, JSON.stringify(draftId));
-        sessionStorage.setItem(SS_FORM_DATA, JSON.stringify(formData));
-        sessionStorage.setItem(SS_CURRENT_STEP, JSON.stringify(currentStep));
+        localStorage.setItem(SS_SAVED_DRAFT_ID, JSON.stringify(draftId));
+        sessionStorage.setItem(SS_FORM_DATA, JSON.stringify(latestData));
+        localStorage.setItem(SS_FORM_DATA, JSON.stringify(latestData));
+        sessionStorage.setItem(SS_CURRENT_STEP, JSON.stringify(latestStep));
+        localStorage.setItem(SS_CURRENT_STEP, JSON.stringify(latestStep));
         // Initialize lastSavedDataRef to match newly saved draft to prevent immediate auto-save trigger
-        const snapshot = JSON.stringify({ data: formData, step: currentStep });
+        const snapshot = JSON.stringify({ data: latestData, step: latestStep });
         lastSavedDataRef.current = snapshot;
-      } catch (err) {
+        setShowConflictModal(false);
+        setConflictDraft(null);
+      } catch (err: any) {
         console.error("Failed to save local draft to cloud:", err);
+        toast.error(err?.message || "Failed to save your local draft. Please try again.");
       }
     }
-    
-    setShowConflictModal(false);
-    setConflictDraft(null);
   };
 
   // ─── Save Modal Close with Flight Transition ───
@@ -972,7 +990,8 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
           localStorage.setItem('referralInviteId', guestRef);
         }
 
-        let activeId = savedDraftId;
+        // H-57: Read ref + state and keep ref/sessionStorage/localStorage strictly in sync
+        let activeId = savedDraftIdRef.current || savedDraftId;
         if (activeId) {
           try {
             const { getDoc, doc } = await import('firebase/firestore');
@@ -981,12 +1000,14 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
             if (!snap.exists()) {
               console.warn('[Guest Auth] Cached draft ID no longer exists in database. Clearing stale ID.');
               activeId = '';
+              savedDraftIdRef.current = '';
               setSavedDraftId('');
               sessionStorage.removeItem(SS_SAVED_DRAFT_ID);
+              localStorage.removeItem(SS_SAVED_DRAFT_ID);
               localStorage.removeItem('onboarding_savedDraftId');
             }
           } catch (checkErr) {
-            // non-blocking
+            console.warn('[Guest Auth] Could not verify cached draft ID:', checkErr);
           }
         }
 
@@ -994,8 +1015,10 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
           try {
             const initialDraftId = await onSaveDraft(formData, 0);
             if (initialDraftId) {
+              savedDraftIdRef.current = initialDraftId;
               setSavedDraftId(initialDraftId);
               sessionStorage.setItem(SS_SAVED_DRAFT_ID, JSON.stringify(initialDraftId));
+              localStorage.setItem(SS_SAVED_DRAFT_ID, JSON.stringify(initialDraftId));
             }
           } catch (initErr) {
             console.warn('[Guest Auth] Initial draft pre-creation warning:', initErr);
@@ -1317,15 +1340,44 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
     // Check for legacy claim in sessionStorage
     const storedClaim = sessionStorage.getItem('legacyClaim');
     if (storedClaim) {
+      let deferRemovalForSites = false;
+      const normalizeDob = (rawDob: string): string => {
+        const trimmed = rawDob.trim();
+        const isoMatch = trimmed.match(/^(\d{4})[\-\/\.](\d{1,2})[\-\/\.](\d{1,2})$/);
+        if (isoMatch) {
+          const y = Number(isoMatch[1]), m = Number(isoMatch[2]), d = Number(isoMatch[3]);
+          const dt = new Date(y, m - 1, d);
+          if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) {
+            return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+          }
+          return '';
+        }
+        const dmyMatch = trimmed.match(/^(\d{1,2})[\-\/\.](\d{1,2})[\-\/\.](\d{4})$/);
+        if (dmyMatch) {
+          const d = Number(dmyMatch[1]), m = Number(dmyMatch[2]), y = Number(dmyMatch[3]);
+          const dt = new Date(y, m - 1, d);
+          if (m >= 1 && m <= 12 && d >= 1 && d <= 31 && dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) {
+            return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+          }
+          return '';
+        }
+        return '';
+      };
+
       try {
         const claimData = JSON.parse(storedClaim);
         setLegacyClaim(claimData);
 
         // Scenario 1: They have an existing submission ID (already started onboarding before)
         if (claimData.submissionId) {
-          onRetrieveDraft(claimData.submissionId).then((success) => {
-             if (success) setHasSelectedAuth(true);
-          });
+          onRetrieveDraft(claimData.submissionId)
+            .then((success) => {
+              if (success) setHasSelectedAuth(true);
+            })
+            .catch((err) => {
+              console.error("Failed to retrieve legacy draft:", err);
+              toast.error("Could not load your saved legacy draft. Please try again.");
+            });
         } 
         // Scenario 2: First time joining since legacy import — show Autofill Selection Modal
         else if (claimData.legacyData) {
@@ -1339,15 +1391,8 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
             const matchingKey = Object.keys(raw).find(k => k.toLowerCase().trim() === csvHeader.toLowerCase().trim());
             const value = matchingKey ? raw[matchingKey]?.trim() : '';
             if (value) {
-              // Normalize date fields (DD-MM-YYYY → YYYY-MM-DD)
-              let normalizedValue = value;
-              if (csvHeader === 'Date of Birth') {
-                const parts = value.split(/[\-\/\.]/);
-                if (parts.length === 3) {
-                  const [d, m, y] = parts;
-                  if (y && y.length === 4) normalizedValue = `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
-                }
-              }
+              const normalizedValue = csvHeader === 'Date of Birth' ? normalizeDob(value) : value;
+              if (!normalizedValue) continue;
               candidates.push({
                 fieldId: mapping.fieldId,
                 label: csvHeader,
@@ -1367,14 +1412,8 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
             if (candidates.some(c => c.fieldId === mapping.fieldId)) continue;
             const value = (ld[namedKey] || '').trim();
             if (value) {
-              let normalizedValue = value;
-              if (csvHeader === 'Date of Birth') {
-                const parts = value.split(/[\-\/\.]/);
-                if (parts.length === 3) {
-                  const [d, m, y] = parts;
-                  if (y && y.length === 4) normalizedValue = `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
-                }
-              }
+              const normalizedValue = csvHeader === 'Date of Birth' ? normalizeDob(value) : value;
+              if (!normalizedValue) continue;
               candidates.push({
                 fieldId: mapping.fieldId,
                 label: csvHeader,
@@ -1398,9 +1437,13 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
             });
           }
 
-          // 4. Handle "Unit or Facility" site lookup
+          // 4. Handle "Unit or Facility" site lookup — wait for sites to load before consuming legacyClaim (M-94)
           const siteCandidate = candidates.find(c => c.fieldId === '52ae217b-2602-4337-a1cd-a1f9bd36a4b0');
           if (siteCandidate) {
+            if (sites.length === 0) {
+              deferRemovalForSites = true;
+              return;
+            }
             const site = sites.find(s => s.name.toLowerCase() === siteCandidate.value.toLowerCase());
             if (site) siteCandidate.value = site.id; // store the site ID, not name
             else siteCandidate.value = ''; // can't resolve, will be excluded
@@ -1422,10 +1465,18 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
       } catch (err) {
         console.error("Failed to parse legacy claim:", err);
       } finally {
-        sessionStorage.removeItem('legacyClaim');
+        if (!deferRemovalForSites) {
+          sessionStorage.removeItem('legacyClaim');
+        }
       }
     }
   };
+
+  useEffect(() => {
+    if (sites.length > 0 && sessionStorage.getItem('legacyClaim')) {
+      checkLegacyClaim();
+    }
+  }, [sites.length]);
 
   useEffect(() => {
     localStorage.setItem('portalType', 'onboarding');
@@ -1845,22 +1896,21 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
           activeDraftId || undefined,
           { skipCompression: true }
         );
-        // If candidate had previously uploaded Aadhaar files before running extraction, clean up previous files
+        // H-54: Defer deleting prior Aadhaar files until after new upload & draft save succeed (and verify not shared)
         const prevFrontVal = formData[aadharFrontId];
         const prevFrontPath = typeof prevFrontVal === 'object' && prevFrontVal !== null && 'storagePath' in prevFrontVal
           ? prevFrontVal.storagePath
           : (typeof prevFrontVal === 'string' ? prevFrontVal : '');
-        if (prevFrontPath && prevFrontPath.startsWith('onboarding/') && prevFrontPath !== unlockedStoragePath) {
-          deleteStorageFile(prevFrontPath).catch(() => {});
-        }
-
         const prevBackVal = formData[aadharBackId];
         const prevBackPath = typeof prevBackVal === 'object' && prevBackVal !== null && 'storagePath' in prevBackVal
           ? prevBackVal.storagePath
           : (typeof prevBackVal === 'string' ? prevBackVal : '');
-        if (prevBackPath && prevBackPath.startsWith('onboarding/') && prevBackPath !== unlockedStoragePath && prevBackPath !== prevFrontPath) {
-          deleteStorageFile(prevBackPath).catch(() => {});
-        }
+        const prevOriginalPath = typeof formData['originalAadhaarStoragePath'] === 'string'
+          ? formData['originalAadhaarStoragePath']
+          : '';
+        const pendingOldAadhaarPaths = Array.from(new Set(
+          [prevFrontPath, prevBackPath].filter(p => p && /^(onboarding|submissions|draft_submissions)\//.test(p) && p !== unlockedStoragePath)
+        ));
 
         updates[aadharFrontId] = unlockedStoragePath;
         updates[aadharBackId] = unlockedStoragePath;
@@ -1876,6 +1926,14 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
         );
         updates['originalAadhaarStoragePath'] = originalStoragePath;
         updates['originalAadhaarFileName'] = originalFile.name;
+        if (
+          prevOriginalPath &&
+          /^(onboarding|submissions|draft_submissions)\//.test(prevOriginalPath) &&
+          prevOriginalPath !== originalStoragePath &&
+          !pendingOldAadhaarPaths.includes(prevOriginalPath)
+        ) {
+          pendingOldAadhaarPaths.push(prevOriginalPath);
+        }
 
 
 
@@ -1888,6 +1946,9 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
           // Non-blocking
         }
 
+        // Store deferred cleanup list on local variable by attaching to updates metadata? Better via window-free closure flag below.
+        (updates as any).__pendingOldAadhaarPaths = pendingOldAadhaarPaths;
+
         results.push({ label: 'Aadhaar Documents', value: 'Uploaded & synced to cloud draft' });
       } catch (uploadErr: any) {
         console.warn('[Aadhaar] Cloud storage upload failed during extraction, using local fallback:', uploadErr);
@@ -1899,6 +1960,11 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
           await saveFileToSession(aadharBackId, unlockedFile);
         } catch (idbErr) {}
       }
+
+      const deferredOldAadhaarPaths: string[] = Array.isArray((updates as any).__pendingOldAadhaarPaths)
+        ? (updates as any).__pendingOldAadhaarPaths
+        : [];
+      delete (updates as any).__pendingOldAadhaarPaths;
 
       const missingFields: string[] = [];
       if (!details.fullName) missingFields.push('Full Name');
@@ -1926,7 +1992,21 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
         if (draftId) {
           savedDraftIdRef.current = draftId;
           setSavedDraftId(draftId);
+          sessionStorage.setItem(SS_SAVED_DRAFT_ID, JSON.stringify(draftId));
+          localStorage.setItem(SS_SAVED_DRAFT_ID, JSON.stringify(draftId));
           lastSavedDataRef.current = JSON.stringify({ data: updatedFormData, step: currentStep });
+          // H-54: Only delete superseded Aadhaar files AFTER upload AND draft save succeeded, and not referenced by any other field
+          if (deferredOldAadhaarPaths.length > 0) {
+            const isPathReferenced = (targetPath: string) =>
+              Object.values(updatedFormData).some(v =>
+                v === targetPath || (v && typeof v === 'object' && 'storagePath' in v && (v as any).storagePath === targetPath)
+              );
+            for (const oldPath of deferredOldAadhaarPaths) {
+              if (!isPathReferenced(oldPath)) {
+                deleteStorageFile(oldPath).catch(() => {});
+              }
+            }
+          }
         }
       } catch (saveErr: any) {
         if (saveErr?.message?.includes('APPLICATION_ALREADY_SUBMITTED')) {
@@ -2038,11 +2118,23 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
     }
 
     if (field.type === FieldType.DATE && field.minAge && value) {
-      const birthDate = new Date(value);
+      const dateMatch = String(value).trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (!dateMatch) return "Please enter a valid date.";
+      const birthYear = Number(dateMatch[1]);
+      const birthMonth = Number(dateMatch[2]);
+      const birthDay = Number(dateMatch[3]);
+      const birthDate = new Date(birthYear, birthMonth - 1, birthDay);
+      if (
+        birthDate.getFullYear() !== birthYear ||
+        birthDate.getMonth() !== birthMonth - 1 ||
+        birthDate.getDate() !== birthDay
+      ) {
+        return "Please enter a valid date.";
+      }
       const today = new Date();
-      let age = today.getFullYear() - birthDate.getFullYear();
-      const m = today.getMonth() - birthDate.getMonth();
-      if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) {
+      let age = today.getFullYear() - birthYear;
+      const m = (today.getMonth() + 1) - birthMonth;
+      if (m < 0 || (m === 0 && today.getDate() < birthDay)) {
         age--;
       }
       if (age < field.minAge) {
@@ -2092,10 +2184,11 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
     });
 
     // Helper to safely extract storage path string
+    const CLOUD_PATH_RE = /^(onboarding|submissions|draft_submissions)\//;
     const getStoragePath = (val: any): string | null => {
       if (!val) return null;
-      if (typeof val === 'string' && val.startsWith('onboarding/')) return val;
-      if (typeof val === 'object' && val !== null && 'storagePath' in val && typeof val.storagePath === 'string' && val.storagePath.startsWith('onboarding/')) {
+      if (typeof val === 'string' && CLOUD_PATH_RE.test(val)) return val;
+      if (typeof val === 'object' && val !== null && 'storagePath' in val && typeof val.storagePath === 'string' && CLOUD_PATH_RE.test(val.storagePath)) {
         return val.storagePath;
       }
       return null;
@@ -2134,14 +2227,24 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
         const updated = { ...formDataRef.current };
         delete updated[fieldId];
 
-        // Clean up unlockedAadhaarStoragePath if this was the last field referencing it
+        // Clean up unlockedAadhaarStoragePath if this was the last field referencing it (M-80: sync React state & ref)
         if (updated['unlockedAadhaarStoragePath'] === prevStoragePath && !isPathShared(prevStoragePath, fieldId)) {
           delete updated['unlockedAadhaarStoragePath'];
+          formDataRef.current = { ...updated };
+          setFormData(prev => {
+            if (!('unlockedAadhaarStoragePath' in prev) || prev['unlockedAadhaarStoragePath'] !== prevStoragePath) return prev;
+            const copy = { ...prev };
+            delete copy['unlockedAadhaarStoragePath'];
+            return copy;
+          });
         }
 
         onSaveDraft(updated, currentStepRef.current, savedDraftIdRef.current || undefined).then((draftId) => {
           if (draftId) {
+            savedDraftIdRef.current = draftId;
             setSavedDraftId(draftId);
+            sessionStorage.setItem(SS_SAVED_DRAFT_ID, JSON.stringify(draftId));
+            localStorage.setItem(SS_SAVED_DRAFT_ID, JSON.stringify(draftId));
             lastSavedDataRef.current = JSON.stringify({ data: updated, step: currentStepRef.current });
             toast.success('Document removed', { duration: 2000, id: `draft-remove-${fieldId}` });
           }
@@ -2894,7 +2997,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
         )}
 
         {/* Unified Single-Row Header */}
-        <div className="flex items-center justify-between gap-2 mb-4 sm:mb-6 bg-white/80 backdrop-blur-xs py-2 px-3 rounded-2xl border border-slate-200/80 shadow-xs">
+        <div className="flex items-center justify-between gap-2 mb-4 sm:mb-6 bg-white/80 backdrop-blur-sm py-2 px-3 rounded-2xl border border-slate-200/80 shadow-sm">
           {/* Left: Back Button + Optional Referral Name */}
           <div className="flex items-center gap-2 min-w-0">
             <button
@@ -2908,7 +3011,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
 
             {referralInvite?.createdByName && (
               <div 
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-purple-50 border border-purple-200 text-purple-700 rounded-lg text-xs font-semibold shadow-2xs animate-in fade-in"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-purple-50 border border-purple-200 text-purple-700 rounded-lg text-xs font-semibold shadow-sm animate-in fade-in"
                 title={referralInvite.createdByName}
               >
                 <UserCheck size={14} className="text-purple-600 flex-shrink-0" />
@@ -2965,7 +3068,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
                   toast.success(`Draft ID ${savedDraftId} copied to clipboard!`, { id: 'copy-draft-id' });
                 }}
                 className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 active:scale-[0.97] cursor-pointer group transition-all duration-300 text-xs ${
-                  badgePulse ? 'scale-105 bg-blue-100 border-blue-400 shadow-xs ring-2 ring-blue-100' : ''
+                  badgePulse ? 'scale-105 bg-blue-100 border-blue-400 shadow-sm ring-2 ring-blue-100' : ''
                 }`}
                 title={`Draft Code: ${savedDraftId} (tap to copy)`}
               >
@@ -3042,7 +3145,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
               disabled={isAuthLoading}
               variant="secondary"
               size="sm"
-              className="bg-white border text-gray-700 hover:bg-gray-50 flex items-center shadow-2xs py-1 px-2.5 flex-shrink-0 text-xs"
+              className="bg-white border text-gray-700 hover:bg-gray-50 flex items-center shadow-sm py-1 px-2.5 flex-shrink-0 text-xs"
             >
               {isAuthLoading ? (
                 <Loader2 className="animate-spin mr-1" size={12} />
@@ -3057,7 +3160,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
         {/* Storage Quota Warning Banner */}
         {totalStorageSize > 5 * 1024 * 1024 && (
           <div className={`mb-4 p-3 border rounded-xl flex items-center gap-3 animate-in fade-in duration-300 ${
-            totalStorageSize > 15 * 1024 * 1024 ? 'bg-red-50 border-red-200 text-red-850' : 'bg-blue-50 border-blue-200 text-blue-850'
+            totalStorageSize > 15 * 1024 * 1024 ? 'bg-red-50 border-red-200 text-red-800' : 'bg-blue-50 border-blue-200 text-blue-800'
           }`}>
             <div className={`p-1.5 rounded-full ${
               totalStorageSize > 15 * 1024 * 1024 ? 'bg-red-100' : 'bg-blue-100'
@@ -3240,8 +3343,8 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
                 if (visibleFields.length === 0) return null;
 
                 return (
-                  <div key={section.id} className="border border-gray-150 rounded-2xl overflow-hidden bg-slate-50/30">
-                    <div className="bg-slate-100/70 px-6 py-4 flex justify-between items-center border-b border-gray-150">
+                  <div key={section.id} className="border border-gray-100 rounded-2xl overflow-hidden bg-slate-50/30">
+                    <div className="bg-slate-100/70 px-6 py-4 flex justify-between items-center border-b border-gray-100">
                       <h3 className="font-bold text-gray-800 uppercase tracking-wider text-sm">{section.name}</h3>
                       <Button
                         variant="secondary"
@@ -3294,8 +3397,13 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
                                       const target = e.currentTarget;
                                       const originalText = target.innerText;
 
-                                      if (valPath.startsWith('http') || valPath.startsWith('data:') || valPath.startsWith('blob:')) {
+                                      // H-55: Allow only safe http(s), blob, raster image data URLs, and PDF data URLs
+                                      if (/^(https?:\/\/|blob:|data:(image\/(png|jpeg|jpg|webp)|application\/pdf);base64,)/i.test(valPath)) {
                                         window.open(valPath, '_blank', 'noopener,noreferrer');
+                                        return;
+                                      }
+                                      if (valPath.startsWith('data:')) {
+                                        alert('This file format cannot be previewed safely.');
                                         return;
                                       }
 
@@ -3328,6 +3436,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
                                       e.preventDefault();
                                       const url = URL.createObjectURL(val);
                                       window.open(url, '_blank', 'noopener,noreferrer');
+                                      setTimeout(() => URL.revokeObjectURL(url), 60000);
                                     }}
                                     className="text-xs text-blue-600 hover:text-blue-700 underline font-semibold ml-2"
                                   >
@@ -3348,7 +3457,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
 
               {/* Set Login Password Card (Guest Only) */}
               {!linkedUid && (
-                <div className="border-t border-slate-150 pt-8 mt-8 space-y-4 text-left">
+                <div className="border-t border-slate-100 pt-8 mt-8 space-y-4 text-left">
                   <div className="bg-blue-50/50 border border-blue-100 p-5 rounded-2xl flex items-start space-x-3">
                     <div className="p-2.5 bg-blue-100 text-blue-600 rounded-xl">
                       <Fingerprint size={20} />
@@ -3561,7 +3670,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
                       type="button"
                       onClick={handleDownloadUnlockedPdf}
                       disabled={hasDownloadedUnlocked}
-                      className="w-full py-1.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-xs transition-all active:scale-95 flex items-center justify-center gap-1.5 disabled:opacity-80 disabled:cursor-default"
+                      className="w-full py-1.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-sm transition-all active:scale-95 flex items-center justify-center gap-1.5 disabled:opacity-80 disabled:cursor-default"
                     >
                       {hasDownloadedUnlocked ? (
                         <>

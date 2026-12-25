@@ -19,6 +19,8 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const thumbnailReaderRef = useRef<FileReader | null>(null);
+  const thumbnailGenRef = useRef(0);
 
   // Track created local URLs to revoke them and avoid memory leaks
   const objectUrlsRef = useRef<string[]>([]);
@@ -30,6 +32,10 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
 
   useEffect(() => {
     return () => {
+      thumbnailGenRef.current += 1;
+      if (thumbnailReaderRef.current && thumbnailReaderRef.current.readyState === FileReader.LOADING) {
+        try { thumbnailReaderRef.current.abort(); } catch {}
+      }
       // Revoke all created URLs on unmount
       objectUrlsRef.current.forEach((url) => {
         try {
@@ -65,13 +71,21 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
 
   // Convert local File to Data URL for thumbnail preview
   const generateThumbnail = (file: File) => {
+    const gen = ++thumbnailGenRef.current;
+    if (thumbnailReaderRef.current && thumbnailReaderRef.current.readyState === FileReader.LOADING) {
+      try { thumbnailReaderRef.current.abort(); } catch {}
+    }
     if (file.type.startsWith('image/') || /\.(jpg|jpeg|png|webp)$/i.test(file.name)) {
       const reader = new FileReader();
+      thumbnailReaderRef.current = reader;
       reader.onload = () => {
-        setLocalThumbnail(reader.result as string);
+        if (gen === thumbnailGenRef.current) {
+          setLocalThumbnail(reader.result as string);
+        }
       };
       reader.readAsDataURL(file);
     } else {
+      thumbnailReaderRef.current = null;
       setLocalThumbnail(null);
     }
   };
@@ -182,6 +196,8 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
         }
       } catch (pdfInspectErr) {
         console.warn("Could not inspect PDF page count prior to upload:", pdfInspectErr);
+        setUploadError("Could not verify PDF page count. Please upload a valid, unlocked 1 to 2 page PDF.");
+        return;
       }
     }
 
@@ -268,7 +284,8 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
-    
+    if (disabled || isUploading || isResolving) return;
+
     const file = e.dataTransfer.files?.[0];
     if (!file) return;
 
@@ -354,7 +371,7 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
               : 'border-gray-300 hover:border-blue-400 bg-gray-50/40 hover:bg-gray-50/70'
           }`}
         >
-          <div className="w-12 h-12 bg-white rounded-xl shadow-sm border border-gray-150 flex items-center justify-center mx-auto mb-4 text-gray-400">
+          <div className="w-12 h-12 bg-white rounded-xl shadow-sm border border-gray-100 flex items-center justify-center mx-auto mb-4 text-gray-400">
             <Upload size={22} />
           </div>
 
@@ -388,7 +405,7 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
               variant="secondary"
               size="sm"
               disabled={disabled || isResolving}
-              className="bg-white hover:bg-gray-50 text-gray-700 border-gray-250 flex items-center gap-2 rounded-xl py-2 px-4 shadow-sm"
+              className="bg-white hover:bg-gray-50 text-gray-700 border-gray-200 flex items-center gap-2 rounded-xl py-2 px-4 shadow-sm"
             >
               <Upload size={16} />
               Choose File
@@ -462,11 +479,15 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
                     : value;
 
                   if (valPath instanceof File) {
-                    const localUrl = createLocalUrl(valPath);
+                    const localUrl = URL.createObjectURL(valPath);
                     window.open(localUrl, '_blank', 'noopener,noreferrer');
+                    setTimeout(() => URL.revokeObjectURL(localUrl), 60000);
                   } else if (typeof valPath === 'string') {
-                    if (valPath.startsWith('http') || valPath.startsWith('data:') || valPath.startsWith('blob:')) {
+                    // H-55: Allow only safe http(s), blob, raster image data URLs, and PDF data URLs
+                    if (/^(https?:\/\/|blob:|data:(image\/(png|jpeg|jpg|webp)|application\/pdf);base64,)/i.test(valPath)) {
                       window.open(valPath, '_blank', 'noopener,noreferrer');
+                    } else if (valPath.startsWith('data:')) {
+                      setUploadError('This file format cannot be previewed safely.');
                     } else if (resolvedUrl) {
                       window.open(resolvedUrl, '_blank', 'noopener,noreferrer');
                     } else {
@@ -517,7 +538,7 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
               variant="secondary"
               size="sm"
               disabled={disabled || isUploading || isResolving}
-              className="bg-white hover:bg-gray-50 text-gray-700 border-gray-250 flex items-center gap-2 rounded-xl py-2 px-3.5 shadow-sm"
+              className="bg-white hover:bg-gray-50 text-gray-700 border-gray-200 flex items-center gap-2 rounded-xl py-2 px-3.5 shadow-sm"
               title="Replace this document with another file"
             >
               <Upload size={14} />

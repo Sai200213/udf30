@@ -93,6 +93,11 @@ const AdminDisciplinaryPage: React.FC<AdminDisciplinaryPageProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+    if (!hasManagePerm) {
+      setFormError("You do not have permission to file disciplinary actions.");
+      return;
+    }
     setFormError(null);
     if (!isSitesLoaded || !isRolesLoaded || isLookupLoading) {
       setFormError("Please wait until employee and site lists finish loading.");
@@ -161,7 +166,11 @@ const AdminDisciplinaryPage: React.FC<AdminDisciplinaryPageProps> = ({
       (action.employeeId || '').toLowerCase().includes(searchTerm.toLowerCase());
 
     return matchesSearch;
-  }).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  }).sort((a, b) => {
+    const tb = new Date(b.date).getTime();
+    const ta = new Date(a.date).getTime();
+    return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+  });
 
   return (
     <div className="space-y-6">
@@ -203,7 +212,50 @@ const AdminDisciplinaryPage: React.FC<AdminDisciplinaryPageProps> = ({
         />
       </div>
 
-      <div className="bg-white shadow-md rounded-lg overflow-x-auto border border-gray-200">
+      {/* Mobile Card List (M-52) */}
+      <div className="block md:hidden space-y-3">
+        {filteredActions.length === 0 ? (
+          <div className="bg-white rounded-xl border border-gray-200 px-4 py-10 text-center text-gray-400 italic shadow-sm">
+            No disciplinary records found.
+          </div>
+        ) : filteredActions.map(action => (
+          <div key={action.id} className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-bold text-gray-900 break-words">{action.employeeName}</div>
+                <div className="text-xs text-gray-500 font-mono">{action.employeeId}</div>
+              </div>
+              <span className={`px-2 py-0.5 rounded text-[11px] border shrink-0 ${getSeverityColor(action.actionType)}`}>
+                {action.actionType}
+              </span>
+            </div>
+            <p className="text-xs text-gray-700 break-words">{action.description}</p>
+            {(action.documentUrl || (action as any).document) && (
+              <SecureDocumentLink path={action.documentUrl || (action as any).document} className="text-xs font-semibold text-blue-600 hover:underline inline-block">
+                View Attached Proof
+              </SecureDocumentLink>
+            )}
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-100 text-xs text-gray-500">
+              <span>{new Date(action.date).toLocaleDateString()} • {action.filedBy}</span>
+              {canDeleteDiscipline && (
+                <button
+                  onClick={() => {
+                    if (!canDeleteDiscipline) return;
+                    if (!window.confirm(`Are you sure you want to delete the disciplinary record for "${action.employeeName}"?`)) return;
+                    onDeleteDiscipline?.(action.id);
+                  }}
+                  className="text-red-400 hover:text-red-700 transition-colors p-1"
+                  title="Delete Record"
+                >
+                  <Trash2 size={16} />
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="hidden md:block bg-white shadow-md rounded-lg overflow-x-auto border border-gray-200">
         <table className="min-w-full divide-y divide-gray-200">
           <thead className="bg-gray-50">
             <tr>
@@ -268,7 +320,7 @@ const AdminDisciplinaryPage: React.FC<AdminDisciplinaryPageProps> = ({
       </div>
 
       {isModalOpen && (
-        <Modal isOpen={isModalOpen} onClose={() => { setFormError(null); setIsModalOpen(false); }} title="Issue Disciplinary Action" size="lg">
+        <Modal isOpen={isModalOpen} onClose={() => { if (!isSubmitting) { setFormError(null); setIsModalOpen(false); } }} title="Issue Disciplinary Action" size="lg">
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="bg-red-50 p-3 rounded border border-red-100 flex items-start text-sm text-red-700 mb-4">
               <AlertTriangle size={18} className="mr-2 flex-shrink-0 mt-0.5" />

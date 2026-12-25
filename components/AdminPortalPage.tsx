@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect, useMemo, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react';
 import { updatePublicStats } from '../src/services/statsService';
 import SectionItem from './SectionItem';
 import Button from './common/Button';
@@ -216,6 +216,13 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
   } = props;
 
   // Sync Public Stats on Mount (Lazy Sync for Super Admin only)
+  const toastTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  useEffect(() => {
+    return () => {
+      toastTimersRef.current.forEach(clearTimeout);
+      toastTimersRef.current.clear();
+    };
+  }, []);
   useEffect(() => {
     if (isSuperAdmin) {
       updatePublicStats().catch(err => console.error("Failed to sync public stats:", err));
@@ -338,6 +345,7 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
 
   const handleForcePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (forcePwdSubmitting) return;
     setForcePwdError(null);
 
     if (hasPasswordProvider && !forcePwdCurrent) {
@@ -416,13 +424,17 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
   const addToast = (message: string, type: 'success' | 'error' | 'info' | 'warning' = 'success') => {
     const id = Math.random().toString(36).substr(2, 9);
     setLocalToasts(prev => [...prev, { id, message, type, read: false, timestamp: '', targetUserId: '' }]);
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      toastTimersRef.current.delete(timer);
       setLocalToasts(prev => prev.filter(n => n.id !== id));
     }, 5000);
+    toastTimersRef.current.add(timer);
   };
 
   const handleNotificationClick = (notif: Notification) => {
-    markNotificationAsRead(notif.id);
+    Promise.resolve(markNotificationAsRead(notif.id)).catch(err => {
+      console.warn('Failed to mark notification as read:', err);
+    });
     if (notif.link) {
       let targetView: AppView | null = null;
       if (Object.values(AppView).includes(notif.link as AppView)) {
@@ -535,17 +547,20 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
     }
   ], [userRole, isSuperAdmin, authUser]);
 
-  // Automatically expand the menu if the current view is inside a child group
+  // Automatically expand the menu if the current view is inside a child group (L-40: avoid stale expandedMenus closure)
   useEffect(() => {
-    navStructure.forEach(item => {
-      if (item.children) {
-        const hasActiveChild = item.children.some(c => c.view === currentAdminView);
-        if (hasActiveChild && !expandedMenus.includes(item.id)) {
-          setExpandedMenus(prev => [...prev, item.id]);
+    setExpandedMenus(prev => {
+      const next = [...prev];
+      let changed = false;
+      navStructure.forEach(item => {
+        if (item.children && item.children.some(c => c.view === currentAdminView) && !next.includes(item.id)) {
+          next.push(item.id);
+          changed = true;
         }
-      }
+      });
+      return changed ? next : prev;
     });
-  }, [currentAdminView]);
+  }, [currentAdminView, navStructure]);
 
   const toggleMenu = (id: string) => {
     setExpandedMenus(prev =>
@@ -670,7 +685,7 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
                 <div className="mb-8 p-6 bg-white rounded-lg shadow">
                   <h2 className="text-xl font-semibold text-gray-700 mb-3">Add New Section</h2>
                   <div className="flex items-center space-x-3">
-                    <Input type="text" value={newSectionName} onChange={(e) => setNewSectionName(e.target.value)} placeholder="e.g., Personal Details" className="flex-grow" onKeyPress={(e) => e.key === 'Enter' && (newSectionName.trim() ? (addSection(newSectionName.trim()), setNewSectionName('')) : null)} />
+                    <Input type="text" value={newSectionName} onChange={(e) => setNewSectionName(e.target.value)} placeholder="e.g., Personal Details" className="flex-grow" onKeyDown={(e) => e.key === 'Enter' && (newSectionName.trim() ? (addSection(newSectionName.trim()), setNewSectionName('')) : null)} />
                     <Button onClick={() => { if (newSectionName.trim()) { addSection(newSectionName.trim()); setNewSectionName(''); } }} variant="primary"><PlusCircle size={18} className="mr-2" /> Add Section</Button>
                   </div>
                 </div>
@@ -964,7 +979,7 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
         );
       case AppView.ADMIN_LEGACY_SYSTEMS:
         if (!isSuperAdmin && !hasPermission(Permission.MANAGE_SYSTEM) && !hasPermission(Permission.EMPLOYEES_IMPORT)) return accessDenied;
-        return <AdminLegacySystemsPage logAction={logAction} />;
+        return <AdminLegacySystemsPage logAction={logAction} isSuperAdmin={isSuperAdmin} userRole={userRole} />;
       case AppView.ADMIN_PORTAL_GRIEVANCES:
         if (!isSuperAdmin && !hasPermission(Permission.GRIEVANCES_VIEW) && !hasPermission(Permission.REWARDS_VIEW) && !hasPermission(Permission.REWARDS_MANAGE) && !hasPermission(Permission.MANAGE_SYSTEM)) {
           return accessDenied;
@@ -1010,7 +1025,7 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
     if (native && isDrawerOpen) {
       setIsDrawerOpen(false);
     }
-  }, [currentAdminView]);
+  }, [currentAdminView, native, isDrawerOpen]);
 
   return (
     <div className={`h-screen-safe flex bg-gray-100 relative overflow-hidden ${native ? 'native-app' : ''}`}>
@@ -1337,7 +1352,7 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
                   notifications.map(notif => (
                     <div key={notif.id} className="p-4 border-b active:bg-gray-50" onClick={() => { handleNotificationClick(notif); setIsNotificationOpen(false); }}>
                       <p className={`text-sm ${!notif.read ? 'font-semibold text-gray-900' : 'text-gray-600'}`}>{notif.message}</p>
-                      <p className="text-xs text-gray-400 mt-1">{new Date(notif.timestamp).toLocaleString()}</p>
+                      <p className="text-xs text-gray-400 mt-1">{notif.timestamp && !Number.isNaN(new Date(notif.timestamp).getTime()) ? new Date(notif.timestamp).toLocaleString() : ''}</p>
                     </div>
                   ))
                 )}

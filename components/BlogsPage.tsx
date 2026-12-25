@@ -298,14 +298,14 @@ const BlogsPage: React.FC = () => {
 
     if (loading) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-slate-50">
+            <div className="min-h-screen-safe flex items-center justify-center bg-slate-50">
                 <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
             </div>
         );
     }
 
     return (
-        <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+        <div className="min-h-screen-safe bg-slate-50 flex flex-col font-sans">
             <SEOHead
                 title={selectedPost ? `${selectedPost.title} | Unique Delta Force Security` : "Security Industry Insights & Guides | UDF Online Blog"}
                 description={selectedPost ? (selectedPost.excerpt || selectedPost.title) : "Read security industry management guides, EPF/ESI compliance rules, and workplace safety protocols on UDF Online."}
@@ -324,7 +324,7 @@ const BlogsPage: React.FC = () => {
                             {/* Back Button */}
                             <button
                                 onClick={handleClosePost}
-                                className="flex items-center text-xs font-bold text-slate-600 hover:text-slate-900 transition-colors bg-white border border-slate-200 hover:border-slate-300 px-4 py-2 rounded-xl shadow-2xs"
+                                className="flex items-center text-xs font-bold text-slate-600 hover:text-slate-900 transition-colors bg-white border border-slate-200 hover:border-slate-300 px-4 py-2 rounded-xl shadow-sm"
                             >
                                 <span className="mr-1">&larr;</span> Back to Articles
                             </button>
@@ -366,7 +366,7 @@ const BlogsPage: React.FC = () => {
                                 <>
                                     {/* Feature Image */}
                                     {selectedPost.imageUrl && (
-                                        <div className="h-64 sm:h-96 w-full rounded-3xl overflow-hidden shadow-xs bg-slate-50 mb-6">
+                                        <div className="h-64 sm:h-96 w-full rounded-3xl overflow-hidden shadow-sm bg-slate-50 mb-6">
                                             <img 
                                                 src={getFormattedImageUrl(selectedPost.imageUrl)} 
                                                 alt={selectedPost.title} 
@@ -590,7 +590,7 @@ const BlogsPage: React.FC = () => {
                                         type="button"
                                         onClick={handleLoadMore}
                                         disabled={loadingMore}
-                                        className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-white border border-slate-200 hover:border-blue-300 hover:bg-blue-50/40 text-slate-800 text-xs font-extrabold shadow-xs transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+                                        className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-white border border-slate-200 hover:border-blue-300 hover:bg-blue-50/40 text-slate-800 text-xs font-extrabold shadow-sm transition-all disabled:opacity-60 disabled:cursor-not-allowed"
                                     >
                                         {loadingMore ? (
                                             <>

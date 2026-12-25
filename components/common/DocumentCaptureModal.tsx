@@ -53,12 +53,11 @@ const rotateImage = (src: string, degrees: number): Promise<string> => {
   });
 };
 
+const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+
 const isSafeUrl = (urlStr: string): boolean => {
-  const lower = urlStr.toLowerCase().trim();
-  if (lower.startsWith('javascript:') || lower.startsWith('vbscript:')) {
-    return false;
-  }
-  return lower.startsWith('data:') || lower.startsWith('blob:') || lower.startsWith('http://') || lower.startsWith('https://');
+  const trimmed = urlStr.trim();
+  return SAFE_DATA_IMAGE_RE.test(trimmed) || /^blob:/i.test(trimmed) || /^https?:\/\//i.test(trimmed);
 };
 
 export const DocumentCaptureModal: React.FC<DocumentCaptureModalProps> = ({
@@ -369,10 +368,25 @@ export const DocumentCaptureModal: React.FC<DocumentCaptureModalProps> = ({
     });
   };
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ backdropFilter: 'blur(10px)', backgroundColor: 'rgba(15, 23, 42, 0.85)' }}>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ backdropFilter: 'blur(10px)', backgroundColor: 'rgba(15, 23, 42, 0.85)' }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Document Capture Scanner"
+    >
       <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col h-[85vh] text-slate-100">
         
         {/* Modal Header */}
@@ -534,13 +548,13 @@ export const DocumentCaptureModal: React.FC<DocumentCaptureModalProps> = ({
                       onChange={(c) => setCrop(c)}
                       onComplete={(c) => setCompletedCrop(c)}
                       aspect={lockAspect ? targetAspectRatio : undefined}
-                      className="max-h-[50vh] max-w-full"
+                      className="max-h-[calc(85vh-220px)] max-w-full"
                     >
                       <img 
                         ref={imgRef}
                         src={safeImageSrc}
                         alt="Crop source"
-                        className="max-h-[50vh] object-contain select-none shadow-2xl border border-slate-800"
+                        className="max-h-[calc(85vh-220px)] object-contain select-none shadow-2xl border border-slate-800"
                         onLoad={(e) => {
                           try {
                             const img = e.currentTarget;
@@ -617,12 +631,14 @@ export const DocumentCaptureModal: React.FC<DocumentCaptureModalProps> = ({
                       />
                     </ReactCrop>
 
-                    {/* Scanner Debug Stats Panel */}
-                    <div className="absolute top-4 left-4 bg-slate-900/90 border border-slate-700/80 text-[10px] text-slate-300 font-mono p-2.5 rounded-xl pointer-events-none z-10 shadow-lg flex flex-col space-y-1">
-                      <div>Blur Score: <span className={isBlurry ? 'text-red-400 font-bold' : 'text-green-400 font-bold'}>{blurScore}</span> ({isBlurry ? 'Blurry' : 'Sharp'})</div>
-                      <div>Document Bounds: <span className={detectedBounds ? 'text-green-400 font-bold' : 'text-amber-400 font-bold'}>{detectedBounds ? 'Detected' : 'Not Found'}</span></div>
-                      {scanError && <div className="text-red-400 max-w-[200px] break-words">Error: {scanError}</div>}
-                    </div>
+                    {/* Scanner Debug Stats Panel (development builds only) */}
+                    {import.meta.env.DEV && (
+                      <div className="absolute top-4 left-4 bg-slate-900/90 border border-slate-700/80 text-[10px] text-slate-300 font-mono p-2.5 rounded-xl pointer-events-none z-10 shadow-lg flex flex-col space-y-1">
+                        <div>Blur Score: <span className={isBlurry ? 'text-red-400 font-bold' : 'text-green-400 font-bold'}>{blurScore}</span> ({isBlurry ? 'Blurry' : 'Sharp'})</div>
+                        <div>Document Bounds: <span className={detectedBounds ? 'text-green-400 font-bold' : 'text-amber-400 font-bold'}>{detectedBounds ? 'Detected' : 'Not Found'}</span></div>
+                        {scanError && <div className="text-red-400 max-w-[200px] break-words">Error: {scanError}</div>}
+                      </div>
+                    )}
 
                     {isBlurry && (
                       <div className="mt-4 bg-red-950/70 border border-red-800/80 rounded-xl p-3 flex items-start space-x-3 text-red-200 text-xs w-full max-w-md animate-in slide-in-from-bottom duration-300">

@@ -267,12 +267,11 @@ service cloud.firestore {
           request.resource.data.get('assignedSiteIds', []).hasAny(request.auth.token.get('sitesManaged', []))
         )) 
         || (isSelfEmployee(userId, resource.data) && (
-            (
-              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['profileStatus', 'lastUpdated', 'needsProfileCompletion', 'profilePhotoURL']) &&
-              (request.resource.data.profileStatus == 'waiting_for_admin' || request.resource.data.profilePhotoURL != null)
-            ) || (
+            // C-01: Split photo-only updates from profile completion so employees cannot self-approve profileStatus
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['profilePhotoURL', 'lastUpdated']) || (
               resource.data.get('needsProfileCompletion', false) == true &&
-              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['profileStatus', 'lastUpdated', 'needsProfileCompletion', 'profilePhotoURL', 'profileData', 'data'])
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['profileStatus', 'lastUpdated', 'needsProfileCompletion', 'profilePhotoURL', 'profileData', 'data']) &&
+              (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['profileStatus']) || request.resource.data.profileStatus == 'waiting_for_admin')
             )
         )) || (
             isAuthenticated() &&
@@ -363,7 +362,10 @@ service cloud.firestore {
       allow update: if (isPortalWritable() || isSuperAdmin()) && (
         isSuperAdmin() ||
         ((canAdminManageEmployees() || hasPermission('DELETE_SUBMISSION')) &&
-         (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))))) ||
+         (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || (
+           canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))) &&
+           canStaffViewSite(request.resource.data.get('siteId', request.resource.data.get('currentSiteId', '')))
+         ))) ||
         (isAuthenticated() && (
           resource.data.ownerUid == request.auth.uid || 
           (request.auth.token.get('email_verified', false) == true && resource.data.get('ownerEmail', '') != '' && resource.data.ownerEmail == request.auth.token.get('email', '')) ||
@@ -386,7 +388,10 @@ service cloud.firestore {
       allow delete: if (isPortalWritable() || isSuperAdmin()) && (
         isSuperAdmin() ||
         ((canAdminManageEmployees() || hasPermission('DELETE_SUBMISSION')) &&
-         (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))))) ||
+         (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || (
+           canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))) &&
+           canStaffViewSite(request.resource.data.get('siteId', request.resource.data.get('currentSiteId', '')))
+         ))) ||
         (isAuthenticated() && (
           resource.data.ownerUid == request.auth.uid || 
           (request.auth.token.get('email_verified', false) == true && resource.data.get('ownerEmail', '') != '' && resource.data.ownerEmail == request.auth.token.get('email', '')) ||
@@ -597,7 +602,7 @@ service cloud.firestore {
     // ─── Leave Balances ──────────────────────────────────────────────────────
     // Mutable direct client edits disabled; all leave balance changes run server-side with immutable leave_ledger entries (UDF-AUD-44)
     match /leave_balances/{id} {
-      allow read: if (isAdmin() && (hasPermission('LEAVES_VIEW_SCOPE_ALL') || hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || (isAuthenticated() && (
+      allow read: if (isAdmin() && (hasPermission('LEAVES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || (isAuthenticated() && (
         id == request.auth.uid || 
         resource.data.employeeId == request.auth.uid || 
         isOwnerOfPortalId(id) || 
@@ -605,7 +610,11 @@ service cloud.firestore {
       ));
       allow create, update: if false;
       allow delete: if (isPortalWritable() || isSuperAdmin()) && (
-        isSuperAdmin() || (isAdmin() && hasPermission('DELETE_EMPLOYEE'))
+        isSuperAdmin() || (
+          isAdmin() &&
+          hasPermission('DELETE_EMPLOYEE') &&
+          (hasPermission('LEAVES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))
+        )
       );
     }
 
@@ -652,13 +661,13 @@ service cloud.firestore {
       allow create: if (isPortalWritable() || isSuperAdmin()) && (
         isSuperAdmin() || (
           (hasPermission('VACANCIES_MANAGE') || hasPermission('VACANCIES_POST')) &&
-          (hasPermission('MANAGE_ALL_SITES') || hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', '')))
+          (hasPermission('MANAGE_ALL_SITES') || canStaffViewSite(request.resource.data.get('siteId', '')))
         )
       );
       allow update: if (isPortalWritable() || isSuperAdmin()) && (
         isSuperAdmin() || (
           (hasPermission('VACANCIES_MANAGE') || hasPermission('VACANCIES_POST')) &&
-          (hasPermission('MANAGE_ALL_SITES') || hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || (
+          (hasPermission('MANAGE_ALL_SITES') || (
             canStaffViewSite(resource.data.get('siteId', '')) &&
             canStaffViewSite(request.resource.data.get('siteId', ''))
           ))
@@ -667,7 +676,7 @@ service cloud.firestore {
       allow delete: if (isPortalWritable() || isSuperAdmin()) && (
         isSuperAdmin() || (
           (hasPermission('VACANCIES_MANAGE') || hasPermission('VACANCIES_POST')) &&
-          (hasPermission('MANAGE_ALL_SITES') || hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))
+          (hasPermission('MANAGE_ALL_SITES') || canStaffViewSite(resource.data.get('siteId', '')))
         )
       );
     }
@@ -697,12 +706,16 @@ service cloud.firestore {
             (hasPermission('BGV_MANAGE') || hasPermission('BGV_DISPATCH_VENDOR') || hasPermission('BGV_UPLOAD_CERTIFICATE') || hasPermission('BGV_APPROVE_REJECT')) &&
             (hasPermission('BGV_VIEW_SCOPE_ALL') || (canStaffViewSite(resource.data.get('siteId', '')) && canStaffViewSite(request.resource.data.get('siteId', '')))) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'vendorId', 'vendorName', 'vendorCaseId', 'sentToVendorDate', 'vendorSubmittedDate', 'bgvDocumentUrl', 'bgvDocumentPath', 'bgvDocumentName', 'notes', 'updatedAt']) &&
+            (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['bgvDocumentPath']) ||
+             request.resource.data.get('bgvDocumentPath', '') == '' ||
+             (resource.data.get('employeeId', '') != '' && request.resource.data.get('bgvDocumentPath', '').matches('^employees/' + resource.data.get('employeeId', '') + '/bgv/[^/]+$'))) &&
             (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
              request.resource.data.status in ['UNDER_PROCESS', 'VENDOR_SUBMITTED', 'PENDING', 'under_process', 'in-progress', 'pending', 'vendor_submitted', 'Under Process', 'Vendor Submitted'])
           ) || (
             hasPermission('BGV_MANAGE') &&
             (hasPermission('BGV_VIEW_SCOPE_ALL') || (canStaffViewSite(resource.data.get('siteId', '')) && canStaffViewSite(request.resource.data.get('siteId', '')))) &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['customFields', 'siteId', 'siteName', 'isRelieved', 'employeeName', 'employeeId', 'designation', 'phoneNumber', 'dob', 'fatherName', 'aadhaarDocPath', 'photoUrl', 'updatedAt'])
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['customFields', 'siteId', 'siteName', 'isRelieved', 'employeeName', 'designation', 'phoneNumber', 'dob', 'fatherName', 'aadhaarDocPath', 'photoUrl', 'updatedAt']) &&
+            request.resource.data.get('employeeId', '') == resource.data.get('employeeId', '')
           ) || (
             hasPermission('BGV_VENDOR') && (
               (resource.data.get('vendorId', '') != '' && resource.data.get('vendorId', '') == request.auth.uid) ||
@@ -711,7 +724,7 @@ service cloud.firestore {
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'bgvDocumentUrl', 'bgvDocumentPath', 'bgvDocumentName', 'vendorSubmittedDate', 'notes', 'updatedAt']) &&
             (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['bgvDocumentPath']) ||
              request.resource.data.get('bgvDocumentPath', '') == '' ||
-             request.resource.data.get('bgvDocumentPath', '').matches('^employees/' + resource.data.get('employeeId', '__NONE__') + '/bgv/[^/]+$')) &&
+             (resource.data.get('employeeId', '') != '' && request.resource.data.get('bgvDocumentPath', '').matches('^employees/' + resource.data.get('employeeId', '') + '/bgv/[^/]+$'))) &&
             (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
              request.resource.data.status in ['VENDOR_SUBMITTED', 'UNDER_PROCESS', 'PENDING', 'vendor_submitted', 'under_process', 'in-progress', 'Vendor Submitted', 'Under Process'])
           )
@@ -738,7 +751,14 @@ service cloud.firestore {
       );
       // #573: Enforce server-side creation via createCorrectionRequestServer so targetId/siteId/verification PII cannot be spoofed
       allow create: if false;
-      allow update, delete: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
+      allow update: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
+        (hasPermission('SUBMISSIONS_APPROVE') || hasPermission('SUBMISSIONS_CREATE_CORRECTION_LINK') || hasPermission('EMPLOYEES_CREATE_CORRECTION_LINK') || hasPermission('EMPLOYEES_REQUEST_CORRECTION')) &&
+        (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || (
+          canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))) &&
+          canStaffViewSite(request.resource.data.get('siteId', request.resource.data.get('currentSiteId', '')))
+        ))
+      ));
+      allow delete: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
         (hasPermission('SUBMISSIONS_APPROVE') || hasPermission('SUBMISSIONS_CREATE_CORRECTION_LINK') || hasPermission('EMPLOYEES_CREATE_CORRECTION_LINK') || hasPermission('EMPLOYEES_REQUEST_CORRECTION')) &&
         (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))))
       ));
@@ -795,7 +815,13 @@ service cloud.firestore {
           )
         )
       );
-      allow delete: if (isPortalWritable() || isSuperAdmin()) && isSuperAdmin();
+      // H-07: Granular invite delete permission matching Recycle Bin rules
+      allow delete: if (isPortalWritable() || isSuperAdmin()) && (
+        isSuperAdmin() || (
+          (hasPermission('INVITES_DELETE') || hasPermission('INVITES_MANAGE')) &&
+          (hasPermission('INVITES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')) || resource.data.createdBy == request.auth.uid)
+        )
+      );
       allow list: if isSuperAdmin() ||
                      (isAuthenticated() && resource.data.createdBy == request.auth.uid) ||
                      ((hasPermission('INVITES_VIEW_ALL') || hasPermission('INVITES_MANAGE')) &&
@@ -805,18 +831,21 @@ service cloud.firestore {
     // ─── Engagement, Attendance, and Complaints ──────────────────────────────
     match /user_engagement/{id} {
       allow read: if isSuperAdmin() ||
-        ((hasPermission('GAMIFICATION_MANAGE') || hasPermission('REWARDS_VIEW') || hasPermission('REWARDS_MANAGE') || hasPermission('GRIEVANCES_VIEW')) &&
-         (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || hasPermission('GRIEVANCES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) ||
+        ((hasPermission('GAMIFICATION_MANAGE') || hasPermission('REWARDS_VIEW') || hasPermission('REWARDS_MANAGE')) &&
+         (hasPermission('MANAGE_ALL_SITES') || canStaffViewSite(resource.data.get('siteId', '')))) ||
         (isAuthenticated() && isOwnerOfPortalId(id));
       // SEC-17 / UDF-F14: All employee engagement point mutations are strictly server-enforced (recordDailyStreakServer, completeTrainingQuizServer, redeemRewardServer)
       allow create: if (isPortalWritable() || isSuperAdmin()) && isSuperAdmin();
       allow update: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
         (hasPermission('GAMIFICATION_MANAGE') || hasPermission('REWARDS_MANAGE')) &&
-        (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || hasPermission('GRIEVANCES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))
+        (hasPermission('MANAGE_ALL_SITES') || (
+          canStaffViewSite(resource.data.get('siteId', '')) &&
+          canStaffViewSite(request.resource.data.get('siteId', ''))
+        ))
       ));
       allow delete: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
         hasPermission('GAMIFICATION_MANAGE') &&
-        (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))
+        (hasPermission('MANAGE_ALL_SITES') || canStaffViewSite(resource.data.get('siteId', '')))
       ));
     }
 
@@ -835,7 +864,7 @@ service cloud.firestore {
          request.resource.data.get('markedByAdmin', false) != true)
       );
       allow update: if (isPortalWritable() || isSuperAdmin()) && (
-        (isSuperAdmin() || ((hasPermission('GAMIFICATION_MANAGE') || hasPermission('EMPLOYEES_EDIT_PROFILE') || hasPermission('MANAGE_SYSTEM')) && (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', ''))))) ||
+        (isSuperAdmin() || ((hasPermission('GAMIFICATION_MANAGE') || hasPermission('EMPLOYEES_EDIT_PROFILE') || hasPermission('MANAGE_SYSTEM')) && (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || (canStaffViewSite(resource.data.get('siteId', '')) && canStaffViewSite(request.resource.data.get('siteId', '')))))) ||
         (isAuthenticated() &&
          isOwnerOfPortalId(resource.data.userId) &&
          isOwnerOfPortalId(request.resource.data.userId) &&
@@ -858,7 +887,7 @@ service cloud.firestore {
       allow create: if (isPortalWritable() || isSuperAdmin()) && isAuthenticated() && isOwnerOfPortalId(request.resource.data.userId);
       allow update: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
         hasPermission('GRIEVANCES_RESOLVE') &&
-        (hasPermission('GRIEVANCES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))
+        (hasPermission('GRIEVANCES_VIEW_SCOPE_ALL') || (canStaffViewSite(resource.data.get('siteId', '')) && canStaffViewSite(request.resource.data.get('siteId', ''))))
       ));
       allow delete: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
         hasPermission('GRIEVANCES_DELETE') &&
@@ -869,11 +898,17 @@ service cloud.firestore {
     match /reward_redemptions/{id} {
       allow read: if isSuperAdmin() || (
         hasPermission('REWARDS_VIEW') &&
-        (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || hasPermission('GRIEVANCES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))
+        (hasPermission('MANAGE_ALL_SITES') || canStaffViewSite(resource.data.get('siteId', '')))
       ) || (isAuthenticated() && isOwnerOfPortalId(resource.data.userId));
       // SEC-17 & #457: Reward creation, status transitions, and point refunds are strictly server-enforced
       allow create, update: if false;
-      allow delete: if (isPortalWritable() || isSuperAdmin()) && isSuperAdmin();
+      // H-07: Granular invite delete permission matching Recycle Bin rules
+      allow delete: if (isPortalWritable() || isSuperAdmin()) && (
+        isSuperAdmin() || (
+          (hasPermission('INVITES_DELETE') || hasPermission('INVITES_MANAGE')) &&
+          (hasPermission('INVITES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')) || resource.data.createdBy == request.auth.uid)
+        )
+      );
     }
 
     // ─── Blog Posts ──────────────────────────────────────────────────────────

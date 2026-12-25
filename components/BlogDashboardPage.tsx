@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../src/context/AuthContext';
 import { 
@@ -33,6 +33,23 @@ const BlogDashboardPage: React.FC = () => {
 
     // Streak & Points state
     const [streak, setStreak] = useState<UserStreak & { points?: number } | null>(null);
+    const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+    const isMountedRef = useRef(true);
+    const scheduleTimer = (fn: () => void, ms: number) => {
+        const t = setTimeout(() => {
+            timersRef.current.delete(t);
+            fn();
+        }, ms);
+        timersRef.current.add(t);
+    };
+    useEffect(() => {
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+            timersRef.current.forEach(clearTimeout);
+            timersRef.current.clear();
+        };
+    }, []);
     const [points, setPoints] = useState(0);
     const [loadingStreak, setLoadingStreak] = useState(false);
 
@@ -49,6 +66,7 @@ const BlogDashboardPage: React.FC = () => {
     // Reward redemption state
     const [redemptionSuccess, setRedemptionSuccess] = useState<string | null>(null);
     const [rewardError, setRewardError] = useState<string | null>(null);
+    const [isClaimingReward, setIsClaimingReward] = useState(false);
     const [leaderboardRows, setLeaderboardRows] = useState<Array<{ name: string; site: string; points: number; isCurrentUser?: boolean }>>([]);
 
     // Dynamic point rules state
@@ -94,7 +112,7 @@ const BlogDashboardPage: React.FC = () => {
             // 1. Fetch rules
             const rulesRef = doc(db, 'settings', 'gamification_rules');
             const rulesSnap = await getDoc(rulesRef);
-            if (rulesSnap.exists()) {
+            if (rulesSnap.exists() && isMountedRef.current) {
                 const data = rulesSnap.data() as any;
                 setGamificationRules({
                     attendancePoints: data.attendancePoints ?? 5,
@@ -105,7 +123,7 @@ const BlogDashboardPage: React.FC = () => {
 
             // 2. Fetch custom quizzes (synchronized with Employee Engagement Hub via deterministic epoch day index - UDF-AUD-113)
             const quizzesSnap = await getDocs(query(collection(db, 'safety_quizzes'), orderBy('createdAt', 'desc')));
-            if (!quizzesSnap.empty) {
+            if (!quizzesSnap.empty && isMountedRef.current) {
                 const list = quizzesSnap.docs.map(doc => ({ id: doc.id, ...doc.data() as any }));
                 // Pick a daily question based on epoch days matching Employee Engagement Hub
                 const dayIndex = Math.floor(Date.now() / (1000 * 60 * 60 * 24)) % list.length;
@@ -122,7 +140,7 @@ const BlogDashboardPage: React.FC = () => {
                 });
             }
             const res = await httpsCallable<void, { leaderboard?: Array<{ name: string; site: string; points: number; isCurrentUser?: boolean }> }>(functions, 'getEngagementLeaderboardServer')().catch(() => null);
-            if (res?.data?.leaderboard && Array.isArray(res.data.leaderboard) && res.data.leaderboard.length > 0) {
+            if (isMountedRef.current && res?.data?.leaderboard && Array.isArray(res.data.leaderboard) && res.data.leaderboard.length > 0) {
                 setLeaderboardRows(res.data.leaderboard);
             }
         } catch (err) {
@@ -134,7 +152,7 @@ const BlogDashboardPage: React.FC = () => {
         setLoadingStreak(true);
         try {
             const userStreak = await updateOrCreateStreak(userId, userName) as any;
-            if (userStreak) {
+            if (userStreak && isMountedRef.current) {
                 setStreak(userStreak);
                 setPoints(userStreak.points || 0);
                 const today = getLocalDateString();
@@ -149,7 +167,7 @@ const BlogDashboardPage: React.FC = () => {
         } catch (err) {
             console.error("Failed to load/update streak and points:", err);
         } finally {
-            setLoadingStreak(false);
+            if (isMountedRef.current) setLoadingStreak(false);
         }
     };
 
@@ -173,30 +191,35 @@ const BlogDashboardPage: React.FC = () => {
 
     // Handle safety quiz submission (graded strictly server-side via completeTrainingQuizServer)
     const handleQuizSubmit = async () => {
-        if (!quizAnswer) return;
-        setQuizSubmitted(true);
+        if (quizSubmitted || !quizAnswer) return;
 
-        if (userId) {
-            try {
-                const completeQuizFn = httpsCallable<any, any>(functions, 'completeTrainingQuizServer');
-                const res = await completeQuizFn({
-                    questionId: (quizQuestion as any).id || undefined,
-                    selectedAnswer: quizAnswer,
-                    targetUserId: userId,
-                    quizDate: getLocalDateString()
-                });
-                const isCorrect = Boolean(res.data?.isCorrect);
-                setQuizResult({ isCorrect, correctAnswer: res.data?.correctAnswer });
-                if (isCorrect) {
-                    const earned = res.data.pointsEarned ?? gamificationRules.quizPoints;
-                    setPoints(prev => prev + earned);
-                    setQuizAwarded(true);
-                }
-            } catch (err: any) {
-                console.warn("[completeTrainingQuizServer] Notice:", err);
-                if (err.code === 'functions/already-exists') {
-                    setQuizAwarded(true);
-                }
+        if (!userId) {
+            setQuizSubmitted(true);
+            return;
+        }
+        try {
+            const completeQuizFn = httpsCallable<any, any>(functions, 'completeTrainingQuizServer');
+            const res = await completeQuizFn({
+                questionId: (quizQuestion as any).id || undefined,
+                selectedAnswer: quizAnswer,
+                targetUserId: userId,
+                quizDate: getLocalDateString()
+            });
+            const isCorrect = Boolean(res.data?.isCorrect);
+            setQuizResult({ isCorrect, correctAnswer: res.data?.correctAnswer });
+            setQuizSubmitted(true);
+            if (isCorrect) {
+                const earned = res.data.pointsEarned ?? gamificationRules.quizPoints;
+                setPoints(prev => prev + earned);
+                setQuizAwarded(true);
+            }
+        } catch (err: any) {
+            console.warn("[completeTrainingQuizServer] Notice:", err);
+            if (err.code === 'functions/already-exists') {
+                setQuizAwarded(true);
+                setQuizSubmitted(true);
+            } else {
+                alert(err?.message || 'Could not submit quiz answer. Please try again.');
             }
         }
     };
@@ -215,7 +238,7 @@ const BlogDashboardPage: React.FC = () => {
             if (success) {
                 setComplaintStatus('success');
                 setComplaintText('');
-                setTimeout(() => setComplaintStatus('idle'), 4000);
+                scheduleTimer(() => setComplaintStatus('idle'), 4000);
             } else {
                 setComplaintStatus('error');
             }
@@ -227,8 +250,9 @@ const BlogDashboardPage: React.FC = () => {
         }
     };
 
-    // Handle reward claiming
+    // Handle reward claiming (H-45: busy lock prevents double-redemption)
     const claimReward = async (item: string, cost: number) => {
+        if (isClaimingReward) return;
         setRewardError(null);
         if (points < cost) {
             setRewardError("Insufficient points for this reward.");
@@ -240,18 +264,21 @@ const BlogDashboardPage: React.FC = () => {
             return;
         }
 
+        setIsClaimingReward(true);
         try {
             const success = await createRewardRedemption(userId, userName, item, cost);
             if (success) {
                 setPoints(prev => Math.max(0, prev - cost));
                 setRedemptionSuccess(item);
-                setTimeout(() => setRedemptionSuccess(null), 5000);
+                scheduleTimer(() => setRedemptionSuccess(null), 5000);
             } else {
                 setRewardError("Reward redemption failed or insufficient points balance.");
             }
         } catch (err) {
             console.error("Failed to update points after redemption:", err);
             setRewardError("An error occurred while claiming reward. Please try again.");
+        } finally {
+            setIsClaimingReward(false);
         }
     };
 
@@ -274,14 +301,14 @@ const BlogDashboardPage: React.FC = () => {
 
     if (loading) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-slate-50">
+            <div className="min-h-screen-safe flex items-center justify-center bg-slate-50">
                 <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
             </div>
         );
     }
 
     return (
-        <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+        <div className="min-h-screen-safe bg-slate-50 flex flex-col font-sans">
             <PublicHeader />
 
             {/* Main Content Hub */}
@@ -289,7 +316,7 @@ const BlogDashboardPage: React.FC = () => {
 
                 {!user || user.type !== 'Employee' ? (
                     /* Unauthorized view - Call to log in */
-                    <div className="max-w-xl mx-auto bg-white border border-slate-200 rounded-3xl p-8 text-center shadow-xs">
+                    <div className="max-w-xl mx-auto bg-white border border-slate-200 rounded-3xl p-8 text-center shadow-sm">
                         <div className="bg-blue-50 p-4 rounded-full w-16 h-16 flex items-center justify-center mx-auto mb-6 text-blue-600">
                             <Trophy size={32} />
                         </div>
@@ -325,7 +352,7 @@ const BlogDashboardPage: React.FC = () => {
                         {/* Top stats block */}
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
                             {/* Streak */}
-                            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs flex items-center space-x-4">
+                            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex items-center space-x-4">
                                 <div className="bg-orange-50 border border-orange-100 p-3 rounded-2xl text-orange-500">
                                     <Flame size={24} className="animate-pulse" />
                                 </div>
@@ -336,7 +363,7 @@ const BlogDashboardPage: React.FC = () => {
                             </div>
 
                             {/* Accumulated Points */}
-                            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs flex items-center space-x-4">
+                            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex items-center space-x-4">
                                 <div className="bg-yellow-50 border border-yellow-100 p-3 rounded-2xl text-yellow-600">
                                     <Trophy size={24} />
                                 </div>
@@ -347,7 +374,7 @@ const BlogDashboardPage: React.FC = () => {
                             </div>
 
                             {/* Payday Countdown */}
-                            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs flex items-center space-x-4">
+                            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex items-center space-x-4">
                                 <div className="bg-blue-50 border border-blue-100 p-3 rounded-2xl text-blue-600">
                                     <Clock size={24} />
                                 </div>
@@ -365,7 +392,7 @@ const BlogDashboardPage: React.FC = () => {
                             <div className="lg:col-span-7 space-y-8">
                                 
                                 {/* Safety Quiz */}
-                                <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-xs">
+                                <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm">
                                     <div className="flex items-center space-x-3 mb-6">
                                         <div className="bg-blue-50 p-2.5 rounded-xl text-blue-600 border border-blue-100">
                                             <HelpCircle className="h-6 w-6" />
@@ -414,7 +441,7 @@ const BlogDashboardPage: React.FC = () => {
 
                                     <div className="mt-4">
                                         {quizSubmitted ? (
-                                            <div className="text-[10px] font-bold p-3.5 rounded-xl bg-slate-50 text-slate-700 leading-relaxed border border-slate-150">
+                                            <div className="text-[10px] font-bold p-3.5 rounded-xl bg-slate-50 text-slate-700 leading-relaxed border border-slate-100">
                                                 {quizResult?.isCorrect ? (
                                                     <span className="text-emerald-700">✓ Correct! (+{gamificationRules.quizPoints} Points Added)</span>
                                                 ) : quizResult ? (
@@ -429,7 +456,7 @@ const BlogDashboardPage: React.FC = () => {
                                                 type="button"
                                                 disabled={!quizAnswer}
                                                 onClick={handleQuizSubmit}
-                                                className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold py-2.5 rounded-xl text-xs transition-all shadow-xs"
+                                                className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold py-2.5 rounded-xl text-xs transition-all shadow-sm"
                                             >
                                                 Submit Answer
                                             </button>
@@ -438,7 +465,7 @@ const BlogDashboardPage: React.FC = () => {
                                 </div>
 
                                 {/* Leaderboard & Points list */}
-                                <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-xs">
+                                <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm">
                                     <div className="flex items-center space-x-3 mb-6">
                                         <div className="bg-yellow-50 p-2.5 rounded-xl text-yellow-600 border border-yellow-100">
                                             <Award className="h-6 w-6" />
@@ -455,8 +482,8 @@ const BlogDashboardPage: React.FC = () => {
                                                 key={idx} 
                                                 className={`flex items-center justify-between p-3.5 rounded-2xl border transition-all
                                                     ${player.isCurrentUser 
-                                                        ? 'bg-blue-50/50 border-blue-200 text-blue-900 font-extrabold shadow-2xs' 
-                                                        : 'bg-slate-50/50 border-slate-150 text-slate-700'
+                                                        ? 'bg-blue-50/50 border-blue-200 text-blue-900 font-extrabold shadow-sm' 
+                                                        : 'bg-slate-50/50 border-slate-100 text-slate-700'
                                                     }`}
                                             >
                                                 <div className="flex items-center space-x-3">
@@ -480,7 +507,7 @@ const BlogDashboardPage: React.FC = () => {
                                 </div>
 
                                 {/* Reward Store */}
-                                <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-xs">
+                                <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm">
                                     <div className="flex items-center space-x-3 mb-6">
                                         <div className="bg-green-50 p-2.5 rounded-xl text-green-600 border border-green-100">
                                             <ShoppingBag className="h-6 w-6" />
@@ -509,17 +536,17 @@ const BlogDashboardPage: React.FC = () => {
                                             const canClaim = points >= item.cost;
                                             return (
                                                 <div key={idx} className="bg-slate-50 border border-slate-200 p-4 rounded-2xl flex flex-col justify-between items-center text-center">
-                                                    <div className="bg-white p-3 rounded-full border border-slate-100 mb-3 shadow-2xs">
+                                                    <div className="bg-white p-3 rounded-full border border-slate-100 mb-3 shadow-sm">
                                                         {item.icon}
                                                     </div>
                                                     <h4 className="text-xs font-bold text-slate-900 leading-tight mb-1">{item.name}</h4>
                                                     <span className="text-[10px] font-black text-blue-600 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-100 mb-4">{item.cost} pts</span>
                                                     <button
                                                         onClick={() => claimReward(item.name, item.cost)}
-                                                        disabled={!canClaim}
+                                                        disabled={!canClaim || isClaimingReward}
                                                         className="w-full bg-slate-900 hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-slate-900 text-white font-bold py-2 rounded-xl text-[10px] transition-all"
                                                     >
-                                                        Redeem
+                                                        {isClaimingReward ? 'Claiming...' : 'Redeem'}
                                                     </button>
                                                 </div>
                                             );
@@ -528,7 +555,7 @@ const BlogDashboardPage: React.FC = () => {
                                 </div>
 
                                 {/* Complaint box */}
-                                <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-xs">
+                                <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm">
                                     <div className="flex items-center space-x-3 mb-6">
                                         <div className="bg-red-50 p-2.5 rounded-xl text-red-500 border border-red-100">
                                             <MessageSquareCode className="h-6 w-6" />
@@ -555,14 +582,14 @@ const BlogDashboardPage: React.FC = () => {
                                         </div>
 
                                         {complaintStatus === 'success' && (
-                                            <div className="bg-emerald-50 border border-emerald-250 text-emerald-800 rounded-xl p-3 text-[10px] font-bold flex items-center space-x-2">
+                                            <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl p-3 text-[10px] font-bold flex items-center space-x-2">
                                                 <ClipboardCheck className="h-4 w-4 text-emerald-600" />
                                                 <span>Grievance ticket registered. HR Management will audit this.</span>
                                             </div>
                                         )}
 
                                         {complaintStatus === 'error' && (
-                                            <div className="bg-red-50 border border-red-250 text-red-800 rounded-xl p-3 text-[10px] font-bold flex items-center space-x-2">
+                                            <div className="bg-red-50 border border-red-200 text-red-800 rounded-xl p-3 text-[10px] font-bold flex items-center space-x-2">
                                                 <AlertCircle className="h-4 w-4" />
                                                 <span>Grievance registry failed. Please retry.</span>
                                             </div>
@@ -582,7 +609,7 @@ const BlogDashboardPage: React.FC = () => {
 
                             {/* Right Side: Shift Calendar marker */}
                             <div className="lg:col-span-5">
-                                <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-xs sticky top-24">
+                                <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm sticky top-24">
                                     <h3 className="text-sm font-bold text-slate-800 mb-4 border-b pb-3 flex items-center gap-1.5">
                                         <Trophy size={16} className="text-blue-600" />
                                         Shift Check-in Calendar

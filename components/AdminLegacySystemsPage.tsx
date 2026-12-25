@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { LegacyClaimConfig, LegacyImportedEmployee, LegacyVerificationMetric } from '../types';
+import { LegacyClaimConfig, LegacyImportedEmployee, LegacyVerificationMetric, Role } from '../types';
 import {
     subscribeToLegacyClaimConfig,
     updateLegacyClaimConfig,
@@ -15,54 +15,73 @@ import {
     Settings, Upload, Trash2, Users, Shield, Phone, CreditCard, Calendar,
     FileSpreadsheet, CheckCircle, AlertCircle, Loader2, ChevronDown, X, Info, ToggleLeft, ToggleRight, Search, Download, Edit2, Save
 } from 'lucide-react';
-/** Simple CSV parser: splits by newline, then by comma, handling quoted fields */
+/** Quote-aware CSV parser: handles escaped quotes (""), quoted newlines, and lossless scientific notation */
 const parseCSV = (text: string): Record<string, string>[] => {
-    const lines = text.split(/\r?\n/).filter(l => l.trim());
-    if (lines.length < 2) return [];
-
     const normalizeValue = (val: string): string => {
         const trimmed = val.trim();
-        if (/^[+\-]?\d+(\.\d+)?[eE][+\-]?\d+$/.test(trimmed)) {
-            try {
-                const parts = trimmed.split(/[eE]/);
-                const base = parts[0];
-                const exp = parseInt(parts[1], 10);
-                if (exp > 0 && !base.includes('.')) {
-                    return base + '0'.repeat(exp);
-                } else if (exp > 0 && base.includes('.')) {
-                    const decParts = base.split('.');
-                    const decLength = decParts[1].length;
-                    if (exp >= decLength) {
-                        return decParts[0] + decParts[1] + '0'.repeat(exp - decLength);
-                    }
+        const sciMatch = trimmed.match(/^([+\-]?)(\d+)(?:\.(\d+))?[eE]([+\-]?\d+)$/);
+        if (sciMatch) {
+            const sign = sciMatch[1] === '-' ? '-' : '';
+            const intPart = sciMatch[2];
+            const fracPart = sciMatch[3] || '';
+            const exp = parseInt(sciMatch[4], 10);
+            if (Number.isFinite(exp) && Math.abs(exp) <= 100) {
+                const digits = intPart + fracPart;
+                const decimalPos = intPart.length + exp;
+                if (decimalPos >= digits.length) {
+                    return sign + digits + '0'.repeat(decimalPos - digits.length);
                 }
-            } catch (err) {
-                // fallback
-            }
-            const num = Number(trimmed);
-            if (!isNaN(num)) {
-                return num.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 0 });
+                if (decimalPos <= 0) {
+                    return sign + '0.' + '0'.repeat(-decimalPos) + digits;
+                }
+                return sign + digits.slice(0, decimalPos) + '.' + digits.slice(decimalPos);
             }
         }
         return trimmed;
     };
-    
-    const parseRow = (line: string): string[] => {
-        const result: string[] = [];
-        let current = '';
-        let inQuotes = false;
-        for (const ch of line) {
-            if (ch === '"') { inQuotes = !inQuotes; continue; }
-            if (ch === ',' && !inQuotes) { result.push(current.trim()); current = ''; continue; }
-            current += ch;
-        }
-        result.push(current.trim());
-        return result;
-    };
 
-    const headers = parseRow(lines[0]);
-    return lines.slice(1).map(line => {
-        const values = parseRow(line);
+    const rows: string[][] = [];
+    let currentRow: string[] = [];
+    let currentCell = '';
+    let inQuotes = false;
+    const cleanText = text.replace(/^\uFEFF/, '');
+
+    for (let i = 0; i < cleanText.length; i++) {
+        const ch = cleanText[i];
+        if (inQuotes) {
+            if (ch === '"') {
+                if (cleanText[i + 1] === '"') {
+                    currentCell += '"';
+                    i++;
+                } else {
+                    inQuotes = false;
+                }
+            } else {
+                currentCell += ch;
+            }
+        } else {
+            if (ch === '"') {
+                inQuotes = true;
+            } else if (ch === ',') {
+                currentRow.push(currentCell.trim());
+                currentCell = '';
+            } else if (ch === '\r' || ch === '\n') {
+                if (ch === '\r' && cleanText[i + 1] === '\n') i++;
+                currentRow.push(currentCell.trim());
+                if (currentRow.some(c => c !== '')) rows.push(currentRow);
+                currentRow = [];
+                currentCell = '';
+            } else {
+                currentCell += ch;
+            }
+        }
+    }
+    currentRow.push(currentCell.trim());
+    if (currentRow.some(c => c !== '')) rows.push(currentRow);
+
+    if (rows.length < 2) return [];
+    const headers = rows[0];
+    return rows.slice(1).map(values => {
         const obj: Record<string, string> = {};
         headers.forEach((h, i) => { obj[h] = normalizeValue(values[i] || ''); });
         return obj;
@@ -108,6 +127,8 @@ const METRIC_LABELS: Record<LegacyVerificationMetric, string> = {
 
 interface AdminLegacySystemsPageProps {
     logAction: (actionType: string, targetModule: string, details: string) => void;
+    isSuperAdmin?: boolean;
+    userRole?: Role;
 }
 
 const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logAction }) => {
@@ -136,8 +157,13 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
         return () => { unsubConfig(); unsubImports(); };
     }, []);
 
+    useEffect(() => {
+        setShowClearConfirm(false);
+    }, [activeTab]);
+
     // --- Settings Handlers ---
     const handleToggleEnabled = async () => {
+        if (isSaving) return;
         const updated = { ...config, enabled: !config.enabled };
         setIsSaving(true);
         try {
@@ -151,6 +177,7 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
     };
 
     const handleMetricToggle = async (metric: LegacyVerificationMetric) => {
+        if (isSaving) return;
         let newMetrics = [...(config.verificationMetrics || [])];
         if (newMetrics.includes(metric)) {
             // Don't allow removing the last one
@@ -175,6 +202,10 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
 
     // --- Upload Handlers ---
     const handleFileUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+        if (isUploading) {
+            e.target.value = '';
+            return;
+        }
         const file = e.target.files?.[0];
         if (!file) return;
 
@@ -204,7 +235,6 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
 
             if (parsed.length === 0) {
                 setUploadResult({ success: 0, errors: ['No valid data rows found in the file. Ensure a header row exists.'] });
-                setIsUploading(false);
                 return;
             }
 
@@ -279,12 +309,12 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
             setUploadResult({ success: finalRows.length, errors });
         } catch (err: any) {
             setUploadResult({ success: 0, errors: [`File parsing error: ${err.message}`] });
+        } finally {
+            setIsUploading(false);
+            // Always reset file input (including empty CSV early return)
+            e.target.value = '';
         }
-
-        setIsUploading(false);
-        // Reset file input
-        e.target.value = '';
-    }, [logAction, imports]);
+    }, [logAction, imports, isUploading]);
 
     const handleDeleteImport = async (id: string) => {
         if (deletingImportId) return;
@@ -293,6 +323,10 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
         try {
             await deleteLegacyImport(id);
             logAction('DELETE', 'SYSTEM', `Deleted legacy import: ${id}`);
+        } catch (err: any) {
+            // H-52: Surface delete failures instead of unhandled rejection
+            console.error('Failed to delete legacy import:', err);
+            alert(`Failed to delete legacy record: ${err?.message || 'Unknown error'}`);
         } finally {
             setDeletingImportId(null);
         }
@@ -304,33 +338,53 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
             await clearAllLegacyImports();
             logAction('DELETE', 'SYSTEM', `Cleared all legacy employee imports`);
             setShowClearConfirm(false);
+        } catch (err: any) {
+            console.error('Failed to clear legacy imports:', err);
+            alert(`Failed to clear legacy imports: ${err?.message || 'Unknown error'}`);
         } finally {
             setIsClearingAllImports(false);
         }
     };
 
     const handleSaveEdit = async () => {
+        if (isSaving) return;
         if (!editingImport) return;
+        const trimmedEmpId = (editFormData.employeeId ?? editingImport.employeeId ?? '').toString().trim();
+        const trimmedFullName = (editFormData.fullName ?? '').toString().trim();
+        if (!trimmedEmpId) {
+            setEditError('Employee ID is required.');
+            return;
+        }
+        if (!trimmedFullName) {
+            setEditError('Full Name is required.');
+            return;
+        }
+        const sanitizedFormData = {
+            ...editFormData,
+            employeeId: trimmedEmpId,
+            fullName: trimmedFullName,
+        };
         setEditError(null);
         setIsSaving(true);
         try {
             // Update the main fields, also merge into rawData for fallback matching
             const updated = {
                 ...editingImport,
-                ...editFormData,
+                ...sanitizedFormData,
                 rawData: {
                     ...editingImport.rawData,
-                    ...editFormData,
+                    ...sanitizedFormData,
                 }
             };
             await updateLegacyImport(editingImport.id, updated);
-            logAction('UPDATE', 'SYSTEM', `Updated legacy record for ${editingImport.employeeId}`);
+            logAction('UPDATE', 'SYSTEM', `Updated legacy record for ${trimmedEmpId}`);
             setEditingImport(null);
         } catch (e: any) {
             console.error("Error updating legacy import:", e);
             setEditError(e?.message || "Failed to update record.");
+        } finally {
+            setIsSaving(false);
         }
-        setIsSaving(false);
     };
 
     const handleDownloadTemplate = () => {
@@ -363,8 +417,9 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
     const filteredImports = imports.filter(imp => {
         if (!searchTerm) return true;
         const s = searchTerm.toLowerCase();
-        return imp.fullName.toLowerCase().includes(s) ||
-            imp.employeeId.toLowerCase().includes(s) ||
+        // H-53: Null-safe search across incomplete legacy rows
+        return (imp.fullName || '').toLowerCase().includes(s) ||
+            (imp.employeeId || '').toLowerCase().includes(s) ||
             (imp.phoneNumber || '').includes(s) ||
             (imp.panNumber || '').includes(s) ||
             (imp.bankAccountNumber || '').includes(s) ||
@@ -590,8 +645,63 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
                                 </div>
                             </div>
 
+                            {/* Mobile Card List (M-52) */}
+                            <div className="block md:hidden divide-y divide-gray-100">
+                                {filteredImports.map(imp => (
+                                    <div key={imp.id} className={`p-4 space-y-2 text-xs ${imp.claimed ? 'bg-green-50/40' : ''}`}>
+                                        <div className="flex items-start justify-between gap-2">
+                                            <div className="min-w-0">
+                                                <div className="font-bold text-gray-900 break-words">{imp.fullName}</div>
+                                                <div className="font-mono text-gray-600">{imp.employeeId}</div>
+                                            </div>
+                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${imp.claimed ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'}`}>
+                                                {imp.claimed ? 'Claimed' : 'Waiting'}
+                                            </span>
+                                        </div>
+                                        <div className="text-gray-600 space-y-0.5">
+                                            <div>Phone: {imp.phoneNumber || '—'} • DOB: {imp.dateOfBirth || '—'}</div>
+                                            <div>Aadhaar: {imp.aadhaarNumber ? `****${imp.aadhaarNumber.slice(-4)}` : '—'} • {imp.designation || '—'}</div>
+                                        </div>
+                                        {!imp.claimed && (
+                                            <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
+                                                <button
+                                                    onClick={() => {
+                                                        setEditError(null);
+                                                        setEditingImport(imp);
+                                                        setEditFormData({
+                                                            employeeId: imp.employeeId,
+                                                            fullName: imp.fullName,
+                                                            phoneNumber: imp.phoneNumber || '',
+                                                            aadhaarNumber: imp.aadhaarNumber || '',
+                                                            panNumber: imp.panNumber || '',
+                                                            bankAccountNumber: imp.bankAccountNumber || '',
+                                                            dateOfBirth: imp.dateOfBirth || '',
+                                                            designation: imp.designation || '',
+                                                            fatherName: imp.fatherName || '',
+                                                            location: imp.location || '',
+                                                        });
+                                                    }}
+                                                    className="p-1.5 text-amber-500 hover:bg-amber-50 rounded-lg"
+                                                    title="Edit"
+                                                >
+                                                    <Edit2 size={16} />
+                                                </button>
+                                                <button
+                                                    disabled={deletingImportId !== null}
+                                                    onClick={() => handleDeleteImport(imp.id)}
+                                                    className="p-1.5 text-red-400 hover:bg-red-50 rounded-lg disabled:opacity-40"
+                                                    title="Remove"
+                                                >
+                                                    <Trash2 size={16} />
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+
                             {/* Table */}
-                            <div className="overflow-x-auto">
+                            <div className="hidden md:block overflow-x-auto">
                                 <table className="w-full text-sm">
                                     <thead className="bg-gray-50 text-gray-600 text-xs uppercase tracking-wider">
                                         <tr>
@@ -631,8 +741,10 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
                                                         <div className="flex items-center justify-center space-x-2">
                                                             <button
                                                                 onClick={() => {
+                                                                    setEditError(null);
                                                                     setEditingImport(imp);
                                                                     setEditFormData({
+                                                                        employeeId: imp.employeeId,
                                                                         fullName: imp.fullName,
                                                                         phoneNumber: imp.phoneNumber || '',
                                                                         aadhaarNumber: imp.aadhaarNumber || '',
@@ -693,8 +805,9 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
                                 <p className="text-sm border text-gray-500 mt-1 inline-block px-2 bg-white rounded">ID: {editingImport.employeeId}</p>
                             </div>
                             <button
-                                onClick={() => setEditingImport(null)}
-                                className="p-2 text-gray-400 hover:bg-gray-100 hover:text-gray-600 rounded-xl transition-colors"
+                                disabled={isSaving}
+                                onClick={() => { if (!isSaving) setEditingImport(null); }}
+                                className="p-2 text-gray-400 hover:bg-gray-100 hover:text-gray-600 rounded-xl transition-colors disabled:opacity-40"
                             >
                                 <X size={20} />
                             </button>

@@ -4,10 +4,13 @@
 
 /* Additional custom styles for HR Portal */
 
-* {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
+/* H-61: Keep universal reset inside @layer base so Tailwind v3 utilities always win */
+@layer base {
+  * {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+  }
 }
 
 body {
@@ -75,12 +78,9 @@ body {
   /* Prevent long-press context menu */
   -webkit-touch-callout: none;
   
-  /* Only vertical scroll */
-  touch-action: pan-y;
-  
-  /* Status bar safe area */
-  padding-top: env(safe-area-inset-top, 0px);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  /* Allow horizontal scroll/crop gestures where needed while keeping overscroll locked */
+  touch-action: manipulation;
+  /* H-62: Safe-area insets are applied directly on fixed bars/sheets instead of double-padding .native-app */
 }
 
 /* Allow text selection in input fields */
@@ -106,16 +106,15 @@ body {
   min-height: 100dvh; /* Dynamic viewport for mobile */
 }
 
-/* --- Larger touch targets (Phase 8 #2: exclude inline paragraph links) --- */
-.native-app button,
+/* --- Larger touch targets (Phase 8 #2 / M-88: exclude inline links, compact icon buttons, checkboxes & radios) --- */
+.native-app button:not(.btn-icon):not([data-compact]),
 .native-app nav a,
 .native-app .btn,
-.native-app [role="button"] {
+.native-app [role="button"]:not([data-compact]) {
   min-height: 44px;
-  min-width: 44px;
 }
 
-.native-app input,
+.native-app input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]),
 .native-app select,
 .native-app textarea {
   font-size: 16px !important; /* Prevents iOS zoom on focus */
@@ -377,7 +376,7 @@ body {
    LOGIN PAGE MOBILE OPTIMIZATIONS
    ============================================ */
 
-.native-app .bg-gray-50 {
+.native-app .native-login-page .bg-gray-50 {
   background: #ffffff !important;
 }
 
@@ -453,9 +452,7 @@ body {
    iOS SPECIFIC
    ============================================ */
 
-.native-ios .native-top-bar {
-  padding-top: calc(12px + env(safe-area-inset-top, 0px));
-}
+/* H-62: Top safe-area inset already handled by .native-top-bar (avoid duplicate override) */
 
 /* Premium Custom Scrollbar */
 .custom-scrollbar::-webkit-scrollbar {

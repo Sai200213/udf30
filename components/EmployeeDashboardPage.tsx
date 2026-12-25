@@ -89,21 +89,21 @@ const EmployeeDashboardPage: React.FC<EmployeeDashboardPageProps> = (props) => {
   const [isForcedSecurity, setIsForcedSecurity] = useState(false);
   const [isMoreSheetOpen, setIsMoreSheetOpen] = useState(false);
 
+  const [dismissedDefaultPwdPrompt, setDismissedDefaultPwdPrompt] = useState(false);
+
   const handleSecurityModalClose = () => {
     setShowSecurityModal(false);
     setIsForcedSecurity(false);
-    if (employeeData) {
-      (employeeData as any).isDefaultPassword = false;
-    }
+    setDismissedDefaultPwdPrompt(true);
   };
 
-  // Auto-open forced security setup for default-password employees
+  // Auto-open forced security setup for default-password employees (M-86: avoid mutating prop)
   useEffect(() => {
-    if (employeeData && (employeeData as any).isDefaultPassword === true && !showSecurityModal) {
+    if (employeeData && (employeeData as any).isDefaultPassword === true && !showSecurityModal && !dismissedDefaultPwdPrompt) {
       setIsForcedSecurity(true);
       setShowSecurityModal(true);
     }
-  }, [employeeData]);
+  }, [employeeData, showSecurityModal, dismissedDefaultPwdPrompt]);
 
   const native = isNativeApp();
   const useMobileShell = useIsMobileLayout(768);

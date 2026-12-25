@@ -113,14 +113,14 @@ const ContactPage: React.FC = () => {
 
     if (loading) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-slate-50">
+            <div className="min-h-screen-safe flex items-center justify-center bg-slate-50">
                 <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
             </div>
         );
     }
 
     return (
-        <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+        <div className="min-h-screen-safe bg-slate-50 flex flex-col font-sans">
             <SEOHead
                 title="Contact Us | Unique Delta Force Security"
                 description="Get in touch with Unique Delta Force Pvt Ltd. Find branch offices in Hyderabad, contact phone numbers, or submit an online inquiry."
@@ -153,7 +153,7 @@ const ContactPage: React.FC = () => {
                 <div className="grid grid-cols-1 grid-cols-1 lg:grid-cols-12 gap-8">
                     {/* Left Column: Contact Cards */}
                     <div className="lg:col-span-5 space-y-6">
-                        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
+                        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
                             <h2 className="text-lg font-bold text-gray-900 mb-6 border-b pb-3">Office Location</h2>
                             <div className="space-y-4 text-sm text-gray-600">
                                 <div className="flex items-start">
@@ -180,7 +180,7 @@ const ContactPage: React.FC = () => {
                             </div>
                         </div>
 
-                        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
+                        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
                             <h2 className="text-lg font-bold text-gray-900 mb-4 border-b pb-3">Operating Hours</h2>
                             <div className="space-y-3 text-sm text-gray-600">
                                 <div className="flex justify-between">
@@ -200,7 +200,7 @@ const ContactPage: React.FC = () => {
                     </div>
 
                     {/* Right Column: Contact Form */}
-                    <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-8 shadow-xs">
+                    <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-8 shadow-sm">
                         <h2 className="text-xl font-bold text-gray-900 mb-6">Send an Online Message</h2>
                         {submitted ? (
                             <div className="bg-green-50 border border-green-200 rounded-2xl p-6 text-center text-green-800 animate-in fade-in duration-300">

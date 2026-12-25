@@ -91,34 +91,42 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
   const hasEditInfoPerm = hasManagePerm ||
     hasPermission(Permission.SITES_EDIT_INFO);
 
+  const canManageDesignations = Boolean(isSuperAdmin) ||
+    hasPermission(Permission.MANAGE_SYSTEM) ||
+    hasPermission(Permission.MANAGE_WORKFLOWS);
+
   // Fetch headcounts strictly for visible/authorized sites so site-scoped staff never query unmanaged sites (no 403s)
   React.useEffect(() => {
+    // M-44: Cancellation flag prevents stale headcounts/employee lists overwriting newer site switches
+    let cancelled = false;
     const fetchHeadcounts = async () => {
       try {
         const visibleSites = sites
           .filter(site => isSuperAdmin || site.status === 'Active')
           .filter(site => isSuperAdmin || hasManagePerm || (Array.isArray(allowedSiteIds) && allowedSiteIds.includes(site.id)));
         if (visibleSites.length === 0) {
-          setHeadcounts({});
+          if (!cancelled) setHeadcounts({});
           return;
         }
         const { defaultFormSections } = await import('../src/constants/defaults');
         const counts = await getSiteHeadcounts(visibleSites, defaultFormSections);
-        setHeadcounts(counts);
+        if (!cancelled) setHeadcounts(counts);
       } catch (err) {
-        console.error("Error fetching headcounts:", err);
+        if (!cancelled) console.error("Error fetching headcounts:", err);
       }
     };
     if (sites.length > 0) fetchHeadcounts();
+    return () => { cancelled = true; };
   }, [sites, isSuperAdmin, hasManagePerm, allowedSiteIds]);
 
   // Fetch employees for a specific site strictly by unique site ID when viewing
   React.useEffect(() => {
+    let cancelled = false;
     const fetchEmployeesMap = async () => {
       if (!viewingSite || !isViewModalOpen) return;
       const canScopeAll = Boolean(isSuperAdmin) || hasManagePerm || hasPermission(Permission.EMPLOYEES_VIEW_SCOPE_ALL);
       if (!canScopeAll && (!Array.isArray(allowedSiteIds) || !allowedSiteIds.includes(viewingSite.id))) {
-        setSiteEmployees([]);
+        if (!cancelled) setSiteEmployees([]);
         return;
       }
       setIsEmployeesLoading(true);
@@ -133,20 +141,22 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
           undefined,
           canScopeAll ? 'ALL' : (allowedSiteIds || [])
         );
-        setSiteEmployees(result.employees || []);
+        if (!cancelled) setSiteEmployees(result.employees || []);
       } catch (err) {
-        console.error("Error fetching site employees:", err);
+        if (!cancelled) console.error("Error fetching site employees:", err);
       } finally {
-        setIsEmployeesLoading(false);
+        if (!cancelled) setIsEmployeesLoading(false);
       }
     };
     fetchEmployeesMap();
+    return () => { cancelled = true; };
   }, [viewingSite, isViewModalOpen, isSuperAdmin, hasManagePerm, userRole, allowedSiteIds]);
 
   // Phase 6 (#1): Removed automatic saveAllSites() reconciliation inside useEffect
   // because partial initial staffUsers loads could wipe valid supervisor assignments from settings/sites.
 
   const handleAddDesignation = async () => {
+    if (!canManageDesignations || isSavingDesignations) return;
     if (!newDesignationName.trim()) return;
     const name = newDesignationName.trim();
     const current = portalConfig.designations || [];
@@ -202,7 +212,55 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
         return;
       }
 
-      // 3. Clean up Form Builder designation mapping if present in optionsMap
+      // H-25: Update sites & portalConfig FIRST and only archive/clean Form Builder after core updates succeed
+      const { getSites } = await import('../src/services/siteService');
+      const allCurrentSites = await getSites();
+      const baseSites = allCurrentSites.length > 0 ? allCurrentSites : sites;
+      const affectedSiteIds = baseSites.filter(s => s.allowedDesignations?.includes(name)).map(s => s.id);
+      const updatedSites = baseSites.map(s => {
+        if (s.allowedDesignations?.includes(name)) {
+          return {
+            ...s,
+            allowedDesignations: s.allowedDesignations.filter(x => x !== name)
+          };
+        }
+        return s;
+      });
+
+      const current = portalConfig.designations || [];
+      const updatedList = current.filter(x => x !== name);
+
+      // 3. Archive designation in Recycle Bin (roll back if core config/site save fails)
+      const binId = await moveToRecycleBin({
+        itemType: 'DESIGNATION',
+        name: name,
+        originalId: name,
+        originalCollection: 'settings/portal_config',
+        data: {
+          name,
+          allowedSiteIds: affectedSiteIds
+        },
+        deletedByUid: isSuperAdmin ? 'super-admin' : 'staff',
+        deletedByName: isSuperAdmin ? 'Super Admin' : 'Staff Admin',
+        metadata: {
+          allowedSiteIds: affectedSiteIds,
+          siteCount: affectedSiteIds.length
+        }
+      });
+
+      try {
+        await saveAllSites(updatedSites);
+        setSites(updatedSites);
+        await setPortalConfig(prev => ({ ...prev, designations: updatedList }));
+      } catch (saveErr) {
+        try {
+          const { deleteDoc, doc } = await import('firebase/firestore');
+          await deleteDoc(doc(db, 'recycle_bin', binId));
+        } catch {}
+        throw saveErr;
+      }
+
+      // 4. Clean up Form Builder designation mapping AFTER core updates succeed
       const sourceSections = sections.length > 0 ? sections : defaultFormSections;
       const jobSection = sourceSections.find(s => s.name === "Job Details");
       const designationField = jobSection?.fields.find(f =>
@@ -249,48 +307,6 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
         }
       }
 
-      const affectedSiteIds = sites.filter(s => s.allowedDesignations?.includes(name)).map(s => s.id);
-
-      // 4. Move Designation to Universal Recycle Bin
-      const binId = await moveToRecycleBin({
-        itemType: 'DESIGNATION',
-        name: name,
-        originalId: name,
-        originalCollection: 'settings/portal_config',
-        data: {
-          name,
-          allowedSiteIds: affectedSiteIds
-        },
-        deletedByUid: isSuperAdmin ? 'super-admin' : 'staff',
-        deletedByName: isSuperAdmin ? 'Super Admin' : 'Staff Admin',
-        metadata: {
-          allowedSiteIds: affectedSiteIds,
-          siteCount: affectedSiteIds.length
-        }
-      });
-
-      const current = portalConfig.designations || [];
-      const updatedList = current.filter(x => x !== name);
-
-      // Save global config
-      await setPortalConfig(prev => ({ ...prev, designations: updatedList }));
-
-      // Clean up from all sites
-      const { getSites } = await import('../src/services/siteService');
-      const allCurrentSites = await getSites();
-      const baseSites = allCurrentSites.length > 0 ? allCurrentSites : sites;
-      const updatedSites = baseSites.map(s => {
-        if (s.allowedDesignations?.includes(name)) {
-          return {
-            ...s,
-            allowedDesignations: s.allowedDesignations.filter(x => x !== name)
-          };
-        }
-        return s;
-      });
-      setSites(updatedSites);
-      await saveAllSites(updatedSites);
-
       if (logAction) {
         logAction('DELETE', 'SYSTEM', `Moved designation "${name}" to Recycle Bin (${affectedSiteIds.length} site authorizations archived)`);
       }
@@ -306,7 +322,10 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
               designations: [...(prev.designations || []).filter(x => x !== name), name]
             }));
             if (affectedSiteIds.length > 0) {
-              const restoredSites = sites.map(s => {
+              // H-24: Fetch fresh sites before restoring so concurrent site edits are never overwritten
+              const freshSites = await getSites();
+              const baseRestoreSites = freshSites.length > 0 ? freshSites : updatedSites;
+              const restoredSites = baseRestoreSites.map(s => {
                 if (affectedSiteIds.includes(s.id)) {
                   const cur = s.allowedDesignations || [];
                   if (!cur.includes(name)) {
@@ -551,7 +570,8 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
   };
 
   const handleDeleteSite = async () => {
-    if (!siteToDelete || !hasManagePerm) return;
+    // M-41: Early busy-return guard
+    if (!siteToDelete || !hasManagePerm || isDeletingSite) return;
     setIsDeletingSite(true);
 
     try {
@@ -848,7 +868,64 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
       ) : (
         /* Hierarchy List View */
         <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
-          <div className="overflow-x-auto">
+          {/* Mobile Card List (M-52) */}
+          <div className="block md:hidden divide-y divide-gray-100">
+            {sites
+              .filter(site => isSuperAdmin || site.status === 'Active')
+              .filter(site => isSuperAdmin || hasManagePerm || (Array.isArray(allowedSiteIds) && allowedSiteIds.includes(site.id)))
+              .map(site => {
+                const count = getSiteHeadcount(site.name, site.id);
+                const supervisor = getSupervisorDetails(site.supervisorId, site);
+                const visibleSubUnits = site.subUnits?.filter(u => u.status !== 'Inactive' && !(u as any).isDeleted);
+                return (
+                  <div key={site.id} className={`p-4 space-y-2.5 text-xs ${site.status === 'Inactive' ? 'bg-gray-50/60 opacity-75' : ''}`}>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-bold text-slate-800 break-words flex items-center gap-1.5 flex-wrap">
+                          <span>{site.name}</span>
+                          {site.requiresBgv && (
+                            <span className="inline-flex items-center gap-0.5 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-purple-100 text-purple-700">
+                              <ShieldCheck size={10} /> BGV
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-[11px] text-slate-400 flex items-center mt-0.5"><MapPin size={10} className="mr-1 shrink-0" /> {site.location}</p>
+                      </div>
+                      <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full shrink-0 ${site.status === 'Active' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
+                        {site.status}
+                      </span>
+                    </div>
+                    {visibleSubUnits && visibleSubUnits.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {visibleSubUnits.map(unit => (
+                          <span key={unit.id} className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold border ${uStatusClass(unit.status)}`}>
+                            {unit.name}{unit.code ? ` [${unit.code}]` : ''}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-100">
+                      <div className="flex items-center gap-2">
+                        <span className="font-black text-blue-600 bg-blue-50 px-2 py-0.5 rounded border border-blue-100">{count} Staff</span>
+                        <span className="text-[11px] font-semibold text-slate-600">{supervisor?.name || 'Unassigned'}</span>
+                      </div>
+                      {hasEditInfoPerm && (
+                        <div className="flex items-center gap-1">
+                          <button onClick={() => { setEditingSite({ ...site }); setIsEditModalOpen(true); }} className="p-1.5 text-slate-500 hover:text-blue-600 rounded-lg" title="Edit Site"><Edit3 size={16} /></button>
+                          {isSuperAdmin && (
+                            <button onClick={() => toggleSiteStatus(site.id)} className={`p-1.5 rounded-lg ${site.status === 'Active' ? 'text-slate-500 hover:text-red-500' : 'text-green-600'}`} title="Toggle Status"><Power size={16} /></button>
+                          )}
+                          {hasManagePerm && isSuperAdmin && count === 0 && (
+                            <button onClick={() => { setSiteToDelete(site); setIsDeleteConfirmOpen(true); }} className="p-1.5 text-slate-500 hover:text-red-600 rounded-lg" title="Delete Site"><Trash2 size={16} /></button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full border-collapse">
               <thead className="bg-slate-50 border-b border-gray-200">
                 <tr>
@@ -951,7 +1028,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
       )}
       {/* Add Modal */}
       {isSuperAdmin && isAddModalOpen && (
-        <Modal isOpen={isAddModalOpen} onClose={() => setIsAddModalOpen(false)} title="Register New Deployment Site">
+        <Modal isOpen={isAddModalOpen} onClose={() => { if (!isSavingSite) setIsAddModalOpen(false); }} title="Register New Deployment Site">
           <form onSubmit={handleAddSite} className="space-y-4">
             <Input label="Site Name" value={siteName} onChange={e => setSiteName(e.target.value)} placeholder="e.g. City Central Mall" required />
             <Input label="Area / Short Location" value={location} onChange={e => setLocation(e.target.value)} placeholder="e.g. Madhapur, Hyderabad" required />
@@ -1132,7 +1209,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
 
       {/* Edit Modal */}
       {isEditModalOpen && editingSite && (
-        <Modal isOpen={isEditModalOpen} onClose={() => setIsEditModalOpen(false)} title="Update Site Details">
+        <Modal isOpen={isEditModalOpen} onClose={() => { if (!isSavingSite) setIsEditModalOpen(false); }} title="Update Site Details">
           <div className="space-y-4">
             <Input label="Site Name" value={editingSite.name} onChange={e => setEditingSite({ ...editingSite, name: e.target.value })} />
             <Input label="Area / Short Location" value={editingSite.location} onChange={e => setEditingSite({ ...editingSite, location: e.target.value })} />
@@ -1445,7 +1522,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
 
       {/* Delete Confirmation Modal */}
       {isDeleteConfirmOpen && siteToDelete && (
-        <Modal isOpen={isDeleteConfirmOpen} onClose={() => setIsDeleteConfirmOpen(false)} title="Delete Site Configuration">
+        <Modal isOpen={isDeleteConfirmOpen} onClose={() => { if (!isDeletingSite) setIsDeleteConfirmOpen(false); }} title="Delete Site Configuration">
           <div className="space-y-4">
             <div className="flex items-center space-x-3 p-4 bg-red-50 text-red-700 rounded-lg">
               <AlertTriangle className="flex-shrink-0" />
@@ -1563,7 +1640,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
       {isManageDesignationsOpen && (
         <Modal
           isOpen={isManageDesignationsOpen}
-          onClose={() => setIsManageDesignationsOpen(false)}
+          onClose={() => { if (!isSavingDesignations) setIsManageDesignationsOpen(false); }}
           title="Manage Designations Library"
           size="md"
         >
@@ -1579,12 +1656,12 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
                 onChange={e => setNewDesignationName(e.target.value)}
                 onKeyPress={e => e.key === 'Enter' && handleAddDesignation()}
                 className="flex-1 animate-in fade-in"
-                disabled={isSavingDesignations}
+                disabled={!canManageDesignations || isSavingDesignations}
               />
               <Button
                 onClick={handleAddDesignation}
                 variant="primary"
-                disabled={!newDesignationName.trim() || isSavingDesignations}
+                disabled={!canManageDesignations || !newDesignationName.trim() || isSavingDesignations}
               >
                 {isSavingDesignations ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />} Add
               </Button>

@@ -1,5 +1,5 @@
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { AccountUpdateRequest, SubmittedFormData, RequestStatus, FormField, FieldType, Role, WorkflowConfig, FormSection } from '../../types';
 import Button from '../common/Button';
 import Input from '../common/Input';
@@ -28,6 +28,7 @@ const EmployeeAccountUpdatePage: React.FC<EmployeeAccountUpdatePageProps> = ({
   const [supportingDoc, setSupportingDoc] = useState<File | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const isSubmittingRef = useRef(false);
 
   const editableFields = useMemo(() => {
     const fields: FormField[] = [];
@@ -81,6 +82,7 @@ const EmployeeAccountUpdatePage: React.FC<EmployeeAccountUpdatePageProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current) return;
     setFormError(null);
 
     if (!selectedFieldId || !selectedFieldDefinition) {
@@ -105,6 +107,7 @@ const EmployeeAccountUpdatePage: React.FC<EmployeeAccountUpdatePageProps> = ({
     }
 
 
+    isSubmittingRef.current = true;
     try {
       await onSubmitRequest({
         employeeId,
@@ -125,6 +128,8 @@ const EmployeeAccountUpdatePage: React.FC<EmployeeAccountUpdatePageProps> = ({
     } catch (error) {
       console.error("Account update submission failed:", error);
       setFormError('Failed to submit request. Please check your connection and try again.');
+    } finally {
+      isSubmittingRef.current = false;
     }
   };
 
