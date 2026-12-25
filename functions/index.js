@@ -10182,6 +10182,240 @@ async function syncRestoredStaffSitesServer(db, staffId, savedSiteIds, shouldRes
 }
 
 /**
+ * 1b. archiveToRecycleBinServer (CRIT-02)
+ * Server-authoritative Recycle Bin archival: reads live Firestore documents so clients cannot forge payloads.
+ */
+exports.archiveToRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (request) => {
+    if (!request.auth) {
+        throw new functions.https.HttpsError('unauthenticated', 'Must be authenticated to archive records.');
+    }
+    const token = request.auth.token || {};
+    const db = admin.firestore();
+    const authz = await resolveStaffAuthz(db, request.auth.uid, token, { includeSupervisorSites: true });
+    if (!authz.isActiveStaff) {
+        throw new functions.https.HttpsError('permission-denied', 'Your staff account is inactive or disabled.');
+    }
+    await assertPortalWritable(db, authz.isSuperAdmin);
+
+    const isSuperAdmin = authz.isSuperAdmin;
+    const permissions = authz.permissions;
+
+    const { itemType, originalId, name, siteId: reqSiteId, metadata: reqMetadata } = request.data || {};
+    const normalizedType = String(itemType || '').trim().toUpperCase();
+    const cleanOriginalId = String(originalId || '').trim();
+    const ALLOWED_TYPES = new Set(['SITE', 'STAFF', 'EMPLOYEE', 'SUBMISSION', 'INVITE', 'ROLE', 'VACANCY', 'DESIGNATION']);
+
+    if (!ALLOWED_TYPES.has(normalizedType)) {
+        throw new functions.https.HttpsError('invalid-argument', `Unsupported itemType: "${itemType}".`);
+    }
+    if (!cleanOriginalId || cleanOriginalId.length > 200) {
+        throw new functions.https.HttpsError('invalid-argument', 'Invalid originalId.');
+    }
+    if (normalizedType !== 'DESIGNATION' && (cleanOriginalId.includes('/') || cleanOriginalId.includes('..'))) {
+        throw new functions.https.HttpsError('invalid-argument', 'Invalid originalId path characters.');
+    }
+
+    // Per-type permission checks
+    if (['STAFF', 'ROLE'].includes(normalizedType) && !isSuperAdmin) {
+        throw new functions.https.HttpsError('permission-denied', `Only SuperAdmin can archive ${normalizedType} records.`);
+    }
+    if (normalizedType === 'DESIGNATION' && !isSuperAdmin && !permissions.includes('MANAGE_SYSTEM')) {
+        throw new functions.https.HttpsError('permission-denied', 'Missing permission MANAGE_SYSTEM to archive designations.');
+    }
+    if (normalizedType === 'SITE' && !isSuperAdmin && !permissions.includes('SITES_MANAGE') && !permissions.includes('MANAGE_SITES')) {
+        throw new functions.https.HttpsError('permission-denied', 'Missing permission to archive sites.');
+    }
+    if (normalizedType === 'VACANCY' && !isSuperAdmin && !permissions.includes('VACANCIES_MANAGE')) {
+        throw new functions.https.HttpsError('permission-denied', 'Missing permission VACANCIES_MANAGE to archive vacancies.');
+    }
+    if (normalizedType === 'INVITE' && !isSuperAdmin && !permissions.includes('INVITES_DELETE') && !permissions.includes('INVITES_MANAGE')) {
+        throw new functions.https.HttpsError('permission-denied', 'Missing permission to archive referral invites.');
+    }
+    if (normalizedType === 'SUBMISSION' && !isSuperAdmin && !permissions.includes('DELETE_SUBMISSION')) {
+        throw new functions.https.HttpsError('permission-denied', 'Missing permission DELETE_SUBMISSION to archive submissions.');
+    }
+    if (normalizedType === 'EMPLOYEE' && !isSuperAdmin && !permissions.includes('DELETE_EMPLOYEE')) {
+        throw new functions.https.HttpsError('permission-denied', 'Missing permission DELETE_EMPLOYEE to archive employees.');
+    }
+
+    const assertSiteScope = (resolvedSiteId, globalPerms) => {
+        if (isSuperAdmin) return;
+        const hasGlobal = globalPerms.some(p => permissions.includes(p));
+        if (!hasGlobal && (!resolvedSiteId || !authz.sitesManaged.includes(resolvedSiteId))) {
+            throw new functions.https.HttpsError('permission-denied', `You do not have management authority to archive ${normalizedType} records for site "${resolvedSiteId || 'Unassigned'}".`);
+        }
+    };
+
+    let originalCollection = '';
+    let authoritativeData = null;
+    let resolvedSiteId = '';
+    let archiveName = String(name || '').trim().slice(0, 200) || cleanOriginalId;
+    let metadata = {};
+
+    switch (normalizedType) {
+        case 'SITE': {
+            originalCollection = 'settings/sites';
+            assertSiteScope(cleanOriginalId, ['MANAGE_ALL_SITES', 'EMPLOYEES_VIEW_SCOPE_ALL']);
+            const sitesSnap = await db.collection('settings').doc('sites').get();
+            const sitesList = sitesSnap.exists ? (sitesSnap.data().sites || []) : [];
+            const siteDoc = sitesList.find(s => s && s.id === cleanOriginalId);
+            if (!siteDoc) {
+                throw new functions.https.HttpsError('not-found', `Site "${cleanOriginalId}" not found.`);
+            }
+            authoritativeData = siteDoc;
+            resolvedSiteId = cleanOriginalId;
+            archiveName = siteDoc.name || archiveName;
+            const vacSnap = await db.collection('vacancies').where('siteId', '==', cleanOriginalId).get();
+            if (!vacSnap.empty) {
+                metadata = { linkedVacancies: vacSnap.docs.map(d => ({ id: d.id, ...d.data() })) };
+            }
+            break;
+        }
+        case 'DESIGNATION': {
+            originalCollection = 'settings/portal_config';
+            const [pcSnap, sitesSnap] = await Promise.all([
+                db.collection('settings').doc('portal_config').get(),
+                db.collection('settings').doc('sites').get()
+            ]);
+            const designations = pcSnap.exists ? (pcSnap.data().designations || []) : [];
+            if (!designations.includes(cleanOriginalId)) {
+                throw new functions.https.HttpsError('not-found', `Designation "${cleanOriginalId}" not found.`);
+            }
+            const sitesList = sitesSnap.exists ? (sitesSnap.data().sites || []) : [];
+            const affectedSiteIds = sitesList
+                .filter(s => s && Array.isArray(s.allowedDesignations) && s.allowedDesignations.includes(cleanOriginalId))
+                .map(s => s.id)
+                .filter(Boolean);
+            authoritativeData = { name: cleanOriginalId, allowedSiteIds: affectedSiteIds };
+            archiveName = cleanOriginalId;
+            metadata = { allowedSiteIds: affectedSiteIds, siteCount: affectedSiteIds.length };
+            break;
+        }
+        case 'VACANCY': {
+            originalCollection = 'vacancies';
+            const snap = await db.collection('vacancies').doc(cleanOriginalId).get();
+            if (!snap.exists) {
+                throw new functions.https.HttpsError('not-found', `Vacancy "${cleanOriginalId}" not found.`);
+            }
+            const vacData = snap.data() || {};
+            resolvedSiteId = vacData.siteId || '';
+            assertSiteScope(resolvedSiteId, ['MANAGE_ALL_SITES', 'EMPLOYEES_VIEW_SCOPE_ALL']);
+            authoritativeData = { id: snap.id, ...vacData };
+            archiveName = archiveName || `${vacData.title || 'Vacancy'} (${vacData.siteName || 'Site'})`;
+            metadata = { siteId: resolvedSiteId, siteName: vacData.siteName || '' };
+            break;
+        }
+        case 'INVITE': {
+            originalCollection = 'referral_invites';
+            const snap = await db.collection('referral_invites').doc(cleanOriginalId).get();
+            if (!snap.exists) {
+                throw new functions.https.HttpsError('not-found', `Invite "${cleanOriginalId}" not found.`);
+            }
+            const invData = snap.data() || {};
+            resolvedSiteId = invData.siteId || '';
+            assertSiteScope(resolvedSiteId, ['INVITES_VIEW_SCOPE_ALL', 'EMPLOYEES_VIEW_SCOPE_ALL']);
+            authoritativeData = { id: snap.id, ...invData };
+            archiveName = invData.name || invData.title || archiveName;
+            metadata = { siteId: resolvedSiteId };
+            break;
+        }
+        case 'SUBMISSION': {
+            originalCollection = 'onboarding_submissions';
+            const snap = await db.collection('onboarding_submissions').doc(cleanOriginalId).get();
+            if (!snap.exists) {
+                throw new functions.https.HttpsError('not-found', `Submission "${cleanOriginalId}" not found.`);
+            }
+            const subData = snap.data() || {};
+            resolvedSiteId = subData.siteId || subData.currentSiteId || (subData.formData && subData.formData.siteId) || '';
+            assertSiteScope(resolvedSiteId, ['SUBMISSIONS_VIEW_SCOPE_ALL', 'EMPLOYEES_VIEW_SCOPE_ALL']);
+            authoritativeData = { id: snap.id, ...subData };
+            archiveName = subData.applicantName || archiveName;
+            metadata = {
+                employeeId: subData.employeeId || cleanOriginalId,
+                siteId: resolvedSiteId,
+                siteName: subData.siteName || ''
+            };
+            break;
+        }
+        case 'EMPLOYEE': {
+            originalCollection = 'employees';
+            const snap = await db.collection('employees').doc(cleanOriginalId).get();
+            if (!snap.exists) {
+                throw new functions.https.HttpsError('not-found', `Employee "${cleanOriginalId}" not found.`);
+            }
+            const empData = snap.data() || {};
+            resolvedSiteId = empData.currentSiteId || empData.siteId || '';
+            assertSiteScope(resolvedSiteId, ['EMPLOYEES_VIEW_SCOPE_ALL']);
+            authoritativeData = { id: snap.id, ...empData };
+            archiveName = empData.applicantName || empData.name || archiveName;
+            metadata = {
+                employeeId: empData.employeeId || cleanOriginalId,
+                siteId: resolvedSiteId,
+                siteName: empData.siteName || ''
+            };
+            break;
+        }
+        case 'STAFF': {
+            originalCollection = 'staff_accounts';
+            const [snap, sitesSnap] = await Promise.all([
+                db.collection('staff_accounts').doc(cleanOriginalId).get(),
+                db.collection('settings').doc('sites').get()
+            ]);
+            if (!snap.exists) {
+                throw new functions.https.HttpsError('not-found', `Staff account "${cleanOriginalId}" not found.`);
+            }
+            const staffData = snap.data() || {};
+            const sitesList = sitesSnap.exists ? (sitesSnap.data().sites || []) : [];
+            const linkedSites = Array.from(new Set([
+                ...sitesList
+                    .filter(s => s && (s.supervisorId === cleanOriginalId || (Array.isArray(s.supervisorIds) && s.supervisorIds.includes(cleanOriginalId))))
+                    .map(s => s.id),
+                ...(Array.isArray(staffData.sitesManaged) ? staffData.sitesManaged : [])
+            ])).filter(Boolean);
+            authoritativeData = { id: snap.id, ...staffData };
+            archiveName = staffData.name || archiveName;
+            const empCount = Number(reqMetadata?.linkedEmployeesCount);
+            metadata = {
+                linkedSites,
+                linkedEmployeesCount: Number.isFinite(empCount) && empCount >= 0 ? empCount : 0
+            };
+            break;
+        }
+        case 'ROLE': {
+            originalCollection = 'roles';
+            const snap = await db.collection('roles').doc(cleanOriginalId).get();
+            if (!snap.exists) {
+                throw new functions.https.HttpsError('not-found', `Role "${cleanOriginalId}" not found.`);
+            }
+            const roleData = snap.data() || {};
+            authoritativeData = { id: snap.id, ...roleData };
+            archiveName = roleData.name || archiveName;
+            break;
+        }
+    }
+
+    const now = new Date();
+    const expires = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+    const binRef = db.collection('recycle_bin').doc();
+    const binDoc = {
+        itemType: normalizedType,
+        name: archiveName,
+        originalId: cleanOriginalId,
+        originalCollection,
+        data: authoritativeData,
+        deletedAt: now.toISOString(),
+        deletedByUid: request.auth.uid,
+        deletedByName: token.name || token.email || (isSuperAdmin ? 'Super Admin' : 'Admin'),
+        expiresAt: expires.toISOString(),
+        ...(resolvedSiteId ? { siteId: resolvedSiteId } : (reqSiteId && isSuperAdmin ? { siteId: String(reqSiteId) } : {})),
+        ...(Object.keys(metadata).length > 0 ? { metadata } : {})
+    };
+
+    await binRef.set(binDoc);
+    return { success: true, id: binRef.id };
+});
+
+/**
  * 2. restoreRecycleBinServer
  * Server-enforced restoration of items from Recycle Bin with validation and sanitization.
  */
@@ -10281,12 +10515,14 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
         tx.update(binSnap.ref, { _restoring: true, _restoringAt: nowIso });
     });
 
-    // C-02: Strip auth, role, privilege, and internal lock fields from client-archived recycle_bin snapshots
+    // C-02 & CRIT-02: Strip auth, role, privilege, site-assignment, profile-approval, and internal lock fields
     const SENSITIVE_RESTORE_KEYS = new Set([
         'passwordHash', 'mockPassword', 'isDefaultPassword', 'authProvider',
         'uid', 'linkedUid', 'googleUid', 'linkedGoogleEmail',
         'roleId', 'roles', 'isSuperAdmin', 'permissionOverrides', 'permissions',
-        'sitesManaged', 'isBlocked', 'isDisabled', 'claimsUpdatedAt',
+        'sitesManaged', 'assignedSiteIds', 'currentSiteId',
+        'profileStatus', 'needsProfileCompletion', 'profileCompletionStatus',
+        'isBlocked', 'isDisabled', 'claimsUpdatedAt',
         '_restoring', '_restoringAt', 'deletedAt', 'deletedBy', 'isDeleted'
     ]);
     const sanitizeRestoredData = (raw, extraBlocked = []) => {

@@ -30,7 +30,8 @@ const RECYCLE_BIN_COLLECTION = 'recycle_bin';
 const RETENTION_DAYS = 30;
 
 /**
- * Move any portal item to the universal Recycle Bin.
+ * Move any portal item to the universal Recycle Bin via server-authoritative Cloud Function (CRIT-02).
+ * Server reads the live Firestore document so clients cannot forge archived payloads.
  */
 export async function moveToRecycleBin(params: {
   itemType: RecycleBinItemType;
@@ -43,33 +44,18 @@ export async function moveToRecycleBin(params: {
   siteId?: string;
   metadata?: Record<string, any>;
 }): Promise<string> {
-  const docRef = doc(collection(db, RECYCLE_BIN_COLLECTION));
-  const now = new Date();
-  const expires = new Date(now.getTime() + RETENTION_DAYS * 24 * 60 * 60 * 1000);
-  const resolvedSiteId =
-    params.siteId ||
-    params.metadata?.siteId ||
-    params.data?.currentSiteId ||
-    params.data?.siteId ||
-    (params.itemType === 'SITE' ? params.originalId : '') ||
-    '';
-
-  const binItem: Omit<RecycleBinItem, 'id'> = {
+  const archiveFn = httpsCallable(functions, 'archiveToRecycleBinServer');
+  const res: any = await archiveFn({
     itemType: params.itemType,
-    name: params.name || 'Unnamed Record',
+    name: params.name,
     originalId: params.originalId,
-    originalCollection: params.originalCollection,
-    data: params.data,
-    deletedAt: now.toISOString(),
-    deletedByUid: params.deletedByUid || 'system',
-    deletedByName: params.deletedByName || 'Admin',
-    expiresAt: expires.toISOString(),
-    ...(resolvedSiteId ? { siteId: resolvedSiteId } : {}),
+    ...(params.siteId ? { siteId: params.siteId } : {}),
     ...(params.metadata ? { metadata: params.metadata } : {})
-  };
-
-  await setDoc(docRef, binItem);
-  return docRef.id;
+  });
+  if (!res?.data?.id) {
+    throw new Error('Failed to archive record to Recycle Bin.');
+  }
+  return res.data.id;
 }
 
 async function syncRestoredStaffSitesLocal(

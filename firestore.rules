@@ -935,26 +935,9 @@ service cloud.firestore {
         (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', ''))) &&
         !resource.data.get('itemType', '').matches('(?i).*(STAFF|ROLE|USER|WORKFLOW).*')
       ));
-      // SEC-07, UDF-F15, #549 & Phase 5 (#4, #8): Allow global DESIGNATION archives for MANAGE_SYSTEM,
-      // and verify source doc exists on collection-backed archives so bogus payloads cannot be forged.
-      allow create: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
-        !request.resource.data.get('itemType', '').matches('(?i).*(STAFF|ROLE|USER|WORKFLOW).*') &&
-        request.resource.data.get('originalId', '') is string &&
-        request.resource.data.get('originalId', '') != '' &&
-        (
-          (request.resource.data.get('itemType', '').matches('(?i).*DESIGNATION.*') && hasPermission('MANAGE_SYSTEM')) ||
-          (
-            (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', ''))) &&
-            (
-              (request.resource.data.get('itemType', '').matches('(?i).*SITE.*') && (hasPermission('SITES_MANAGE') || hasPermission('MANAGE_SITES'))) ||
-              (request.resource.data.get('itemType', '').matches('(?i).*VACANCY.*') && hasPermission('VACANCIES_MANAGE') && exists(/databases/$(database)/documents/vacancies/$(request.resource.data.originalId))) ||
-              (request.resource.data.get('itemType', '').matches('(?i).*INVITE.*') && (hasPermission('INVITES_DELETE') || hasPermission('INVITES_MANAGE')) && exists(/databases/$(database)/documents/referral_invites/$(request.resource.data.originalId))) ||
-              (request.resource.data.get('itemType', '').matches('(?i).*SUBMISSION.*') && hasPermission('DELETE_SUBMISSION') && exists(/databases/$(database)/documents/onboarding_submissions/$(request.resource.data.originalId))) ||
-              (request.resource.data.get('itemType', '').matches('(?i).*EMPLOYEE.*') && hasPermission('DELETE_EMPLOYEE') && exists(/databases/$(database)/documents/employees/$(request.resource.data.originalId)))
-            )
-          )
-        )
-      ));
+      // CRIT-02: All Recycle Bin archives are created exclusively server-side via archiveToRecycleBinServer
+      // so clients cannot forge or poison archived payloads before a later restore.
+      allow create: if false;
     }
 
     // ─── Safety Quizzes ──────────────────────────────────────────────────────
