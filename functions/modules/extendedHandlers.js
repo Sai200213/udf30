@@ -113,31 +113,30 @@ exports.deleteSiteServer = secureOnCall({ timeoutSeconds: 60 }, async (request) 
         );
     }
 
-    // #539 & M-07: Store full snapshot only up to 100 vacancies (plus linkedVacancyIds) to stay well under Firestore's 1 MiB doc limit
+    // #539, M-07 & F-05: Re-check employees, submissions, referral_invites, and vacancies inside the transaction
     const sitesRef = db.collection('settings').doc('sites');
-    const vacSnap = await db.collection('vacancies').where('siteId', '==', siteId).get();
-    const linkedVacancyIds = vacSnap.docs.map(d => d.id);
-    const linkedVacancies = vacSnap.docs.length <= 100
-        ? vacSnap.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }))
-        : vacSnap.docs.slice(0, 100).map(docSnap => ({ id: docSnap.id, status: docSnap.data()?.status || 'Open' }));
     const nowIso = new Date().toISOString();
     const expiryIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
     let resolvedSiteName = siteName || siteId;
+    let txVacDocs = [];
 
     await db.runTransaction(async (tx) => {
-        // MED-06: Re-check active employees and pending submissions inside the transaction to close concurrent assign/submit race
         const [
             sitesSnap,
             txEmpBySiteId,
             txEmpByCurrentSiteId,
             txEmpByAssignedSiteIds,
-            txSubSnap
+            txSubSnap,
+            txInviteSnap,
+            txVacSnap
         ] = await Promise.all([
             tx.get(sitesRef),
             tx.get(db.collection('employees').where('siteId', '==', siteId)),
             tx.get(db.collection('employees').where('currentSiteId', '==', siteId)),
             tx.get(db.collection('employees').where('assignedSiteIds', 'array-contains', siteId)),
-            tx.get(db.collection('onboarding_submissions').where('siteId', '==', siteId))
+            tx.get(db.collection('onboarding_submissions').where('siteId', '==', siteId)),
+            tx.get(db.collection('referral_invites').where('siteId', '==', siteId).where('status', '==', 'Active')),
+            tx.get(db.collection('vacancies').where('siteId', '==', siteId))
         ]);
         const txActiveEmps = new Set();
         [...txEmpBySiteId.docs, ...txEmpByCurrentSiteId.docs, ...txEmpByAssignedSiteIds.docs].forEach(d => {
@@ -150,6 +149,18 @@ exports.deleteSiteServer = secureOnCall({ timeoutSeconds: 60 }, async (request) 
             throw new functions.https.HttpsError(
                 'failed-precondition',
                 `Cannot delete "${siteName || siteId}". It still has ${txActiveEmps.size} active employee(s) assigned.`
+            );
+        }
+        const txTrulyActiveInvites = txInviteSnap.docs.filter(d => {
+            const inv = d.data();
+            const isCalendarExpired = inv.expiresAt ? new Date(inv.expiresAt).getTime() < Date.now() : false;
+            const isSingleUseConsumed = inv.isReusable === false && (inv.joined || 0) >= 1;
+            return !isCalendarExpired && !isSingleUseConsumed;
+        });
+        if (txTrulyActiveInvites.length > 0) {
+            throw new functions.https.HttpsError(
+                'failed-precondition',
+                `Cannot delete "${siteName || siteId}" because it is linked to ${txTrulyActiveInvites.length} active referral invite link(s). Revoke these invites first.`
             );
         }
         const txPendingSubs = txSubSnap.docs.filter(d => {
@@ -172,6 +183,12 @@ exports.deleteSiteServer = secureOnCall({ timeoutSeconds: 60 }, async (request) 
         const updatedSites = siteList.filter(s => s && s.id !== siteId);
         tx.update(sitesRef, { sites: updatedSites });
 
+        txVacDocs = txVacSnap.docs;
+        const linkedVacancyIds = txVacDocs.map(d => d.id);
+        const linkedVacancies = txVacDocs.length <= 100
+            ? txVacDocs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }))
+            : txVacDocs.slice(0, 100).map(docSnap => ({ id: docSnap.id, status: docSnap.data()?.status || 'Open' }));
+
         // Move to Recycle Bin (UDF13-03 schema aligned)
         const binRef = db.collection('recycle_bin').doc();
         tx.set(binRef, {
@@ -185,7 +202,7 @@ exports.deleteSiteServer = secureOnCall({ timeoutSeconds: 60 }, async (request) 
             metadata: {
                 linkedVacancies,
                 linkedVacancyIds: linkedVacancyIds.slice(0, 500),
-                linkedVacancyCount: vacSnap.docs.length
+                linkedVacancyCount: txVacDocs.length
             },
             deletedAt: nowIso,
             deletedBy: request.auth.uid,
@@ -212,9 +229,9 @@ exports.deleteSiteServer = secureOnCall({ timeoutSeconds: 60 }, async (request) 
         });
     });
 
-    for (let i = 0; i < vacSnap.docs.length; i += 400) {
+    for (let i = 0; i < txVacDocs.length; i += 400) {
         const vacBatch = db.batch();
-        vacSnap.docs.slice(i, i + 400).forEach(docSnap => {
+        txVacDocs.slice(i, i + 400).forEach(docSnap => {
             vacBatch.update(docSnap.ref, {
                 status: 'Closed',
                 isDeleted: true,

@@ -388,10 +388,9 @@ service cloud.firestore {
       allow delete: if (isPortalWritable() || isSuperAdmin()) && (
         isSuperAdmin() ||
         ((canAdminManageEmployees() || hasPermission('DELETE_SUBMISSION')) &&
-         (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || (
-           canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))) &&
-           canStaffViewSite(request.resource.data.get('siteId', request.resource.data.get('currentSiteId', '')))
-         ))) ||
+         (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') ||
+           canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', '')))
+         )) ||
         (isAuthenticated() && (
           resource.data.ownerUid == request.auth.uid || 
           (request.auth.token.get('email_verified', false) == true && resource.data.get('ownerEmail', '') != '' && resource.data.ownerEmail == request.auth.token.get('email', '')) ||
@@ -718,14 +717,19 @@ service cloud.firestore {
             request.resource.data.get('employeeId', '') == resource.data.get('employeeId', '') &&
             (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['aadhaarDocPath']) ||
              request.resource.data.get('aadhaarDocPath', '') == '' ||
-             (resource.data.get('employeeId', '') != '' &&
-              request.resource.data.get('aadhaarDocPath', '').matches('^(employees/' + resource.data.get('employeeId', '') + '/|onboarding/).+$') &&
-              !request.resource.data.get('aadhaarDocPath', '').matches('.*\\.\\..*'))) &&
+             (!request.resource.data.get('aadhaarDocPath', '').matches('.*\\.\\..*') && (
+               (resource.data.get('employeeId', '') != '' && request.resource.data.get('aadhaarDocPath', '').matches('^(employees|onboarding)/' + resource.data.get('employeeId', '') + '/.+$')) ||
+               (resource.data.get('submissionId', '') != '' && request.resource.data.get('aadhaarDocPath', '').matches('^onboarding/' + resource.data.get('submissionId', '') + '/.+$')) ||
+               (resource.data.get('portalId', '') != '' && request.resource.data.get('aadhaarDocPath', '').matches('^onboarding/' + resource.data.get('portalId', '') + '/.+$'))
+             ))) &&
             (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['photoUrl']) ||
              request.resource.data.get('photoUrl', '') == '' ||
-             (resource.data.get('employeeId', '') != '' &&
-              request.resource.data.get('photoUrl', '').matches('^(employees/' + resource.data.get('employeeId', '') + '/|onboarding/|https://).+$') &&
-              !request.resource.data.get('photoUrl', '').matches('.*\\.\\..*')))
+             (!request.resource.data.get('photoUrl', '').matches('.*\\.\\..*') && (
+               request.resource.data.get('photoUrl', '').matches('^https://.+$') ||
+               (resource.data.get('employeeId', '') != '' && request.resource.data.get('photoUrl', '').matches('^(employees|onboarding)/' + resource.data.get('employeeId', '') + '/.+$')) ||
+               (resource.data.get('submissionId', '') != '' && request.resource.data.get('photoUrl', '').matches('^onboarding/' + resource.data.get('submissionId', '') + '/.+$')) ||
+               (resource.data.get('portalId', '') != '' && request.resource.data.get('photoUrl', '').matches('^onboarding/' + resource.data.get('portalId', '') + '/.+$'))
+             )))
           ) || (
             hasPermission('BGV_VENDOR') && (
               (resource.data.get('vendorId', '') != '' && resource.data.get('vendorId', '') == request.auth.uid) ||
@@ -776,7 +780,11 @@ service cloud.firestore {
 
     // ─── Referral Invites ───────────────────────────────────────────────────
     match /referral_invites/{id} {
-      allow get: if true; // Publicly readable for validation/checks on form load
+      // F-11: Public /join validation routed through rate-limited getPublicReferralInviteServer (no raw doc metadata leak)
+      allow get: if isSuperAdmin() ||
+                    (isAuthenticated() && resource.data.createdBy == request.auth.uid) ||
+                    ((hasPermission('INVITES_VIEW_ALL') || hasPermission('INVITES_MANAGE')) &&
+                     (hasPermission('INVITES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', ''))));
       // #492 & #575: Enforce creator UID binding and strict field allowlist on create/update
       // (Cross-site referral creation/editing is intentionally kept allowed per portal workflow)
       allow create: if (isPortalWritable() || isSuperAdmin()) && (

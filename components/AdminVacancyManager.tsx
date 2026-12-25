@@ -304,7 +304,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
         if (confirm(`Are you sure you want to delete vacancy "${vacToDelete.title}"?`)) {
             setDeletingVacancyId(id);
             try {
-                const { moveToRecycleBin } = await import('../src/services/recycleBinService');
+                const { moveToRecycleBin, rollbackRecycleBinArchive } = await import('../src/services/recycleBinService');
                 const { showUndoToast } = await import('../src/utils/undoToast');
                 const adminUid = (user as any)?.uid || user?.id || 'admin';
                 const adminName = (user as any)?.displayName || user?.name || user?.email || 'Admin';
@@ -321,11 +321,9 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                 try {
                     await deleteVacancy(id, adminUid, adminName);
                 } catch (delErr) {
-                    // H-26: Roll back Recycle Bin entry if deleting the live vacancy fails
+                    // H-26 & F-03: Roll back via server callable matching archive permissions
                     try {
-                        const { deleteDoc, doc } = await import('firebase/firestore');
-                        const { db } = await import('../src/firebase/config');
-                        await deleteDoc(doc(db, 'recycle_bin', binId));
+                        await rollbackRecycleBinArchive(binId);
                     } catch {}
                     throw delErr;
                 }

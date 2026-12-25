@@ -30,7 +30,7 @@ import { saveAllSites, updateSiteDetails } from '../src/services/siteService';
 import { useData } from '../src/contexts/DataContext';
 import { useAuth } from '../src/context/AuthContext';
 import { defaultFormSections } from '../src/constants/defaults';
-import { moveToRecycleBin, restoreFromRecycleBin } from '../src/services/recycleBinService';
+import { moveToRecycleBin, restoreFromRecycleBin, rollbackRecycleBinArchive } from '../src/services/recycleBinService';
 import { showUndoToast } from '../src/utils/undoToast';
 
 const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites, setSites, submittedForms, staffUsers, roles, onNotify, userRole, isSuperAdmin, portalConfig, setPortalConfig, allowedSiteIds, logAction }) => {
@@ -254,8 +254,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
         await setPortalConfig(prev => ({ ...prev, designations: updatedList }));
       } catch (saveErr) {
         try {
-          const { deleteDoc, doc } = await import('firebase/firestore');
-          await deleteDoc(doc(db, 'recycle_bin', binId));
+          await rollbackRecycleBinArchive(binId);
         } catch {}
         throw saveErr;
       }

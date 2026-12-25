@@ -13,10 +13,9 @@ import { createStaffUser, deleteStaffUser, setStaffUserStatus, resetStaffUserPas
 import { auth } from '../src/firebase/config';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { db } from '../src/firebase/config';
-import { collection, getDocs, getCountFromServer, query, where, limit, doc, getDoc, updateDoc, deleteDoc, writeBatch, runTransaction } from 'firebase/firestore';
-import { SETTINGS_COLLECTION } from '../src/services/adminService';
+import { collection, getDocs, getCountFromServer, query, where, limit, writeBatch } from 'firebase/firestore';
 import { getSites } from '../src/services/siteService';
-import { moveToRecycleBin } from '../src/services/recycleBinService';
+import { moveToRecycleBin, rollbackRecycleBinArchive } from '../src/services/recycleBinService';
 import { showUndoToast } from '../src/utils/undoToast';
 
 interface AdminStaffManagementPageProps {
@@ -759,8 +758,11 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
           }
         }
 
-        // H-30: Abort finalizing deletion when linked record cleanup fails instead of continuing silently
+        // H-30 & F-03: Abort finalizing deletion and roll back archive when linked record cleanup fails
         if (cleanupErrors.length > 0) {
+          if (binId) {
+            try { await rollbackRecycleBinArchive(binId); } catch {}
+          }
           onNotify(`Staff deletion aborted: failed to clean up ${cleanupErrors.join(' and ')}. Please retry.`, 'error');
           return;
         }

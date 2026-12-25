@@ -1,12 +1,9 @@
 import { 
-  collection, doc, getDoc, getDocs, setDoc, deleteDoc, 
-  updateDoc, query, orderBy, onSnapshot, serverTimestamp, where, limit, startAfter, documentId 
+  collection, doc, getDoc, getDocs, deleteDoc, 
+  query, orderBy, onSnapshot, where, limit, startAfter, documentId 
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
-import { db, auth, functions } from '../firebase/config';
-import { SETTINGS_COLLECTION } from './adminService';
-import { Site } from '../../types';
-import { resolveEmployeeDoc } from './employeeService';
+import { db, functions } from '../firebase/config';
 import { invalidateConfigCache } from './configCache';
 
 export type RecycleBinItemType = 'SITE' | 'STAFF' | 'EMPLOYEE' | 'SUBMISSION' | 'INVITE' | 'ROLE' | 'VACANCY' | 'DESIGNATION';
@@ -27,7 +24,6 @@ export interface RecycleBinItem {
 }
 
 const RECYCLE_BIN_COLLECTION = 'recycle_bin';
-const RETENTION_DAYS = 30;
 
 /**
  * Move any portal item to the universal Recycle Bin via server-authoritative Cloud Function (CRIT-02).
@@ -58,58 +54,13 @@ export async function moveToRecycleBin(params: {
   return res.data.id;
 }
 
-async function syncRestoredStaffSitesLocal(
-  staffId: string,
-  savedSiteIds: string[],
-  shouldRestoreLinks: boolean
-): Promise<string[]> {
-  const targetIds = new Set((Array.isArray(savedSiteIds) ? savedSiteIds : []).filter(Boolean));
-  const sitesDocRef = doc(db, SETTINGS_COLLECTION, 'sites');
-  const sitesSnap = await getDoc(sitesDocRef);
-  if (!sitesSnap.exists()) {
-    return shouldRestoreLinks ? Array.from(targetIds) : [];
-  }
-
-  const currentSites: Site[] = sitesSnap.data().sites || [];
-  let modified = false;
-  const validSiteIds: string[] = [];
-
-  const updatedSites = currentSites.map((s) => {
-    if (!s || !s.id) return s;
-    let supervisorIds = Array.isArray(s.supervisorIds)
-      ? s.supervisorIds.filter(Boolean)
-      : (s.supervisorId ? [s.supervisorId] : []);
-    let supervisorId = s.supervisorId || '';
-
-    if (shouldRestoreLinks && targetIds.has(s.id)) {
-      validSiteIds.push(s.id);
-      if (!supervisorIds.includes(staffId)) {
-        supervisorIds = [...supervisorIds, staffId];
-        modified = true;
-      }
-      if (!supervisorId) {
-        supervisorId = staffId;
-        modified = true;
-      }
-      return { ...s, supervisorId, supervisorIds };
-    }
-
-    if (!shouldRestoreLinks && (supervisorId === staffId || supervisorIds.includes(staffId))) {
-      supervisorIds = supervisorIds.filter((id) => id !== staffId);
-      if (supervisorId === staffId) {
-        supervisorId = supervisorIds[0] || '';
-      }
-      modified = true;
-      return { ...s, supervisorId, supervisorIds };
-    }
-
-    return s;
-  });
-
-  if (modified) {
-    await updateDoc(sitesDocRef, { sites: updatedSites });
-  }
-  return shouldRestoreLinks ? validSiteIds : [];
+/**
+ * F-03: Roll back a Recycle Bin archive created during a failed delete/cleanup.
+ */
+export async function rollbackRecycleBinArchive(recycleBinItemId: string): Promise<void> {
+  if (!recycleBinItemId) return;
+  const fn = httpsCallable<{ recycleBinItemId: string }, { success: boolean }>(functions, 'rollbackRecycleBinArchiveServer');
+  await fn({ recycleBinItemId });
 }
 
 /**

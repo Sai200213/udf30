@@ -9121,21 +9121,29 @@ async function syncRecordToDriveAndSheetsCore(recordId, explicitType) {
 
     const targetDocRef = targetSnap.ref;
     const recordData = targetSnap.data() || {};
-    if (recordData.driveBackupStatus === 'in_progress') {
-        const startedMs = recordData.driveBackupStartedAt ? Date.parse(recordData.driveBackupStartedAt) : 0;
-        const STALE_IN_PROGRESS_MS = 10 * 60 * 1000; // 10 minutes TTL (UDF-AUD-85)
-        if (startedMs && (Date.now() - startedMs) < STALE_IN_PROGRESS_MS) {
-            console.log(`[CLOUD-7] Drive backup already in progress for ${recordId}, skipping duplicate invocation.`);
-            return { success: true, status: 'already_in_progress' };
-        }
-        console.warn(`[CLOUD-7] Stale driveBackupStatus='in_progress' exceeded 10m TTL for ${recordId}, reclaiming lock.`);
-    }
+    const STALE_IN_PROGRESS_MS = 10 * 60 * 1000; // 10 minutes TTL (UDF-AUD-85)
 
-    // Mark in progress atomically to block concurrent duplicate executions
-    await targetDocRef.update({
-        driveBackupStatus: 'in_progress',
-        driveBackupStartedAt: new Date().toISOString()
+    // F-07: Atomically check and claim driveBackupStatus='in_progress' inside a transaction
+    const lockClaimed = await db.runTransaction(async (tx) => {
+        const freshSnap = await tx.get(targetDocRef);
+        const freshData = freshSnap.exists ? (freshSnap.data() || {}) : {};
+        if (freshData.driveBackupStatus === 'in_progress') {
+            const startedMs = freshData.driveBackupStartedAt ? Date.parse(freshData.driveBackupStartedAt) : 0;
+            if (startedMs && (Date.now() - startedMs) < STALE_IN_PROGRESS_MS) {
+                return false;
+            }
+            console.warn(`[CLOUD-7] Stale driveBackupStatus='in_progress' exceeded 10m TTL for ${recordId}, reclaiming lock.`);
+        }
+        tx.update(targetDocRef, {
+            driveBackupStatus: 'in_progress',
+            driveBackupStartedAt: new Date().toISOString()
+        });
+        return true;
     });
+    if (!lockClaimed) {
+        console.log(`[CLOUD-7] Drive backup already in progress for ${recordId}, skipping duplicate invocation.`);
+        return { success: true, status: 'already_in_progress' };
+    }
 
     try {
         const applicantName = recordData.applicantName || recordData.name || (recordData.profileData && recordData.profileData.personalDetails && recordData.profileData.personalDetails.fullName) || 'Candidate';
@@ -9161,9 +9169,11 @@ async function syncRecordToDriveAndSheetsCore(recordId, explicitType) {
             if (parts[0] !== 'onboarding' && parts[0] !== 'employees') return false;
             return allowedOwnerIds.has(parts[1]);
         };
+        const isSafeObjKey = (k) => k !== '__proto__' && k !== 'constructor' && k !== 'prototype';
         const extractPaths = (obj, prefix = '') => {
             if (!obj || typeof obj !== 'object') return;
             for (const key of Object.keys(obj)) {
+                if (!isSafeObjKey(key)) continue;
                 const val = obj[key];
                 if (typeof val === 'string' && isSafeSyncPath(val)) {
                     storagePaths.push({ field: prefix ? `${prefix}.${key}` : key, path: val.trim() });
@@ -9231,21 +9241,23 @@ async function syncRecordToDriveAndSheetsCore(recordId, explicitType) {
                     uploadedCount++;
                     uploadedDriveUrls[item.field] = driveRes.url;
 
-                    // Update field in updatedFormData
+                    // Update field in updatedFormData (F-12: prototype-key guard)
                     const fieldParts = item.field.split('.');
-                    let curr = updatedFormData;
-                    for (let i = 0; i < fieldParts.length - 1; i++) {
-                        if (!curr[fieldParts[i]]) curr[fieldParts[i]] = {};
-                        curr = curr[fieldParts[i]];
-                    }
-                    const lastKey = fieldParts[fieldParts.length - 1];
-                    if (curr[lastKey] && typeof curr[lastKey] === 'object') {
-                        curr[lastKey].driveUrl = driveRes.url;
-                    } else {
-                        curr[lastKey] = {
-                            storagePath: item.path,
-                            driveUrl: driveRes.url
-                        };
+                    if (fieldParts.every(isSafeObjKey)) {
+                        let curr = updatedFormData;
+                        for (let i = 0; i < fieldParts.length - 1; i++) {
+                            if (!curr[fieldParts[i]]) curr[fieldParts[i]] = {};
+                            curr = curr[fieldParts[i]];
+                        }
+                        const lastKey = fieldParts[fieldParts.length - 1];
+                        if (curr[lastKey] && typeof curr[lastKey] === 'object') {
+                            curr[lastKey].driveUrl = driveRes.url;
+                        } else {
+                            curr[lastKey] = {
+                                storagePath: item.path,
+                                driveUrl: driveRes.url
+                            };
+                        }
                     }
                 }
             } catch (fileErr) {
@@ -9266,6 +9278,7 @@ async function syncRecordToDriveAndSheetsCore(recordId, explicitType) {
             const copy = (baseObj && typeof baseObj === 'object') ? JSON.parse(JSON.stringify(baseObj)) : {};
             for (const [fieldPath, driveUrl] of driveUrlEntries) {
                 const parts = fieldPath.split('.');
+                if (!parts.every(isSafeObjKey)) continue;
                 let curr = copy;
                 for (let i = 0; i < parts.length - 1; i++) {
                     if (!curr[parts[i]] || typeof curr[parts[i]] !== 'object') curr[parts[i]] = {};
@@ -10222,8 +10235,8 @@ exports.archiveToRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (
     if (normalizedType === 'DESIGNATION' && !isSuperAdmin && !permissions.includes('MANAGE_SYSTEM')) {
         throw new functions.https.HttpsError('permission-denied', 'Missing permission MANAGE_SYSTEM to archive designations.');
     }
-    if (normalizedType === 'SITE' && !isSuperAdmin && !permissions.includes('SITES_MANAGE') && !permissions.includes('MANAGE_SITES')) {
-        throw new functions.https.HttpsError('permission-denied', 'Missing permission to archive sites.');
+    if (normalizedType === 'SITE' && !isSuperAdmin && !permissions.includes('SITES_DELETE')) {
+        throw new functions.https.HttpsError('permission-denied', 'Missing permission SITES_DELETE to archive sites.');
     }
     if (normalizedType === 'VACANCY' && !isSuperAdmin && !permissions.includes('VACANCIES_MANAGE')) {
         throw new functions.https.HttpsError('permission-denied', 'Missing permission VACANCIES_MANAGE to archive vacancies.');
@@ -10267,7 +10280,16 @@ exports.archiveToRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (
             archiveName = siteDoc.name || archiveName;
             const vacSnap = await db.collection('vacancies').where('siteId', '==', cleanOriginalId).get();
             if (!vacSnap.empty) {
-                metadata = { linkedVacancies: vacSnap.docs.map(d => ({ id: d.id, ...d.data() })) };
+                // F-04: Cap full vacancy snapshots at 100 docs to stay below Firestore's 1 MiB limit
+                const linkedVacancyIds = vacSnap.docs.map(d => d.id);
+                const linkedVacancies = vacSnap.docs.length <= 100
+                    ? vacSnap.docs.map(d => ({ id: d.id, ...d.data() }))
+                    : vacSnap.docs.slice(0, 100).map(d => ({ id: d.id, status: d.data()?.status || 'Open' }));
+                metadata = {
+                    linkedVacancies,
+                    linkedVacancyIds: linkedVacancyIds.slice(0, 500),
+                    linkedVacancyCount: vacSnap.docs.length
+                };
             }
             break;
         }
@@ -10416,6 +10438,90 @@ exports.archiveToRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (
 });
 
 /**
+ * F-03: Roll back a newly-created Recycle Bin archive if the subsequent delete/cleanup fails.
+ * Restricted to the archiver (matching per-type archive permission) or SuperAdmin.
+ */
+exports.rollbackRecycleBinArchiveServer = secureOnCall({ timeoutSeconds: 30 }, async (request) => {
+    if (!request.auth) {
+        throw new functions.https.HttpsError('unauthenticated', 'Must be authenticated to roll back archives.');
+    }
+    const db = admin.firestore();
+    const authz = await resolveStaffAuthz(db, request.auth.uid, request.auth.token || {}, { includeSupervisorSites: true });
+    if (!authz.isActiveStaff) {
+        throw new functions.https.HttpsError('permission-denied', 'Your staff account is inactive or disabled.');
+    }
+    const { recycleBinItemId } = request.data || {};
+    if (!recycleBinItemId || typeof recycleBinItemId !== 'string' || recycleBinItemId.includes('/') || recycleBinItemId.includes('..')) {
+        throw new functions.https.HttpsError('invalid-argument', 'Valid recycleBinItemId is required.');
+    }
+    const binRef = db.collection('recycle_bin').doc(recycleBinItemId);
+    const binSnap = await binRef.get();
+    if (!binSnap.exists) return { success: true, alreadyRemoved: true };
+    const binData = binSnap.data() || {};
+    const normalizedType = String(binData.itemType || '').toUpperCase();
+    const perms = authz.permissions;
+    const isOwner = binData.deletedByUid === request.auth.uid;
+    if (!authz.isSuperAdmin && !isOwner) {
+        throw new functions.https.HttpsError('permission-denied', 'Only the archiver or SuperAdmin can roll back this archive.');
+    }
+    if (!authz.isSuperAdmin) {
+        const permOk =
+            (normalizedType === 'VACANCY' && perms.includes('VACANCIES_MANAGE')) ||
+            (normalizedType === 'DESIGNATION' && perms.includes('MANAGE_SYSTEM')) ||
+            (normalizedType === 'SITE' && perms.includes('SITES_DELETE')) ||
+            (normalizedType === 'INVITE' && (perms.includes('INVITES_DELETE') || perms.includes('INVITES_MANAGE'))) ||
+            (normalizedType === 'SUBMISSION' && perms.includes('DELETE_SUBMISSION')) ||
+            (normalizedType === 'EMPLOYEE' && perms.includes('DELETE_EMPLOYEE'));
+        if (!permOk) {
+            throw new functions.https.HttpsError('permission-denied', `Missing permission to roll back ${normalizedType} archive.`);
+        }
+    }
+    await binRef.delete();
+    return { success: true };
+});
+
+/**
+ * F-11: Public, rate-limited referral invite lookup for /join (returns only non-PII fields needed by the form).
+ */
+exports.getPublicReferralInviteServer = secureOnCall({ timeoutSeconds: 30 }, async (request) => {
+    const { refId } = request.data || {};
+    if (!refId || typeof refId !== 'string') {
+        throw new functions.https.HttpsError('invalid-argument', 'refId is required.');
+    }
+    const cleanRefId = refId.trim();
+    if (!cleanRefId || cleanRefId.includes('/') || cleanRefId.includes('..') || cleanRefId.length > 150) {
+        throw new functions.https.HttpsError('invalid-argument', 'Invalid referral invite ID.');
+    }
+    const db = admin.firestore();
+    const rl = await checkDistributedRateLimit(db, `invite_get_${resolveClientIp(request)}`, 30, 60 * 1000);
+    if (!rl.allowed) {
+        throw new functions.https.HttpsError('resource-exhausted', 'Too many requests. Please wait a minute and try again.');
+    }
+    const snap = await db.collection('referral_invites').doc(cleanRefId).get();
+    if (!snap.exists) {
+        return { invite: null };
+    }
+    const d = snap.data() || {};
+    return {
+        invite: {
+            id: snap.id,
+            status: d.status || null,
+            expiresAt: d.expiresAt || null,
+            isReusable: d.isReusable !== undefined ? Boolean(d.isReusable) : true,
+            joined: Number(d.joined || 0),
+            siteId: d.siteId || '',
+            siteName: d.siteName || '',
+            designation: d.designation || '',
+            prefillFields: (d.prefillFields && typeof d.prefillFields === 'object') ? d.prefillFields : {},
+            lockPrefilledFields: Boolean(d.lockPrefilledFields),
+            lockedPhoneNumber: d.lockedPhoneNumber || null,
+            phoneNumberLock: Boolean(d.phoneNumberLock),
+            createdByName: d.createdByName || ''
+        }
+    };
+});
+
+/**
  * 2. restoreRecycleBinServer
  * Server-enforced restoration of items from Recycle Bin with validation and sanitization.
  */
@@ -10459,7 +10565,7 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
     const { itemType, originalId, data, metadata } = binItem;
     const normalizedType = String(itemType || '').toUpperCase();
     const cleanOriginalId = String(originalId || '').trim();
-    if (!cleanOriginalId || cleanOriginalId.includes('/') || cleanOriginalId.includes('..')) {
+    if (!cleanOriginalId || (normalizedType !== 'DESIGNATION' && (cleanOriginalId.includes('/') || cleanOriginalId.includes('..')))) {
         throw new functions.https.HttpsError('invalid-argument', 'Invalid recycle bin target identifier.');
     }
 
@@ -10481,10 +10587,10 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
     }
 
     // Site-scoping authorization for non-SuperAdmins across EMPLOYEE, SUBMISSION, SITE, VACANCY, and INVITE (#494: per-type global scope)
+    const validatedItemSiteId = normalizedType === 'SITE'
+        ? (originalId || data?.id || binItem.siteId || '')
+        : (data?.currentSiteId || data?.siteId || metadata?.siteId || binItem.siteId || '');
     if (!isSuperAdmin && ['EMPLOYEE', 'SUBMISSION', 'SITE', 'VACANCY', 'INVITE'].includes(normalizedType)) {
-        const itemSiteId = normalizedType === 'SITE'
-            ? (originalId || data?.id || binItem.siteId || '')
-            : (data?.currentSiteId || data?.siteId || metadata?.siteId || binItem.siteId || '');
         const hasGlobalScope =
             (normalizedType === 'EMPLOYEE' && permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL')) ||
             (normalizedType === 'SUBMISSION' && permissions.includes('SUBMISSIONS_VIEW_SCOPE_ALL')) ||
@@ -10493,8 +10599,8 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
             (normalizedType === 'INVITE' && permissions.includes('INVITES_VIEW_SCOPE_ALL'));
 
         if (!hasGlobalScope) {
-            if (!itemSiteId || !authz.sitesManaged.includes(itemSiteId)) {
-                throw new functions.https.HttpsError('permission-denied', `You do not have management authority to restore ${normalizedType} records for site "${itemSiteId || 'Unassigned'}".`);
+            if (!validatedItemSiteId || !authz.sitesManaged.includes(validatedItemSiteId)) {
+                throw new functions.https.HttpsError('permission-denied', `You do not have management authority to restore ${normalizedType} records for site "${validatedItemSiteId || 'Unassigned'}".`);
             }
         }
     }
@@ -10618,6 +10724,7 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
             await empRef.set({
                 ...sanitizeRestoredData(data, protectedEmpKeys),
                 id: originalId,
+                ...(!liveEmp && validatedItemSiteId ? { siteId: validatedItemSiteId, currentSiteId: validatedItemSiteId } : {}),
                 isActive: !wasRelieved,
                 status: wasRelieved ? 'Relieved' : 'Active',
                 isRelieved: wasRelieved,
@@ -10669,6 +10776,7 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
             await subRef.set({
                 ...sanitizeRestoredData(data, protectedSubKeys),
                 id: originalId,
+                ...(!liveSub && validatedItemSiteId ? { siteId: validatedItemSiteId } : {}),
                 status: restoredStatus,
                 isDeleted: false,
                 deletedAt: null,

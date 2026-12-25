@@ -5251,21 +5251,19 @@ export const deleteCorrectionRequest = async (
     await logSystemAction('DELETE', 'EMPLOYEES', `Deleted data correction request ${requestId} for ${targetType} ${targetId}`);
 };
 
-// --- Referral Invite Helpers ---
+// --- Referral Invite Helpers (F-11: route public lookup through sanitized rate-limited callable) ---
 export const getReferralInvite = async (refId: string, retries = 2): Promise<ReferralInvite | null> => {
-    const docRef = doc(db, 'referral_invites', refId);
+    const cleanRefId = (refId || '').trim();
+    if (!cleanRefId) return null;
+    const fetchFn = httpsCallable<{ refId: string }, { invite: ReferralInvite | null }>(functions, 'getPublicReferralInviteServer');
     for (let attempt = 0; attempt <= retries; attempt++) {
         try {
-            const snap = await getDoc(docRef);
-            if (snap.exists()) {
-                return { id: snap.id, ...snap.data() } as ReferralInvite;
-            }
-            return null;
+            const res = await fetchFn({ refId: cleanRefId });
+            return res.data?.invite || null;
         } catch (err: any) {
             const errMsg = String(err?.message || '').toLowerCase();
-            const isOfflineOrTimeout = errMsg.includes('offline') || err?.code === 'unavailable' || err?.code === 'deadline-exceeded';
+            const isOfflineOrTimeout = errMsg.includes('offline') || errMsg.includes('network') || err?.code === 'functions/unavailable' || err?.code === 'functions/deadline-exceeded';
             if (attempt < retries && isOfflineOrTimeout) {
-                // Short exponential backoff to allow WebChannel socket negotiation to complete
                 await new Promise(r => setTimeout(r, 1200 * (attempt + 1)));
                 continue;
             }

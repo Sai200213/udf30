@@ -584,8 +584,10 @@ const App: React.FC = () => {
     if (authUser?.type !== UserType.ADMIN) throw new Error('Admin access required.');
     const currentPolicy = leavePolicyRef.current ?? defaultLeavePolicy;
     const updatedPolicy = typeof newPol === 'function' ? newPol(currentPolicy) : newPol;
-    leavePolicyRef.current = updatedPolicy;
+    // F-08: Persist first, then sync ref and React state so failed writes never poison local state
     await updateLeavePolicy(updatedPolicy);
+    leavePolicyRef.current = updatedPolicy;
+    setLeavePolicy(updatedPolicy);
     logSystemAction('UPDATE', 'SYSTEM', `Updated leave policy quotas.`);
     // M-33: Keep remaining days aligned when leave quotas change or new types are added
     setLeaveBalances(prevBalances => prevBalances.map(empBalance => {
