@@ -277,6 +277,12 @@ function stripUndefinedFields<T>(value: T): T {
 }
 
 export const updateStaffUsers = async (users: any[]) => {
+    // Phase 1 (#3): Direct staff_accounts writes are SuperAdmin-only bootstrap; fail fast otherwise.
+    const { auth } = await import('../firebase/config');
+    const tokenRes = await auth.currentUser?.getIdTokenResult();
+    if (tokenRes?.claims?.isSuperAdmin !== true) {
+        throw new Error('Staff account updates must be performed via server functions (SuperAdmin only for initial seeding).');
+    }
     // Use writeBatch for atomicity and speed (up to 500 ops per batch)
     const BATCH_LIMIT = 490;
     const validUsers = users.filter(u => u.id);

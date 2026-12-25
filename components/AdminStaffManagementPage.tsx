@@ -366,6 +366,18 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
   // Save Edit (server-enforced allowlist + Auth email sync + atomic settings/sites transaction — UDF-AUD-127, 292, 293)
   const saveStaffEdit = async () => {
     if (editingStaff) {
+      const targetIsSuper = editingStaff.roleId === 'role-super-admin' || staffUsers.find(s => s.id === editingStaff.id)?.roleId === 'role-super-admin';
+      if (targetIsSuper && !canSuperAdmin) {
+        onNotify("Only Super Admins can edit Super Admin accounts.", "error");
+        return;
+      }
+      const trimmedName = (editingStaff.name || '').trim();
+      const trimmedUsername = (editingStaff.username || '').trim();
+      const trimmedEmail = (editingStaff.email || '').trim().toLowerCase();
+      if (!trimmedName || !trimmedUsername) {
+        onNotify("Name and username cannot be empty.", "error");
+        return;
+      }
       setIsLoading(true);
       try {
         const sitesToSave = editingStaff.sitesManaged || [];
@@ -373,9 +385,9 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
 
         const serverRes = await updateStaffUserServer({
           uid: editingStaff.id,
-          name: editingStaff.name,
-          email: editingStaff.email,
-          username: editingStaff.username,
+          name: trimmedName,
+          email: trimmedEmail,
+          username: trimmedUsername,
           roleId: editingStaff.roleId,
           sitesManaged: sitesToSave,
           allowedPrefillFieldIds: allowedPrefill
@@ -388,15 +400,15 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
 
         setStaffUsers(prev => prev.map(s => s.id === editingStaff.id ? {
           ...s,
-          name: editingStaff.name.trim(),
-          email: editingStaff.email.trim().toLowerCase(),
-          username: editingStaff.username.trim(),
+          name: trimmedName,
+          email: trimmedEmail,
+          username: trimmedUsername,
           roleId: editingStaff.roleId,
           sitesManaged: sitesToSave,
           allowedPrefillFieldIds: allowedPrefill
         } : s));
         onNotify("Staff account and site assignments updated.", 'success');
-        if (logAction) logAction('UPDATE', 'STAFF', `Updated details and sites for staff: ${editingStaff.name}`);
+        if (logAction) logAction('UPDATE', 'STAFF', `Updated details and sites for staff: ${trimmedName}`);
         setIsEditModalOpen(false);
         setEditingStaff(null);
       } catch (err: any) {
@@ -536,6 +548,10 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
   };
 
   const handleExecuteTransfer = async () => {
+    if (!canSuperAdmin) {
+      onNotify("Only Super Admins can transfer staff site assignments.", "error");
+      return;
+    }
     if (!transferSourceStaff || !transferTargetStaffId) {
       onNotify("Please select a target staff member to receive the sites.", "error");
       return;
@@ -577,17 +593,38 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
       let resultingSites: Site[] | null = targetRes?.updatedSites || null;
 
       if (transferMode === 'REPLACE') {
-        const sourceRes = await updateStaffUserServer({
-          uid: transferSourceStaff.id,
-          name: transferSourceStaff.name,
-          email: transferSourceStaff.email,
-          username: transferSourceStaff.username,
-          roleId: transferSourceStaff.roleId,
-          sitesManaged: newSourceSites,
-          allowedPrefillFieldIds: transferSourceStaff.allowedPrefillFieldIds ?? []
-        });
-        if (sourceRes?.updatedSites) {
-          resultingSites = sourceRes.updatedSites;
+        try {
+          const sourceRes = await updateStaffUserServer({
+            uid: transferSourceStaff.id,
+            name: transferSourceStaff.name,
+            email: transferSourceStaff.email,
+            username: transferSourceStaff.username,
+            roleId: transferSourceStaff.roleId,
+            sitesManaged: newSourceSites,
+            allowedPrefillFieldIds: transferSourceStaff.allowedPrefillFieldIds ?? []
+          });
+          if (sourceRes?.updatedSites) {
+            resultingSites = sourceRes.updatedSites;
+          }
+        } catch (sourceErr: any) {
+          // Phase 1 (#6): Roll back target assignment so sites are not duplicated across both staff on partial failure
+          try {
+            const rollbackRes = await updateStaffUserServer({
+              uid: targetStaff.id,
+              name: targetStaff.name,
+              email: targetStaff.email,
+              username: targetStaff.username,
+              roleId: targetStaff.roleId,
+              sitesManaged: currentTargetSites,
+              allowedPrefillFieldIds: targetStaff.allowedPrefillFieldIds ?? []
+            });
+            if (rollbackRes?.updatedSites && setSites) {
+              setSites(rollbackRes.updatedSites);
+            }
+          } catch (rollbackErr) {
+            console.error('Site transfer rollback failed:', rollbackErr);
+          }
+          throw sourceErr;
         }
       }
 
@@ -1121,14 +1158,16 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
                         </button>
 
                         {/* Edit Staff */}
-                        <button
-                          type="button"
-                          onClick={() => handleEditStaff(staff)}
-                          className="p-1.5 rounded text-blue-600 hover:text-blue-800 hover:bg-blue-50 transition-colors"
-                          title="Edit Staff & Sites"
-                        >
-                          <Edit3 size={16} />
-                        </button>
+                        {(canSuperAdmin || staff.roleId !== 'role-super-admin') && (
+                          <button
+                            type="button"
+                            onClick={() => handleEditStaff(staff)}
+                            className="p-1.5 rounded text-blue-600 hover:text-blue-800 hover:bg-blue-50 transition-colors"
+                            title="Edit Staff & Sites"
+                          >
+                            <Edit3 size={16} />
+                          </button>
+                        )}
 
                         {/* Resend Activation */}
                         <button
@@ -1368,11 +1407,16 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
               <Select
                 label="Role"
                 value={editingStaff.roleId}
+                disabled={editingStaff.roleId === 'role-super-admin'}
                 onChange={e => setEditingStaff({ ...editingStaff, roleId: e.target.value })}
               >
-                {roles.filter(r => r.id !== 'role-super-admin' && r.name.toLowerCase() !== 'super admin' && r.name.toLowerCase() !== 'superadmin').map(r => (
-                  <option key={r.id} value={r.id}>{r.name}</option>
-                ))}
+                {editingStaff.roleId === 'role-super-admin' ? (
+                  <option value="role-super-admin">Super Admin (Protected)</option>
+                ) : (
+                  roles.filter(r => r.id !== 'role-super-admin' && r.name.toLowerCase() !== 'super admin' && r.name.toLowerCase() !== 'superadmin').map(r => (
+                    <option key={r.id} value={r.id}>{r.name}</option>
+                  ))
+                )}
               </Select>
             </div>
 

@@ -25,6 +25,8 @@ const EmployeeEngagementHub: React.FC<EmployeeEngagementHubProps> = ({ authUser,
     // Quiz state
     const [quizAnswer, setQuizAnswer] = useState<string | null>(null);
     const [quizSubmitted, setQuizSubmitted] = useState(false);
+    const [quizSubmitting, setQuizSubmitting] = useState(false);
+    const [quizError, setQuizError] = useState<string | null>(null);
     const [quizResult, setQuizResult] = useState<{ isCorrect: boolean; correctAnswer?: string } | null>(null);
     const [quizzes, setQuizzes] = useState<any[]>([]);
     const [activeQuiz, setActiveQuiz] = useState<any | null>(null);
@@ -90,20 +92,29 @@ const EmployeeEngagementHub: React.FC<EmployeeEngagementHubProps> = ({ authUser,
     }, [streak]);
 
     const handleQuizSubmit = async (currentQuizObj: any) => {
-        if (!quizAnswer || quizSubmitted || !userId) return;
-        setQuizSubmitted(true);
+        if (!quizAnswer || quizSubmitted || quizSubmitting || !userId) return;
+        setQuizSubmitting(true);
+        setQuizError(null);
         const today = getLocalDateString();
 
         try {
-            // SEC-17 / UDF-F13 / UDF-F14: Route quiz grading and points strictly through secure server function
+            // SEC-17 / UDF-F13 / UDF-F14 & Phase 7 (#4): Lock quiz only after server confirms success
             const completeQuizFn = httpsCallable<{ selectedAnswer: string; questionId?: string; targetUserId?: string }, { success: boolean; pointsEarned?: number; isCorrect?: boolean; correctAnswer?: string }>(functions, 'completeTrainingQuizServer');
             const res = await completeQuizFn({ selectedAnswer: quizAnswer, questionId: currentQuizObj?.id, targetUserId: userId });
             const isCorrect = Boolean(res.data?.isCorrect);
             const awarded = res.data?.pointsEarned ?? 0;
+            setQuizSubmitted(true);
             setQuizResult({ isCorrect, correctAnswer: res.data?.correctAnswer });
             setStreak(prev => ({ ...(prev || {}), lastQuizDate: today, lastQuizOption: quizAnswer, lastQuizCorrect: isCorrect, points: ((prev as any)?.points || 0) + awarded } as any));
-        } catch (err) {
+        } catch (err: any) {
             console.error("Failed to complete quiz via server:", err);
+            if (err?.code === 'functions/already-exists') {
+                setQuizSubmitted(true);
+            } else {
+                setQuizError('Could not submit your answer. Please check your connection and try again.');
+            }
+        } finally {
+            setQuizSubmitting(false);
         }
     };
 
@@ -358,14 +369,21 @@ const EmployeeEngagementHub: React.FC<EmployeeEngagementHubProps> = ({ authUser,
                                             {currentQuiz.explanation || 'Always follow standard operating procedures and contact your site supervisor immediately.'}
                                         </div>
                                     ) : (
-                                        <button
-                                            type="button"
-                                            disabled={!quizAnswer}
-                                            onClick={() => handleQuizSubmit(currentQuiz)}
-                                            className="w-full bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold py-2.5 rounded-xl text-xs transition-all shadow-xs"
-                                        >
-                                            Submit Answer
-                                        </button>
+                                        <>
+                                            {quizError && (
+                                                <p className="text-[11px] font-semibold text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2 mb-2">
+                                                    {quizError}
+                                                </p>
+                                            )}
+                                            <button
+                                                type="button"
+                                                disabled={!quizAnswer || quizSubmitting}
+                                                onClick={() => handleQuizSubmit(currentQuiz)}
+                                                className="w-full bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold py-2.5 rounded-xl text-xs transition-all shadow-xs"
+                                            >
+                                                {quizSubmitting ? 'Submitting...' : 'Submit Answer'}
+                                            </button>
+                                        </>
                                     )}
                                 </div>
                             </div>

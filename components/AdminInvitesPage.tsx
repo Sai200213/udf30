@@ -198,6 +198,7 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
   const [editPrefillValues, setEditPrefillValues] = useState<Record<string, any>>({});
   const [editLockPrefilled, setEditLockPrefilled] = useState(true);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
 
   // Reusable Link States
   const [isReusable, setIsReusable] = useState(false);
@@ -665,7 +666,7 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
 
   // Generate referral invitation link
   const handleGenerateInvite = async () => {
-    if (!authUser) return;
+    if (!authUser || isGenerating) return;
     if (!isSuperAdmin && !hasPermission(Permission.INVITES_CREATE)) {
       showInviteAlert('You do not have permission to generate referral links.');
       return;
@@ -686,10 +687,14 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
     const targetSite = sites.find(s => s.id === selectedSiteId);
     const siteName = targetSite ? targetSite.name : 'Unknown Site';
 
-    // Calculate expiry with future-date validation (UDF-AUD-291)
+    // Calculate expiry with strict custom future-date validation (UDF-AUD-291 / Phase 6 #4)
     let expiresAt: string | null = null;
     if (!isReusable && hasExpiry) {
-      if (expiryDays === 'custom' && customExpiryDate) {
+      if (expiryDays === 'custom') {
+        if (!customExpiryDate) {
+          showInviteAlert('Please select a custom expiry date in the future.');
+          return;
+        }
         const parsedCustom = new Date(customExpiryDate);
         if (isNaN(parsedCustom.getTime()) || parsedCustom.getTime() <= Date.now()) {
           showInviteAlert('Custom expiry date must be in the future.');
@@ -730,6 +735,7 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
       (newInvite as any).lockedPhoneNumber = lockedPhoneNumber;
     }
 
+    setIsGenerating(true);
     try {
       await setDoc(doc(db, 'referral_invites', inviteId), newInvite);
       const generated: ReferralInvite = { id: inviteId, ...newInvite };
@@ -749,6 +755,8 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
     } catch (err) {
       log.error('Error creating referral invite:', err);
       alert('Failed to generate referral link. Please try again.');
+    } finally {
+      setIsGenerating(false);
     }
   };
 
@@ -807,7 +815,11 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
     }
 
     let expiresAt: string | null = null;
-    if (reactivateExpiryDays === 'custom' && reactivateCustomExpiryDate) {
+    if (reactivateExpiryDays === 'custom') {
+      if (!reactivateCustomExpiryDate) {
+        showInviteAlert('Please select a custom reactivation expiry date in the future.');
+        return;
+      }
       const parsedReactivate = new Date(reactivateCustomExpiryDate);
       if (isNaN(parsedReactivate.getTime()) || parsedReactivate.getTime() <= Date.now()) {
         showInviteAlert('Custom reactivation expiry date must be in the future.');
@@ -906,7 +918,11 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
 
     let expiresAt: string | null = null;
     if (!editIsReusable && editHasExpiry) {
-      if (editExpiryDays === 'custom' && editCustomExpiryDate) {
+      if (editExpiryDays === 'custom') {
+        if (!editCustomExpiryDate) {
+          showInviteAlert('Please select a custom expiry date in the future.');
+          return;
+        }
         const parsedEditDate = new Date(editCustomExpiryDate);
         if (isNaN(parsedEditDate.getTime()) || parsedEditDate.getTime() <= Date.now()) {
           showInviteAlert('Custom expiry date must be in the future.');
@@ -1302,10 +1318,11 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
             <div className="pt-4 flex justify-end">
               <Button
                 onClick={handleGenerateInvite}
+                disabled={isGenerating}
                 variant="primary"
-                className="w-full md:w-auto px-8 py-3 bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-700 hover:to-emerald-800 text-white font-bold uppercase tracking-wider shadow-lg rounded-xl transition-all"
+                className="w-full md:w-auto px-8 py-3 bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-700 hover:to-emerald-800 text-white font-bold uppercase tracking-wider shadow-lg rounded-xl transition-all disabled:opacity-60"
               >
-                <Plus size={18} className="mr-2" /> Generate Invitation Link
+                <Plus size={18} className="mr-2" /> {isGenerating ? 'Generating...' : 'Generate Invitation Link'}
               </Button>
             </div>
           </div>

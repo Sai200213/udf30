@@ -113,6 +113,19 @@ const DocumentUploadWizard: React.FC<DocumentUploadWizardProps> = ({
         }
     };
 
+    // Phase 2 (#11): Evaluate visibilityCondition so hidden mandatory fields never block the wizard
+    const isFieldVisible = (field: FormField): boolean => {
+        if (!field.visibilityCondition || !field.visibilityCondition.fieldId) return true;
+        const { fieldId, operator, value } = field.visibilityCondition;
+        const targetValue = formData[fieldId];
+        if (operator === 'equals') return String(targetValue || '').toLowerCase() === String(value || '').toLowerCase();
+        if (operator === 'not_equals') return String(targetValue || '').toLowerCase() !== String(value || '').toLowerCase();
+        if (operator === 'contains') return String(targetValue || '').toLowerCase().includes(String(value || '').toLowerCase());
+        return true;
+    };
+
+    const hasActiveUploads = Object.values(uploads).some((u: any) => u?.status === 'uploading');
+
     // Pure validity check without mutating state during render
     const isDetailsStepValid = (): boolean => {
         for (const section of formSections) {
@@ -120,7 +133,8 @@ const DocumentUploadWizard: React.FC<DocumentUploadWizardProps> = ({
                 if (
                     field.type === FieldType.FILE_UPLOAD ||
                     field.type === FieldType.HEADER ||
-                    field.type === FieldType.INFO_TEXT
+                    field.type === FieldType.INFO_TEXT ||
+                    !isFieldVisible(field)
                 ) continue;
 
                 const val = formData[field.id];
@@ -142,7 +156,8 @@ const DocumentUploadWizard: React.FC<DocumentUploadWizardProps> = ({
                 if (
                     field.type === FieldType.FILE_UPLOAD ||
                     field.type === FieldType.HEADER ||
-                    field.type === FieldType.INFO_TEXT
+                    field.type === FieldType.INFO_TEXT ||
+                    !isFieldVisible(field)
                 ) return;
 
                 const val = formData[field.id];
@@ -167,8 +182,12 @@ const DocumentUploadWizard: React.FC<DocumentUploadWizardProps> = ({
                 setGlobalError('Please fill out all mandatory profile details before proceeding.');
             }
         } else if (step === 'documents') {
+            if (hasActiveUploads) {
+                setGlobalError('Please wait for your active document upload(s) to finish before proceeding.');
+                return;
+            }
             const unuploadedMandatory = documentFields.some(f => 
-                f.isMandatory && !formData[f.id] && uploads[f.id]?.status !== 'success'
+                isFieldVisible(f) && f.isMandatory && !formData[f.id] && uploads[f.id]?.status !== 'success'
             );
             if (unuploadedMandatory) {
                 setGlobalError('Please upload all mandatory documents before proceeding.');
@@ -188,6 +207,11 @@ const DocumentUploadWizard: React.FC<DocumentUploadWizardProps> = ({
     };
 
     const handleFinish = async () => {
+        if (isFinishing) return;
+        if (hasActiveUploads) {
+            setGlobalError('Please wait for all uploads to finish before completing your profile.');
+            return;
+        }
         setIsFinishing(true);
         setGlobalError(null);
         try {
@@ -199,7 +223,7 @@ const DocumentUploadWizard: React.FC<DocumentUploadWizardProps> = ({
     };
 
     const allDocumentsUploaded = documentFields.every(f =>
-        !f.isMandatory || formData[f.id] || uploads[f.id]?.status === 'success'
+        !isFieldVisible(f) || !f.isMandatory || formData[f.id] || uploads[f.id]?.status === 'success'
     );
 
     return (
@@ -512,7 +536,7 @@ const DocumentUploadWizard: React.FC<DocumentUploadWizardProps> = ({
                         <Button
                             variant="primary"
                             className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-md py-2.5 font-semibold text-xs flex items-center gap-1.5 ml-auto"
-                            disabled={isFinishing}
+                            disabled={isFinishing || hasActiveUploads}
                             onClick={handleFinish}
                         >
                             {isFinishing ? (

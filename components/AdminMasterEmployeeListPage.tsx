@@ -34,7 +34,7 @@ interface AdminMasterEmployeeListPageProps {
   onSoftDelete?: (submissionId: string) => void;
   onRestore?: (submissionId: string) => void;
   onRelieve?: (employeeId: string, relievingDate: string, reason: 'Resignation' | 'Termination' | 'Absconding' | 'ContractEnded' | 'Other') => void;
-  onRejoin?: (employeeId: string, rejoinDate: string, siteId: string, subUnitId: string | undefined, designation: string, newEmployeeId?: string, keepDocuments?: boolean) => void;
+  onRejoin?: (employeeId: string, rejoinDate: string, siteId: string, subUnitId: string | undefined, designation: string, newEmployeeId?: string, keepDocuments?: string[]) => Promise<void> | void;
   onSyncDrive?: (employeeId: string) => Promise<void>;
   onBulkDelete?: (ids: string[]) => void;
   onBulkSoftDelete?: (ids: string[]) => void;
@@ -169,6 +169,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
   const [rejoinSubUnitId, setRejoinSubUnitId] = useState('');
   const [rejoinDesignation, setRejoinDesignation] = useState('Security Guard');
   const [isRehiring, setIsRehiring] = useState(false);
+  const [isRejoining, setIsRejoining] = useState(false);
   const [rehireId, setRehireId] = useState('');
   const [selectedFolders, setSelectedFolders] = useState<string[]>([]); // New state for selective copy
 
@@ -2584,23 +2585,47 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                 </div>
 
                 <div className="flex gap-3 pt-4">
-                  <Button variant="secondary" className="flex-1" onClick={() => setIsRejoinModalOpen(false)}>Cancel</Button>
-                  <Button variant="primary" className="flex-1 bg-green-600 hover:bg-green-700" disabled={!rejoinDate || !rejoinSiteId || !rejoinDesignation} onClick={async () => {
-                    if (onRejoin && managementTarget.employeeId && rejoinDate && rejoinSiteId && rejoinDesignation) {
-                      await onRejoin(
-                        managementTarget.employeeId,
-                        rejoinDate,
-                        rejoinSiteId,
-                        rejoinSubUnitId || undefined,
-                        rejoinDesignation,
-                        isRehiring ? rehireId : undefined,
-                        isRehiring ? selectedFolders : []
-                      );
-                      setPaginatedData(prev => prev.filter(emp => emp.id !== managementTarget.id));
+                  <Button
+                    variant="secondary"
+                    className="flex-1"
+                    disabled={isRejoining}
+                    onClick={() => {
                       setIsRejoinModalOpen(false);
-                      setIsManagementModalOpen(false);
-                    }
-                  }}><UserPlus size={16} className="mr-2" /> Confirm Rejoin</Button>
+                      setIsRehiring(false);
+                      setRehireId('');
+                      setSelectedFolders([]);
+                    }}
+                  >Cancel</Button>
+                  <Button
+                    variant="primary"
+                    className="flex-1 bg-green-600 hover:bg-green-700"
+                    disabled={isRejoining || !rejoinDate || !rejoinSiteId || !rejoinDesignation}
+                    onClick={async () => {
+                      if (isRejoining) return;
+                      if (onRejoin && managementTarget.employeeId && rejoinDate && rejoinSiteId && rejoinDesignation) {
+                        setIsRejoining(true);
+                        try {
+                          await onRejoin(
+                            managementTarget.employeeId,
+                            rejoinDate,
+                            rejoinSiteId,
+                            rejoinSubUnitId || undefined,
+                            rejoinDesignation,
+                            isRehiring ? rehireId : undefined,
+                            isRehiring ? selectedFolders : []
+                          );
+                          setPaginatedData(prev => prev.filter(emp => emp.id !== managementTarget.id));
+                          setIsRejoinModalOpen(false);
+                          setIsManagementModalOpen(false);
+                          setIsRehiring(false);
+                          setRehireId('');
+                          setSelectedFolders([]);
+                        } finally {
+                          setIsRejoining(false);
+                        }
+                      }
+                    }}
+                  ><UserPlus size={16} className="mr-2" /> {isRejoining ? 'Processing...' : 'Confirm Rejoin'}</Button>
                 </div>
               </div>
             </div>
@@ -2858,7 +2883,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                     className="w-full"
                   >
                     <option value="">Keep Current Site</option>
-                    {safeSites.filter(s => s && s.status === 'Active').map(s => (
+                    {safeSites.filter(s => s && s.status === 'Active' && (hasViewScopeAll || (effectiveAllowedSiteIds || []).includes(s.id))).map(s => (
                       <option key={s.id} value={s.id}>{s.name}</option>
                     ))}
                   </Select>

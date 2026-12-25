@@ -41,7 +41,7 @@ body {
   input:not([type='checkbox']):not([type='radio']),
   select,
   textarea {
-    font-size: 16px;
+    font-size: 16px !important;
   }
 }
 
@@ -106,9 +106,10 @@ body {
   min-height: 100dvh; /* Dynamic viewport for mobile */
 }
 
-/* --- Larger touch targets --- */
+/* --- Larger touch targets (Phase 8 #2: exclude inline paragraph links) --- */
 .native-app button,
-.native-app a,
+.native-app nav a,
+.native-app .btn,
 .native-app [role="button"] {
   min-height: 44px;
   min-width: 44px;
@@ -280,16 +281,16 @@ body {
    MOBILE CONTENT AREA ADJUSTMENTS
    ============================================ */
 
+/* Compact content padding for mobile shell (kept before .native-content-with-tabs so bottom clearance wins) */
+.native-app .native-main-content,
+.mobile-shell .native-main-content {
+  padding: 12px 16px;
+}
+
 /* Add padding for bottom tabs */
 .native-app .native-content-with-tabs,
 .mobile-shell .native-content-with-tabs {
-  padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
-}
-
-/* Compact content padding for mobile shell */
-.native-app .native-main-content,
-.mobile-shell .native-main-content {
-  padding: 12px 16px !important;
+  padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px)) !important;
 }
 
 /* --- Hide breadcrumbs on native --- */

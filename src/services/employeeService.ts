@@ -2169,44 +2169,22 @@ export const updateSubmissionStatus = async (
             // Atomically update submission alongside employee creation
             approvalBatch.update(submissionRef, updates);
 
-            // CLOUD-5: Run server-enforced atomic onboarding state machine
-            let serverApproved = false;
-            try {
-                await approveOnboardingServerCall({
-                    submissionId,
-                    assignedEmployeeId: empId,
-                    siteId: initialSiteId,
-                    joiningDate: resolvedJoiningDate,
-                    customRecruiter: (customRecruiter && customRecruiter.id) ? { id: customRecruiter.id, name: customRecruiter.name || 'Direct Apply' } : undefined,
-                    profileCompletionData: profileCompletionData ? {
-                        profileCompletionStatus: profileCompletionData.profileCompletionStatus,
-                        pendingProfileFields: profileCompletionData.pendingProfileFields || [],
-                        pendingProfileNote: profileCompletionData.pendingProfileNote || ''
-                    } : undefined,
-                    comments: adminComments,
-                    passwordHash: newEmployee.passwordHash,
-                    isDefaultPassword: newEmployee.isDefaultPassword,
-                    aadhaarNumber: liveAadhaar || null,
-                    panNumber: livePan || null,
-                    uanNumber: liveUan || null,
-                    phoneNumber: livePhone || null
-                });
-                serverApproved = true;
-                log.log(`[approveOnboardingServerCall] Server state machine committed successfully for ${empId}`);
-            } catch (serverErr: any) {
-                console.warn("[approveOnboardingServerCall] Server call failed, evaluating error:", serverErr);
-                if (
-                    serverErr.code === 'functions/already-exists' ||
-                    serverErr.code === 'functions/permission-denied' ||
-                    serverErr.code === 'functions/failed-precondition' ||
-                    serverErr.message?.includes('already exists') ||
-                    serverErr.message?.includes('already taken')
-                ) {
-                    throw serverErr;
-                }
-                // Fallback to client batch write if server call had transient error
-                await approvalBatch.commit();
-            }
+            // CLOUD-5 & Phase 2 (#5): Server-enforced atomic onboarding state machine (no broken client batch fallback)
+            await approveOnboardingServerCall({
+                submissionId,
+                assignedEmployeeId: empId,
+                siteId: initialSiteId,
+                joiningDate: resolvedJoiningDate,
+                customRecruiter: (customRecruiter && customRecruiter.id) ? { id: customRecruiter.id, name: customRecruiter.name || 'Direct Apply' } : undefined,
+                profileCompletionData: profileCompletionData ? {
+                    profileCompletionStatus: profileCompletionData.profileCompletionStatus,
+                    pendingProfileFields: profileCompletionData.pendingProfileFields || [],
+                    pendingProfileNote: profileCompletionData.pendingProfileNote || ''
+                } : undefined,
+                comments: adminComments
+            });
+            const serverApproved = true;
+            log.log(`[approveOnboardingServerCall] Server state machine committed successfully for ${empId}`);
 
             if (serverApproved && data.legacyImportId) {
                 try {
@@ -2847,48 +2825,13 @@ export const relieveEmployee = async (
         throw new Error(`Employee record with ID ${employeeId} was not found in the database.`);
     }
 
-    // CLOUD-5: Server-enforced atomic relieving state machine
-    try {
-        await relieveEmployeeServerCall({
-            employeeId,
-            relievingDate,
-            reason: relievingReason
-        });
-        log.log(`[relieveEmployeeServerCall] Successfully relieved employee ${employeeId}`);
-    } catch (serverErr: any) {
-        console.warn("[relieveEmployeeServerCall] Cloud Function failed, running client fallback:", serverErr);
-        if (serverErr.code === 'functions/permission-denied') throw serverErr;
-
-        const batch = writeBatch(db);
-        batch.update(empRef, {
-            isActive: false,
-            status: 'Relieved',
-            isRelieved: true,
-            currentSiteId: null,
-            assignedSiteIds: [],
-            activeAssignments: [],
-            relievingDate: relievingDate,
-            relievingReason: relievingReason
-        });
-
-        // Sync to Submission doc
-        const subQuery = query(collection(db, SUBMISSIONS_COLLECTION), where("employeeId", "==", employeeId));
-        const subSnap = await getDocs(subQuery);
-        if (!subSnap.empty) {
-            batch.update(subSnap.docs[0].ref, {
-                isActive: false,
-                status: 'Relieved',
-                isRelieved: true,
-                currentSiteId: null,
-                assignedSiteIds: [],
-                activeAssignments: [],
-                relievingDate: relievingDate,
-                relievingReason: relievingReason
-            });
-        }
-
-        await batch.commit();
-    }
+    // CLOUD-5 & Phase 3 (#2): Server-enforced atomic relieving state machine (no client batch fallback)
+    await relieveEmployeeServerCall({
+        employeeId,
+        relievingDate,
+        reason: relievingReason
+    });
+    log.log(`[relieveEmployeeServerCall] Successfully relieved employee ${employeeId}`);
 
     const applicantName = empData?.applicantName ||
         (empData?.profileData?.personalDetails?.fullName) ||
@@ -2973,192 +2916,34 @@ export const rejoinEmployee = async (
     const cleanNewId = (newEmployeeId && newEmployeeId.trim()) ? newEmployeeId.trim().toUpperCase() : undefined;
     const newFolderName = cleanNewId ? `${cleanNewId} - ${applicantName}` : empData.driveFolderName;
 
-    // CLOUD-5: Server-enforced atomic rejoin state machine
-    try {
-        await rejoinEmployeeServerCall({
-            employeeId,
-            newEmployeeId: cleanNewId,
-            rejoinDate,
-            siteId,
-            siteName,
-            subUnitId,
-            subUnitName,
-            designation,
-            foldersToCopy
-        });
-        log.log(`[rejoinEmployeeServerCall] Successfully rejoined employee ${employeeId} via Cloud Function`);
+    // CLOUD-5 & Phase 3 (#2): Server-enforced atomic rejoin state machine (no client fallback)
+    await rejoinEmployeeServerCall({
+        employeeId,
+        newEmployeeId: cleanNewId,
+        rejoinDate,
+        siteId,
+        siteName,
+        subUnitId,
+        subUnitName,
+        designation,
+        foldersToCopy
+    });
+    log.log(`[rejoinEmployeeServerCall] Successfully rejoined employee ${employeeId} via Cloud Function`);
 
-        // Drive folder handling
-        if (cleanNewId) {
-            (async () => {
-                try {
-                    await createEmployeeFolder(applicantName, cleanNewId);
-                    log.log(`Created Drive folder for ${cleanNewId}`);
-                } catch (driveErr) {
-                    console.error("Failed to create Drive folder for new ID:", driveErr);
-                }
-            })();
-            log.log(`Re-hired employee ${employeeId} as ${cleanNewId}. Created new record.`);
-        } else {
-            log.log(`Rejoining employee ${employeeId} (${applicantName}) on ${rejoinDate}. New site: ${siteName}, Designation: ${designation}`);
-        }
-        return;
-    } catch (serverErr: any) {
-        console.warn("[rejoinEmployeeServerCall] Cloud Function failed, running fallback logic:", serverErr);
-        if (serverErr.code === 'functions/already-exists' || serverErr.code === 'functions/permission-denied') {
-            throw serverErr;
-        }
-    }
-
-    // NEW LOGIC: Re-hire with a new Employee ID
-    if (newEmployeeId) {
-        // check if new ID already exists across both collections
-        const exists = await checkEmployeeIdExists(newEmployeeId);
-        if (exists) {
-            throw new Error(`Employee ID ${newEmployeeId} is already taken.`);
-        }
-        const newEmpRef = doc(db, EMPLOYEES_COLLECTION, newEmployeeId);
-
-        const newFolderName = `${newEmployeeId} - ${applicantName}`;
-
-        const initialAssignment: EmployeeAssignment = {
-            id: uuidv4(),
-            siteId,
-            ...(subUnitId ? { subUnitId } : {}),
-            designation,
-            type: 'PRIMARY',
-            joiningDate: rejoinDate,
-            status: 'Active'
-        };
-
-        // Decision: Pending or Active?
-        // If "Joining Documents" is in foldersToCopy -> Active (Approved)
-        // Otherwise -> Pending (Waiting for upload)
-        const hasJoiningDocs = foldersToCopy.includes("Joining Documents");
-        const profileStatus = hasJoiningDocs ? 'approved' : 'waiting_for_employee';
-        const needsCompletion = !hasJoiningDocs;
-
-        // Create new employee data object
-        // Use casting to avoid strict type checks on potentially missing fields in types.ts
-        const newEmployeeData: any = {
-            ...empData,
-            uid: '', // Reset UID as this is a new record
-            employeeId: newEmployeeId,
-            isActive: true,
-            isRelieved: false,
-            isBlocked: false,
-            joiningDate: rejoinDate,
-            originalJoiningDate: rejoinDate, // Reset tenure for new record
-            currentSiteId: siteId,
-            siteName: siteName,
-            subUnitId: subUnitId || null,
-            subUnitName: subUnitName || null,
-            designation: designation,
-            activeAssignments: [initialAssignment],
-            assignedSiteIds: [siteId],
-            assignmentHistory: [],
-            employmentHistory: [],
-            driveFolderName: newFolderName,
-            // Status based on keepDocuments choice
-            needsProfileCompletion: needsCompletion,
-            profileStatus: profileStatus,
-            importedVia: 'rejoin',
-            // Link to old record
-            previousEmployeeId: employeeId
-        };
-
-
-        // Remove fields that shouldn't exist on a new record
-        delete newEmployeeData.relievingDate;
-        delete newEmployeeData.relievingReason;
-        delete newEmployeeData.deletedAt;
-        delete newEmployeeData.rehiredAs;
-
-        // Remove ID from object if it was copied
-        if (newEmployeeData.id) delete newEmployeeData.id;
-
-        const batch = writeBatch(db);
-        batch.set(newEmpRef, newEmployeeData);
-        batch.update(empRef, {
-            rehiredAs: newEmployeeId
-        } as any);
-        await batch.commit();
-
-        // CREATE NEW DRIVE FOLDER FOR NEW ID (Asynchronous)
+    // Drive folder handling
+    if (cleanNewId) {
         (async () => {
             try {
-                await createEmployeeFolder(applicantName, newEmployeeId);
-                log.log(`Created Drive folder for ${newEmployeeId}`);
+                await createEmployeeFolder(applicantName, cleanNewId);
+                log.log(`Created Drive folder for ${cleanNewId}`);
             } catch (driveErr) {
                 console.error("Failed to create Drive folder for new ID:", driveErr);
             }
         })();
-
-        log.log(`Re-hired employee ${employeeId} as ${newEmployeeId}. Created new record.`);
-        return;
+        log.log(`Re-hired employee ${employeeId} as ${cleanNewId}. Created new record.`);
+    } else {
+        log.log(`Rejoining employee ${employeeId} (${applicantName}) on ${rejoinDate}. New site: ${siteName}, Designation: ${designation}`);
     }
-
-    // EXISTING LOGIC: Standard Rejoin (reactivate old record)
-
-    // 1. Prepare history entry from the stint that just ended
-    const historyEntry: EmploymentStint = {
-        joiningDate: empData.joiningDate,
-        relievingDate: empData.relievingDate || new Date().toISOString(),
-        relievingReason: empData.relievingReason || 'Other'
-    };
-
-    // 2. Create new assignment for the rejoin
-    const newAssignment = {
-        id: uuidv4(),
-        siteId,
-        subUnitId: subUnitId || null,
-        designation,
-        type: 'PRIMARY' as const,
-        joiningDate: rejoinDate,
-        status: 'Active' as const
-    };
-
-    const updates: any = {
-        status: 'Active',
-        isActive: true,
-        isRelieved: false,
-        isBlocked: false,
-        relievingDate: deleteField(),
-        relievingReason: deleteField(),
-        deletedAt: null,
-        joiningDate: rejoinDate,
-        currentSiteId: siteId,
-        siteName: siteName,
-        subUnitId: subUnitId || null,
-        subUnitName: subUnitName || null,
-        designation: designation,
-        employmentHistory: [...(empData.employmentHistory || []), historyEntry],
-        activeAssignments: [newAssignment],
-        assignmentHistory: [...(empData.assignmentHistory || []), newAssignment],
-        assignedSiteIds: [siteId]
-    };
-
-    // 3. Set original joining date if it's the first time rejoining
-    if (!empData.originalJoiningDate) {
-        updates.originalJoiningDate = empData.joiningDate;
-    }
-
-    await updateDoc(empRef, updates);
-
-    // Sync to Submission doc
-    const subQuery = query(collection(db, SUBMISSIONS_COLLECTION), where("employeeId", "==", employeeId));
-    const subSnap = await getDocs(subQuery);
-    if (!subSnap.empty) {
-        await updateDoc(subSnap.docs[0].ref, {
-            status: 'Approved',
-            isActive: true,
-            isRelieved: false,
-            relievingDate: deleteField(),
-            relievingReason: deleteField()
-        });
-    }
-
-    log.log(`Rejoining employee ${employeeId} (${applicantName}) on ${rejoinDate}. New site: ${siteName}, Designation: ${designation}`);
 };
 
 // --- Multi-Site & Per-Site Lifecycle ---
@@ -3856,64 +3641,13 @@ export const permanentDeleteEmployee = async (
     employeeName?: string,
     deep: boolean = true
 ) => {
-    try {
-        const fn = httpsCallable<{ employeeId: string; employeeName?: string; deep?: boolean }, { success: boolean; deletedRecordsCount: number }>(
-            functions,
-            'permanentDeleteEmployeeServer'
-        );
-        const res = await fn({ employeeId, employeeName, deep });
-        log.log(`[PERMANENT_DELETE] Server deletion complete:`, res.data);
-        return;
-    } catch (serverErr) {
-        log.warn(`[PERMANENT_DELETE] Server function failed, falling back to client cascade:`, serverErr);
-    }
-
-    const ctx = await resolveEmployeeFullContext(employeeId);
-    const resolvedName = employeeName || ctx.applicantName || 'Unknown';
-    const resolvedEmpId = ctx.employeeId || employeeId;
-
-    log.log(`[PERMANENT_DELETE] Deleting employee ${resolvedName} (${resolvedEmpId}), deep=${deep}...`);
-
-    if (deep) {
-        // 1. Wipe Firebase Storage folder independently
-        try {
-            const storageFolders = new Set<string>();
-            if (ctx.employeeId) storageFolders.add(`employees/${ctx.employeeId}`);
-            if (ctx.docId && ctx.docId !== ctx.employeeId) storageFolders.add(`employees/${ctx.docId}`);
-            if (ctx.submissionId) storageFolders.add(`onboarding/${ctx.submissionId}`);
-            if (ctx.uid) storageFolders.add(`onboarding/${ctx.uid}`);
-
-            for (const folder of storageFolders) {
-                await deleteStorageFolder(folder).catch(() => { });
-            }
-        } catch (err) {
-            log.error(`Storage deletion failed for ${resolvedEmpId}:`, err);
-        }
-
-        // 3. Delete Onboarding Submission Doc if exists
-        if (ctx.submissionId) {
-            await deleteDoc(doc(db, SUBMISSIONS_COLLECTION, ctx.submissionId)).catch(() => { });
-        }
-        for (const id of ctx.allIds) {
-            if (isPortalId(id)) {
-                await deleteDoc(doc(db, SUBMISSIONS_COLLECTION, id)).catch(() => { });
-            }
-        }
-    }
-
-    // 4. Cascading Delete associated request and operational records
-    await deleteAssociatedRecords(ctx);
-
-    // 5. Delete Employee Doc(s) in Firestore
-    if (ctx.docId) {
-        await deleteDoc(doc(db, EMPLOYEES_COLLECTION, ctx.docId)).catch(() => { });
-    }
-    if (ctx.employeeId && ctx.employeeId !== ctx.docId) {
-        await deleteDoc(doc(db, EMPLOYEES_COLLECTION, ctx.employeeId)).catch(() => { });
-    }
-    for (const id of ctx.allIds) {
-        await deleteDoc(doc(db, EMPLOYEES_COLLECTION, id)).catch(() => { });
-    }
+    // Phase 3 (#3): Always propagate server callable errors; never fall back to client cascading deletes
+    const fn = httpsCallable<{ employeeId: string; employeeName?: string; deep?: boolean }, { success: boolean; deletedRecordsCount: number }>(
+        functions,
+        'permanentDeleteEmployeeServer'
+    );
+    const res = await fn({ employeeId, employeeName, deep });
+    log.log(`[PERMANENT_DELETE] Server deletion complete:`, res.data);
 };
 
 export const deleteSubmission = async (submissionId: string) => {

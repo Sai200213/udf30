@@ -327,7 +327,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
 
       return true;
     });
-  }, [records, hasScopeAll, allowedSiteIds, isVendor, authUser?.name, selectedSiteFilter, statusFilter, searchQuery]);
+  }, [records, hasScopeAll, allowedSiteIds, isVendor, authUser?.id, authUser?.name, authUser?.email, (authUser as any)?.username, selectedSiteFilter, statusFilter, searchQuery]);
 
   // Statistics calculation
   const stats = useMemo(() => {

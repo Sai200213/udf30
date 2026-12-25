@@ -100,14 +100,8 @@ const AdminStaffProfilePage: React.FC<AdminStaffProfilePageProps> = ({
     return () => { cancelled = true; };
   }, [authUser?.id, authUser?.roleId]);
 
-  const isSuperAdmin = serverAuthz.loaded
-    ? serverAuthz.isSuperAdmin
-    : (
-      Boolean((authUser as any)?.serverIsSuperAdmin) ||
-      authUser?.roleId === 'role-super-admin' ||
-      authUser?.id === 'super-admin' ||
-      userRole?.id === 'role-super-admin'
-    );
+  // Phase 1 (#8): Fail closed when server authz/claims have not loaded
+  const isSuperAdmin = serverAuthz.loaded ? serverAuthz.isSuperAdmin : false;
 
   const hasPermission = useCallback((p: Permission) => {
     if (serverAuthz.loaded) {

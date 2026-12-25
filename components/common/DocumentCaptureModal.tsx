@@ -199,7 +199,10 @@ export const DocumentCaptureModal: React.FC<DocumentCaptureModalProps> = ({
         setCameras(videoDevices);
         if (!selectedCamera) {
           const backCam = videoDevices.find(d => d.label.toLowerCase().includes('back') || d.label.toLowerCase().includes('environment'));
-          if (backCam) {
+          const activeTrack = streamRef.current?.getVideoTracks?.()[0];
+          const activeDeviceId = activeTrack?.getSettings?.().deviceId;
+          // Phase 2 (#10): Avoid immediately tearing down and restarting the active stream when auto-selecting the same camera
+          if (backCam && backCam.deviceId !== activeDeviceId) {
             setSelectedCamera(backCam.deviceId);
           }
         }

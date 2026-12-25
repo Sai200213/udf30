@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../src/context/AuthContext';
 import { ExternalLink, LogOut, Menu, X, UserCircle, UserPlus, ChevronDown } from 'lucide-react';
+import { clearPrivateConfigCaches } from '../../src/services/configCache';
 
 const PublicHeader: React.FC = () => {
     const navigate = useNavigate();
@@ -12,6 +13,7 @@ const PublicHeader: React.FC = () => {
 
     const handleLogoutClick = async () => {
         try {
+            clearPrivateConfigCaches();
             const { logoutUser } = await import('../../src/services/authService');
             await logoutUser();
             localStorage.removeItem('portalType');

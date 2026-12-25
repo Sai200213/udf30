@@ -140,45 +140,8 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
     fetchEmployeesMap();
   }, [viewingSite, isViewModalOpen, isSuperAdmin, hasManagePerm, userRole, allowedSiteIds]);
 
-  // Self-healing / reconciliation: If any site has a stale supervisor ID, auto-reconcile it to the active staff user
-  React.useEffect(() => {
-    if (!hasManagePerm || !sites || sites.length === 0 || !staffUsers || staffUsers.length === 0) return;
-
-    let needsUpdate = false;
-    const reconciled = sites.map(site => {
-      const isSupervisorStale = Boolean(site.supervisorId && !staffUsers.some(st => st.id === site.supervisorId));
-      const staleInList = Boolean(Array.isArray(site.supervisorIds) && site.supervisorIds.some(id => !staffUsers.some(st => st.id === id)));
-
-      if (isSupervisorStale || staleInList) {
-        // Find if any active staff member manages this site
-        const activeManager = staffUsers.find(st => st.sitesManaged?.includes(site.id)) ||
-          staffUsers.find(st => Array.isArray(site.supervisorIds) && site.supervisorIds.includes(st.id));
-
-        const cleanSupervisorIds = (site.supervisorIds || [])
-          .filter(id => staffUsers.some(st => st.id === id));
-        if (activeManager && !cleanSupervisorIds.includes(activeManager.id)) {
-          cleanSupervisorIds.push(activeManager.id);
-        }
-
-        const newSupId = activeManager ? activeManager.id : (cleanSupervisorIds[0] || '');
-        if (newSupId !== site.supervisorId || cleanSupervisorIds.length !== (site.supervisorIds?.length || 0)) {
-          needsUpdate = true;
-          return {
-            ...site,
-            supervisorId: newSupId,
-            supervisorIds: cleanSupervisorIds
-          };
-        }
-      }
-      return site;
-    });
-
-    if (needsUpdate) {
-      log.log("[Reconcile] Auto-healed stale supervisor assignments in sites.");
-      setSites(reconciled);
-      saveAllSites(reconciled).catch(console.error);
-    }
-  }, [sites, staffUsers]);
+  // Phase 6 (#1): Removed automatic saveAllSites() reconciliation inside useEffect
+  // because partial initial staffUsers loads could wipe valid supervisor assignments from settings/sites.
 
   const handleAddDesignation = async () => {
     if (!newDesignationName.trim()) return;
@@ -458,14 +421,21 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
       onNotify("You are not authorized to edit this site.", "error");
       return;
     }
+    // Phase 6 (#2): Reject blank or whitespace-only site name/location on edit
+    const trimmedName = (editingSite.name || '').trim();
+    const trimmedLocation = (editingSite.location || '').trim();
+    if (!trimmedName || !trimmedLocation) {
+      onNotify("Site name and location cannot be empty.", "error");
+      return;
+    }
 
     setIsSavingSite(true);
     try {
-      if (!hasManagePerm) {
-        // SITES_EDIT_INFO routes through updateSiteInfoServer so branch ownership and allowlisted fields are enforced server-side (UDF-AUD-494)
+      // Phase 6 (#1): Non-SuperAdmins must route site edits through updateSiteInfoServer (settings/sites client writes are SuperAdmin-only)
+      if (!isSuperAdmin) {
         const updatedSite = await updateSiteDetails(editingSite.id, {
-          name: editingSite.name,
-          location: editingSite.location,
+          name: trimmedName,
+          location: trimmedLocation,
           allowedDesignations: editingSite.allowedDesignations,
           subUnits: editingSite.subUnits
         });
@@ -486,6 +456,8 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
         : existingIds;
       const siteToSave: Site = {
         ...editingSite,
+        name: trimmedName,
+        location: trimmedLocation,
         supervisorIds: mergedSupervisorIds
       };
 

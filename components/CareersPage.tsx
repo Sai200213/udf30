@@ -43,7 +43,7 @@ const CareersPage: React.FC = () => {
     }, []);
 
     const filteredVacancies = vacancies.filter(v => {
-        const matchesSearch = v.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        const matchesSearch = (v.title ?? '').toLowerCase().includes(searchQuery.toLowerCase()) ||
                               (v.siteName && v.siteName.toLowerCase().includes(searchQuery.toLowerCase())) ||
                               (v.location && v.location.toLowerCase().includes(searchQuery.toLowerCase())) ||
                               (v.description && v.description.toLowerCase().includes(searchQuery.toLowerCase()));

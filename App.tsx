@@ -33,6 +33,7 @@ import Input from './components/common/Input';
 import Modal from './components/common/Modal';
 import { ArrowLeft, ShieldAlert, ChevronRight, RotateCcw, Trash2, Loader2, Lock, ShieldCheck, Clock } from 'lucide-react';
 import { useFormBuilder } from './hooks/useFormBuilder';
+import { clearPrivateConfigCaches } from './src/services/configCache';
 import {
   defaultRoles,
   defaultStaff,
@@ -958,7 +959,8 @@ const App: React.FC = () => {
   const handleLogout = useCallback(async () => {
     const userSnapshot = authUser;
 
-    // 1. Synchronously purge all local state and tokens (0ms delay)
+    // 1. Synchronously purge all local state, private in-memory caches, and tokens (0ms delay)
+    clearPrivateConfigCaches();
     localStorage.removeItem('portalType');
     localStorage.removeItem('udf_user_last_active');
     try {
@@ -1042,7 +1044,8 @@ const App: React.FC = () => {
           window.removeEventListener('scroll', touchActivity);
           clearInterval(checker);
 
-          // 2. Synchronously wipe all credentials and session caches
+          // 2. Synchronously wipe all credentials, private in-memory caches, and session caches
+          clearPrivateConfigCaches();
           localStorage.removeItem('udf_user_last_active');
           localStorage.removeItem('portalType');
           try {

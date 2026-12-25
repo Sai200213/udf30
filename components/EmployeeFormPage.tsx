@@ -297,6 +297,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
   });
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const isSubmittingRef = useRef<boolean>(false);
   const [isSavingDraft, setIsSavingDraft] = useState<boolean>(false);
   const [savedDraftId, setSavedDraftId] = useState<string>(() => {
     if (!isContinuingSession()) return '';
@@ -1437,12 +1438,17 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
     if (refId) {
       sessionStorage.setItem('referralInviteId', refId);
       localStorage.setItem('referralInviteId', refId);
-      // Fresh referral link entry: clear previous tab session so welcome gate is active
+      // Fresh referral link entry: clear previous tab/local session so welcome gate is active (Phase 2 #8)
       sessionStorage.removeItem(SS_FORM_DATA);
       sessionStorage.removeItem(SS_CURRENT_STEP);
       sessionStorage.removeItem(SS_HAS_AUTH);
       sessionStorage.removeItem(SS_LINKED_UID);
       sessionStorage.removeItem(SS_SAVED_DRAFT_ID);
+      localStorage.removeItem(SS_FORM_DATA);
+      localStorage.removeItem(SS_CURRENT_STEP);
+      localStorage.removeItem(SS_HAS_AUTH);
+      localStorage.removeItem(SS_LINKED_UID);
+      localStorage.removeItem(SS_SAVED_DRAFT_ID);
       // Clean in-memory form state so previous session prefill values do not bleed into the new link
       setFormData({});
 
@@ -1818,11 +1824,14 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
 
       try {
         // Pre-save draft in Firestore so Storage rules recognize folder ownership and create the cloud folder
-        let activeDraftId = savedDraftId;
+        let activeDraftId = savedDraftIdRef.current || savedDraftId;
         try {
-          activeDraftId = await onSaveDraft({ ...formData, ...updates }, currentStep, savedDraftId || undefined);
-          setSavedDraftId(activeDraftId);
-          sessionStorage.setItem(SS_SAVED_DRAFT_ID, JSON.stringify(activeDraftId));
+          activeDraftId = await onSaveDraft({ ...formData, ...updates }, currentStep, activeDraftId || undefined);
+          if (activeDraftId) {
+            savedDraftIdRef.current = activeDraftId;
+            setSavedDraftId(activeDraftId);
+            sessionStorage.setItem(SS_SAVED_DRAFT_ID, JSON.stringify(activeDraftId));
+          }
         } catch (saveErr) {
           console.warn('[Aadhaar] Pre-save draft before upload warning:', saveErr);
         }
@@ -1910,10 +1919,12 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
         toast(`Could not extract: ${missingFields.join(', ')} — please fill manually.`, { icon: 'ℹ️', duration: 5000 });
       }
 
-      // Immediately persist cloud draft so draft is ready for retrieval across devices
+      // Immediately persist cloud draft so draft is ready for retrieval across devices (Phase 2 #6: use activeDraftId/ref)
       try {
-        const draftId = await onSaveDraft(updatedFormData, currentStep, savedDraftId || undefined);
+        const draftIdToUse = savedDraftIdRef.current || savedDraftId || undefined;
+        const draftId = await onSaveDraft(updatedFormData, currentStep, draftIdToUse);
         if (draftId) {
+          savedDraftIdRef.current = draftId;
           setSavedDraftId(draftId);
           lastSavedDataRef.current = JSON.stringify({ data: updatedFormData, step: currentStep });
         }
@@ -2069,6 +2080,9 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
       return next;
     };
 
+    // Capture previous value BEFORE mutating formDataRef so old Storage path deletion/replacement works (Phase 0 Critical)
+    const prevFieldValue = formDataRef.current[fieldId];
+
     // Sync ref immediately (including clearing dependent fields on Site change) so consecutive ticks never drop/stale data
     formDataRef.current = applyFieldUpdate(formDataRef.current);
     setFormData(prev => {
@@ -2098,7 +2112,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
       });
     };
 
-    const prevStoragePath = getStoragePath(formDataRef.current[fieldId]);
+    const prevStoragePath = getStoragePath(prevFieldValue);
 
     // Persist file uploads to IndexedDB for reload recovery
     if (value instanceof File) {
@@ -2219,6 +2233,8 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
   // ... existing code ...
 
   const handleFinalSubmit = async () => {
+    // Phase 2 (#7): Synchronous double-submit guard
+    if (isSubmittingRef.current) return;
     // Validate ALL sections before submitting to ensure no fields were missed
     let allValid = true;
     for (let i = 0; i < activeSections.length; i++) {
@@ -2243,6 +2259,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
       }
     }
 
+    isSubmittingRef.current = true;
     setIsSubmitting(true);
     setSubmissionError(null);
 
@@ -2288,55 +2305,62 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
     };
 
     // Hash the password if manual registration
-    let hashedPasswordToPass: string | undefined = undefined;
-    if (!linkedUid && password) {
-      try {
-        const { hashCandidatePassword } = await import('../src/services/employeeService');
-        hashedPasswordToPass = await hashCandidatePassword(password);
-      } catch (err) {
-        console.error("Failed to hash password on client", err);
-        setIsSubmitting(false);
-        setShowSubmissionProgress(false);
-        setSubmissionError("Could not secure your password due to a network error. Please try submitting again.");
-        return;
+    try {
+      let hashedPasswordToPass: string | undefined = undefined;
+      if (!linkedUid && password) {
+        try {
+          const { hashCandidatePassword } = await import('../src/services/employeeService');
+          hashedPasswordToPass = await hashCandidatePassword(password);
+        } catch (err) {
+          console.error("Failed to hash password on client", err);
+          setShowSubmissionProgress(false);
+          setSubmissionError("Could not secure your password due to a network error. Please try submitting again.");
+          return;
+        }
       }
-    }
 
-    // Actually submit - the service will fire onProgress as uploads happen
-    const refToPass = formData.__referralInviteId || referralInvite?.id || sessionStorage.getItem('referralInviteId') || localStorage.getItem('referralInviteId');
-    const selectedSiteVal = formData[SITE_FIELD_ID];
-    const matchedSite = (sites || []).find(s => s.id === selectedSiteVal || s.name?.trim().toLowerCase() === String(selectedSiteVal).trim().toLowerCase());
-    const draftIdToPass = savedDraftId || initialDraft?.id;
-    const submissionData = {
-      ...formData,
-      ...(matchedSite ? { siteName: matchedSite.name, siteId: matchedSite.id } : {}),
-      ...(refToPass ? { __referralInviteId: refToPass } : {}),
-      ...(draftIdToPass ? { draftId: draftIdToPass } : {})
-    };
-    const result = await onFormSubmit(submissionData, sections, linkedUid || undefined, onProgress, (legacyClaim as any)?.legacyImportId || (legacyClaim as any)?.id || legacyClaim?.employeeId, hashedPasswordToPass);
+      // Actually submit - the service will fire onProgress as uploads happen
+      const refToPass = formData.__referralInviteId || referralInvite?.id || sessionStorage.getItem('referralInviteId') || localStorage.getItem('referralInviteId');
+      const selectedSiteVal = formData[SITE_FIELD_ID];
+      const matchedSite = (sites || []).find(s => s.id === selectedSiteVal || s.name?.trim().toLowerCase() === String(selectedSiteVal).trim().toLowerCase());
+      const draftIdToPass = savedDraftIdRef.current || savedDraftId || initialDraft?.id;
+      const submissionData = {
+        ...formData,
+        ...(matchedSite ? { siteName: matchedSite.name, siteId: matchedSite.id } : {}),
+        ...(refToPass ? { __referralInviteId: refToPass } : {}),
+        ...(draftIdToPass ? { draftId: draftIdToPass } : {})
+      };
+      const result = await onFormSubmit(submissionData, sections, linkedUid || undefined, onProgress, (legacyClaim as any)?.legacyImportId || (legacyClaim as any)?.id || legacyClaim?.employeeId, hashedPasswordToPass);
 
-    if (result && result.success) {
-      // Brief pause so user can see the final "done" state
-      await new Promise(r => setTimeout(r, 400));
+      if (result && result.success) {
+        // Brief pause so user can see the final "done" state
+        await new Promise(r => setTimeout(r, 400));
+        setShowSubmissionProgress(false);
+        setIsSubmitted(true);
+        setSubmissionId(result.id || null);
+
+        // Clear local onboarding form session cache upon successful submission
+        clearOnboardingSession();
+      } else {
+        // Mark the last step as error
+        setSubmissionSteps(prev => {
+          const updated = [...prev];
+          const lastIdx = updated.length - 1;
+          if (updated[lastIdx]) updated[lastIdx] = { ...updated[lastIdx], status: 'error' };
+          return updated;
+        });
+        await new Promise(r => setTimeout(r, 800));
+        setShowSubmissionProgress(false);
+        setSubmissionError(result?.error || "Failed to submit form. Please try again.");
+      }
+    } catch (submitErr: any) {
+      console.error("Unhandled submission error:", submitErr);
       setShowSubmissionProgress(false);
-      setIsSubmitted(true);
-      setSubmissionId(result.id || null);
-
-      // Clear local onboarding form session cache upon successful submission
-      clearOnboardingSession();
-    } else {
-      // Mark the last step as error
-      setSubmissionSteps(prev => {
-        const updated = [...prev];
-        const lastIdx = updated.length - 1;
-        if (updated[lastIdx]) updated[lastIdx] = { ...updated[lastIdx], status: 'error' };
-        return updated;
-      });
-      await new Promise(r => setTimeout(r, 800));
-      setShowSubmissionProgress(false);
-      setSubmissionError(result.error || "Failed to submit form. Please try again.");
+      setSubmissionError(submitErr?.message || "An unexpected error occurred while submitting. Please try again.");
+    } finally {
+      isSubmittingRef.current = false;
+      setIsSubmitting(false);
     }
-    setIsSubmitting(false);
   };
 
   const handleSaveProgress = async () => {
@@ -2616,7 +2640,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
       case FieldType.DATE: return <EmployeeDateField {...fieldProps} />;
       case FieldType.CHECKBOX: return <EmployeeCheckboxField {...fieldProps} />;
       case FieldType.RADIO: return <EmployeeRadioField {...fieldProps} />;
-      case FieldType.FILE_UPLOAD: return <EmployeeFileUploadField {...fieldProps} />;
+      case FieldType.FILE_UPLOAD: return <EmployeeFileUploadField {...fieldProps} deferStorageDelete={true} />;
       default: return null;
     }
   };

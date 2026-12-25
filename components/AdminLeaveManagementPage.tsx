@@ -46,10 +46,10 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
     const [revertTargetLevel, setRevertTargetLevel] = useState(1);
     const [filterStatus, setFilterStatus] = useState<RequestStatus | 'ALL'>('ALL');
 
-    // BUG-A56-01: Fetch real employee document from master employees collection when modal opens
+    // BUG-A56-01 & Phase 4 (#3): Clear previous employee record immediately to prevent cross-employee balance flash
     useEffect(() => {
+        setSelectedEmpRecord(null);
         if (!selectedRequest?.employeeId) {
-            setSelectedEmpRecord(null);
             return;
         }
         let cancelled = false;
@@ -160,8 +160,7 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
         const matchesSelected = selectedEmpRecord && (
             selectedEmpRecord.employeeId === employeeId ||
             selectedEmpRecord.id === employeeId ||
-            selectedEmpRecord.portalId === employeeId ||
-            (selectedRequest && selectedRequest.employeeId === employeeId)
+            selectedEmpRecord.portalId === employeeId
         );
 
         if (matchesSelected) {
@@ -268,7 +267,13 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                     <button onClick={() => setActiveTab('REQUESTS')} className={`flex items-center space-x-2 px-4 py-2 border-b-2 font-medium text-sm transition-colors ${activeTab === 'REQUESTS' ? 'border-blue-600 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
                         <CalendarCheck size={18} /><span>Leave Requests</span>
                     </button>
-                    <button onClick={() => { setActiveTab('POLICY'); setLocalPolicy(leavePolicy); }} className={`flex items-center space-x-2 px-4 py-2 border-b-2 font-medium text-sm transition-colors ${activeTab === 'POLICY' ? 'border-purple-600 text-purple-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
+                    <button onClick={() => {
+                        setActiveTab('POLICY');
+                        setLocalPolicy({
+                            ...(leavePolicy || defaultLeavePolicy),
+                            leaveTypes: Array.isArray(leavePolicy?.leaveTypes) ? leavePolicy.leaveTypes : (defaultLeavePolicy?.leaveTypes ?? [])
+                        });
+                    }} className={`flex items-center space-x-2 px-4 py-2 border-b-2 font-medium text-sm transition-colors ${activeTab === 'POLICY' ? 'border-purple-600 text-purple-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
                         <Settings size={18} /><span>Leave Policy</span>
                     </button>
                 </div>
@@ -424,9 +429,9 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                     <div className="space-y-4">
                         <div className="flex items-center justify-between">
                             <h4 className="text-xs font-bold uppercase tracking-wider text-gray-400">Leave Types & Annual Default Quotas</h4>
-                            <span className="text-xs text-gray-400">{localPolicy.leaveTypes.length} Total Types</span>
+                            <span className="text-xs text-gray-400">{(localPolicy?.leaveTypes ?? []).length} Total Types</span>
                         </div>
-                        {localPolicy.leaveTypes.map((lt) => (
+                        {(localPolicy?.leaveTypes ?? []).map((lt) => (
                             <div key={lt.typeId} className="flex items-center justify-between p-4 rounded-xl border bg-white border-gray-200 shadow-sm hover:border-gray-300 transition-all">
                                 <div className="flex items-center space-x-4 flex-grow">
                                     <button onClick={() => handlePolicyChange(lt.typeId, 'isActive', !lt.isActive)} type="button" title={lt.isActive ? "Active (Click to disable)" : "Disabled (Click to enable)"}>

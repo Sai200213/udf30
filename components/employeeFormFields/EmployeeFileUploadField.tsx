@@ -7,7 +7,7 @@ import { ref, getBlob } from 'firebase/storage';
 import { storage, ensureAuthenticated } from '../../src/firebase/config';
 import { uploadSubmissionDocument, autoCompressFile, getSecureURL } from '../../src/services/storageService';
 
-const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, onChange, error, disabled, draftId }) => {
+const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, onChange, error, disabled, draftId, deferStorageDelete }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'select' | 'camera' | 'crop'>('select');
   const [modalImageSrc, setModalImageSrc] = useState<string | null>(null);
@@ -210,6 +210,7 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
         { skipCompression: true }
       );
       if (
+        !deferStorageDelete &&
         previousStoragePath &&
         previousStoragePath !== path &&
         (previousStoragePath.startsWith('onboarding/') ||
@@ -224,7 +225,7 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
     } catch (err: any) {
       console.error("Background upload failed:", err);
       setUploadError(`File upload failed: ${err.message || err}`);
-      onChange(field.id, null);
+      // Keep previously valid document intact when a replacement upload fails
     } finally {
       setIsUploading(false);
       setUploadProgress(null);
@@ -529,6 +530,7 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
                 setUploadError(null);
                 if (fileInputRef.current) fileInputRef.current.value = '';
                 if (
+                  !deferStorageDelete &&
                   valPath &&
                   typeof valPath === 'string' &&
                   (valPath.startsWith('onboarding/') ||

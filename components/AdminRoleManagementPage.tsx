@@ -20,6 +20,7 @@ interface AdminRoleManagementPageProps {
   onNotify: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
   formSections: FormSection[];
   logAction?: (actionType: any, targetModule: any, details: string) => void;
+  isSuperAdmin?: boolean;
 }
 
 interface PermissionSubOption {
@@ -274,7 +275,8 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
   setStaffUsers, 
   onNotify, 
   formSections, 
-  logAction 
+  logAction,
+  isSuperAdmin = false
 }) => {
   // Top-Level Tabs Navigation State
   const [topLevelTab, setTopLevelTab] = useState<'roles' | 'users'>('roles');
@@ -354,6 +356,10 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
 
   // Action handlers
   const addRole = async () => {
+    if (!isSuperAdmin) {
+      onNotify('Only Super Admins can create roles.', 'error');
+      return;
+    }
     const trimmedName = newRoleName.trim();
     if (!trimmedName) return;
     if (trimmedName.toLowerCase() === 'super admin' || trimmedName.toLowerCase() === 'superadmin') {
@@ -366,17 +372,19 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
       permissions: [],
       isDisabled: false,
     };
+    const prevRoles = roles;
     const updated = [...roles, newRole];
-    setRoles(updated);
     try {
       await updateRoles(updated);
+      setRoles(updated);
+      setNewRoleName('');
       onNotify(`Role "${trimmedName}" created successfully.`, 'success');
       if (logAction) logAction('CREATE', 'ROLES', `Created new role: ${trimmedName}`);
     } catch (err: any) {
+      setRoles(prevRoles);
       console.error("Failed to save new role to Firestore:", err);
       onNotify("Failed to save new role to server.", 'error');
     }
-    setNewRoleName('');
   };
   const toggleFieldPrivacyForScope = (fieldId: string, state: 'VISIBLE' | 'READ_ONLY' | 'HIDDEN', scope: 'ONBOARDING' | 'DIRECTORY') => {
     if (!editingRole) return;
@@ -403,6 +411,10 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
   };
 
   const handleEditRole = (role: Role) => {
+    if (!isSuperAdmin) {
+      onNotify('Role definitions are read-only for non-Super Admins.', 'info');
+      return;
+    }
     if (role.id === 'role-super-admin' || role.name.toLowerCase() === 'super admin' || role.name.toLowerCase() === 'superadmin') {
       onNotify('The Super Admin role cannot be edited.', 'error');
       return;
@@ -414,49 +426,65 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
 
   const saveRoleEdit = async () => {
     if (editingRole) {
+      if (!isSuperAdmin) {
+        onNotify('Only Super Admins can edit roles.', 'error');
+        return;
+      }
       if (editingRole.id === 'role-super-admin' || editingRole.name.toLowerCase() === 'super admin' || editingRole.name.toLowerCase() === 'superadmin') {
         onNotify('The Super Admin role cannot be edited.', 'error');
         return;
       }
+      const prevRoles = roles;
       const updated = roles.map(r => r.id === editingRole.id ? editingRole : r);
-      setRoles(updated);
       try {
         await updateRoles(updated);
+        setRoles(updated);
+        setIsEditModalOpen(false);
+        setEditingRole(null);
         onNotify("Role default permissions updated and saved to server.", 'success');
         if (logAction) logAction('UPDATE', 'ROLES', `Updated default permissions for role: ${editingRole.name}`);
       } catch (err: any) {
+        setRoles(prevRoles);
         console.error("Failed to update role in Firestore:", err);
         onNotify("Failed to save role updates to server: " + (err.message || 'Unknown error'), 'error');
       }
-      setIsEditModalOpen(false);
-      setEditingRole(null);
     }
   };
 
   const toggleRoleStatus = async (id: string) => {
+    if (!isSuperAdmin) {
+      onNotify('Only Super Admins can change role status.', 'error');
+      return;
+    }
     if (id === 'role-super-admin') {
       onNotify('The Super Admin role cannot be suspended.', 'error');
       return;
     }
+    const prevRoles = roles;
     const updated = roles.map(r => {
       if (r.id === id) {
         return { ...r, isDisabled: !r.isDisabled };
       }
       return r;
     });
-    setRoles(updated);
     const targetRole = updated.find(r => r.id === id);
     const newState = targetRole?.isDisabled;
     try {
       await updateRoles(updated);
+      setRoles(updated);
       onNotify(`Role "${targetRole?.name}" has been ${newState ? 'suspended' : 'activated'}.`, 'info');
       if (logAction) logAction('STATUS_CHANGE', 'ROLES', `${newState ? 'Suspended' : 'Activated'} role: ${targetRole?.name}`);
     } catch (err: any) {
+      setRoles(prevRoles);
       onNotify("Failed to update role status on server.", 'error');
     }
   };
 
   const initiateDelete = (id: string) => {
+    if (!isSuperAdmin) {
+      onNotify('Only Super Admins can delete roles.', 'error');
+      return;
+    }
     if (id === 'role-super-admin') {
       onNotify('The Super Admin role cannot be deleted.', 'error');
       return;
@@ -472,18 +500,24 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
 
   const confirmDelete = async () => {
     if (!roleToDelete) return;
+    if (!isSuperAdmin) {
+      onNotify('Only Super Admins can delete roles.', 'error');
+      return;
+    }
     const roleName = roles.find(r => r.id === roleToDelete)?.name || 'Unknown';
+    const prevRoles = roles;
     const updated = roles.filter(r => r.id !== roleToDelete);
-    setRoles(updated);
     try {
       await updateRoles(updated);
+      setRoles(updated);
+      setIsConfirmModalOpen(false);
+      setRoleToDelete(null);
       onNotify("Role deleted successfully.", 'success');
       if (logAction) logAction('DELETE', 'ROLES', `Deleted role: ${roleName}`);
     } catch (err: any) {
+      setRoles(prevRoles);
       onNotify("Failed to delete role on server.", 'error');
     }
-    setIsConfirmModalOpen(false);
-    setRoleToDelete(null);
   };
 
   // Sub-modal Opening Logics
@@ -826,21 +860,30 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
       {/* ROLES TAB */}
       {topLevelTab === 'roles' && (
         <>
-          <div className="bg-white p-6 rounded-lg shadow-md border border-gray-200">
-            <h3 className="text-lg font-semibold mb-4 flex items-center text-blue-800">
-              <Plus size={20} className="mr-2" /> Create New Staff Role
-            </h3>
-            <div className="flex space-x-3">
-              <Input
-                value={newRoleName}
-                onChange={e => setNewRoleName(e.target.value)}
-                placeholder="e.g. HR Recruiter, Site Lead"
-                className="max-w-md"
-                onKeyPress={e => e.key === 'Enter' && addRole()}
-              />
-              <Button onClick={addRole} variant="primary">Add Role</Button>
+          {!isSuperAdmin && (
+            <div className="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-lg text-sm font-medium flex items-center gap-2">
+              <Lock size={16} className="shrink-0" />
+              Role definitions are read-only. Only Super Admins can create, edit, suspend, or delete roles.
             </div>
-          </div>
+          )}
+
+          {isSuperAdmin && (
+            <div className="bg-white p-6 rounded-lg shadow-md border border-gray-200">
+              <h3 className="text-lg font-semibold mb-4 flex items-center text-blue-800">
+                <Plus size={20} className="mr-2" /> Create New Staff Role
+              </h3>
+              <div className="flex space-x-3">
+                <Input
+                  value={newRoleName}
+                  onChange={e => setNewRoleName(e.target.value)}
+                  placeholder="e.g. HR Recruiter, Site Lead"
+                  className="max-w-md"
+                  onKeyPress={e => e.key === 'Enter' && addRole()}
+                />
+                <Button onClick={addRole} variant="primary">Add Role</Button>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {roles.filter(role => role.id !== 'role-super-admin' && role.name.toLowerCase() !== 'super admin' && role.name.toLowerCase() !== 'superadmin').map(role => (
@@ -864,28 +907,32 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
                   {role.isDisabled && <span className="text-[9px] bg-red-100 text-red-600 px-1 rounded font-bold uppercase">Suspended</span>}
                 </div>
 
-                <div className="absolute top-3 right-3 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex space-x-1">
-                  <button
-                    type="button"
-                    onClick={(e) => { e.stopPropagation(); toggleRoleStatus(role.id); }}
-                    className="p-1.5 text-gray-400 hover:text-orange-500 hover:bg-orange-50 rounded-md transition-colors"
-                    title={role.isDisabled ? 'Enable Role' : 'Disable Role'}
-                  >
-                    {role.isDisabled ? <Eye size={16} /> : <EyeOff size={16} />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => { e.stopPropagation(); initiateDelete(role.id); }}
-                    className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-md transition-colors"
-                    title="Delete Role"
-                  >
-                    <Trash2 size={16} />
-                  </button>
-                </div>
+                {isSuperAdmin && (
+                  <div className="absolute top-3 right-3 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex space-x-1">
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); toggleRoleStatus(role.id); }}
+                      className="p-1.5 text-gray-400 hover:text-orange-500 hover:bg-orange-50 rounded-md transition-colors"
+                      title={role.isDisabled ? 'Enable Role' : 'Disable Role'}
+                    >
+                      {role.isDisabled ? <Eye size={16} /> : <EyeOff size={16} />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); initiateDelete(role.id); }}
+                      className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-md transition-colors"
+                      title="Delete Role"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                )}
 
-                <div className={`mt-4 flex items-center text-xs font-medium opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity ${role.isDisabled ? 'text-gray-400' : 'text-blue-600'}`}>
-                  Manage Access <ChevronRight size={14} className="ml-1" />
-                </div>
+                {isSuperAdmin && (
+                  <div className={`mt-4 flex items-center text-xs font-medium opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity ${role.isDisabled ? 'text-gray-400' : 'text-blue-600'}`}>
+                    Manage Access <ChevronRight size={14} className="ml-1" />
+                  </div>
+                )}
               </div>
             ))}
           </div>

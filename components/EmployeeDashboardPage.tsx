@@ -441,7 +441,7 @@ const EmployeeDashboardPage: React.FC<EmployeeDashboardPageProps> = (props) => {
     // Define bottom tab items (max 4 + More)
     const primaryTabs = navItems.slice(0, 3); // Profile, Leave, Updates
     const moreItems = navItems.slice(3); // Resignation, Disciplinary, etc.
-    const hasMoreItems = moreItems.length > 0;
+    // Phase 0 Mobile: Always render More tab so Logout / Change Password / Link Google remain accessible on mobile
 
     return (
       <div className="mobile-shell min-h-screen-safe bg-white flex flex-col">
@@ -553,15 +553,13 @@ const EmployeeDashboardPage: React.FC<EmployeeDashboardPageProps> = (props) => {
               <span>{item.label === 'My Profile' ? 'Profile' : item.label === 'Leave Requests' ? 'Leave' : item.label === 'Account Updates' ? 'Updates' : item.label}</span>
             </button>
           ))}
-          {hasMoreItems && (
-            <button
-              onClick={() => setIsMoreSheetOpen(true)}
-              className={moreItems.some(i => i.view === activeView) ? 'active' : ''}
-            >
-              <MoreHorizontal size={22} />
-              <span>More</span>
-            </button>
-          )}
+          <button
+            onClick={() => setIsMoreSheetOpen(true)}
+            className={moreItems.some(i => i.view === activeView) ? 'active' : ''}
+          >
+            <MoreHorizontal size={22} />
+            <span>More</span>
+          </button>
         </div>
 
         {/* More Sheet */}

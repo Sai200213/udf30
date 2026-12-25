@@ -182,6 +182,14 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
         setValidationWarnings([]);
         setDuplicateConflicts([]);
         setImportResult(null);
+        // Phase 3 (#6): Always reset importOptions to safe defaults (never keep overwriteMode: 'overwrite' on reopen)
+        setImportOptions({
+            generateIds: true,
+            idPrefix: 'EMP',
+            defaultStatus: 'Approved',
+            importMode: 'direct',
+            overwriteMode: 'skip'
+        });
         onClose();
     };
 

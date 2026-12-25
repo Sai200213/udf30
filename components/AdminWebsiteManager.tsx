@@ -76,17 +76,55 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
         }
     };
 
+    const [capDraft, setCapDraft] = useState({ dbReadCap: '45000', dbWriteCap: '18000', storageCap: '4800' });
+    const [savingCaps, setSavingCaps] = useState(false);
+
     useEffect(() => {
         if (activeTab === 'usage_billing') {
             const unsub = subscribeToPortalConfig((cfg) => {
                 if (cfg) {
                     setPortalConfig(cfg);
+                    setCapDraft({
+                        dbReadCap: String(cfg.dbReadCap ?? 45000),
+                        dbWriteCap: String(cfg.dbWriteCap ?? 18000),
+                        storageCap: String(cfg.storageCap ?? 4800)
+                    });
                 }
             });
             fetchMetrics();
             return () => unsub();
         }
     }, [activeTab]);
+
+    const handleSaveCaps = async () => {
+        if (!hasWebsiteManagePerm) {
+            setMessage('Permission denied: System Management permission required.');
+            return;
+        }
+        const readCap = Math.floor(Number(capDraft.dbReadCap));
+        const writeCap = Math.floor(Number(capDraft.dbWriteCap));
+        const storeCap = Math.floor(Number(capDraft.storageCap));
+        if (!Number.isFinite(readCap) || readCap <= 0 || !Number.isFinite(writeCap) || writeCap <= 0 || !Number.isFinite(storeCap) || storeCap <= 0) {
+            setMessage('Failed to save caps: Read, Write, and Storage caps must be positive numbers greater than 0.');
+            return;
+        }
+        setSavingCaps(true);
+        try {
+            const updates = { dbReadCap: readCap, dbWriteCap: writeCap, storageCap: storeCap };
+            await setDoc(doc(db, 'settings', 'portal_config'), updates, { merge: true });
+            const nextCfg = { ...(portalConfig || {}), ...updates };
+            setPortalConfig(nextCfg);
+            setCachedConfig('portal_config', nextCfg as any);
+            await logSystemAction('UPDATE', 'SETTINGS', 'Updated portal circuit-breaker caps').catch(() => {});
+            setMessage('Safeguard caps saved.');
+            setTimeout(() => setMessage(''), 3000);
+        } catch (err: any) {
+            console.error("Failed to save caps:", err);
+            setMessage(`Failed to save caps: ${err.message}`);
+        } finally {
+            setSavingCaps(false);
+        }
+    };
     const [posts, setPosts] = useState<BlogPost[]>([]);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -1477,8 +1515,9 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                 </label>
                                 <input
                                     type="number"
-                                    value={portalConfig?.dbReadCap || 45000}
-                                    onChange={(e) => updatePortalConfigField('dbReadCap', Number(e.target.value))}
+                                    min={1}
+                                    value={capDraft.dbReadCap}
+                                    onChange={(e) => setCapDraft(prev => ({ ...prev, dbReadCap: e.target.value }))}
                                     className="w-full px-3 py-2 text-xs border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-bold"
                                 />
                             </div>
@@ -1488,8 +1527,9 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                 </label>
                                 <input
                                     type="number"
-                                    value={portalConfig?.dbWriteCap || 18000}
-                                    onChange={(e) => updatePortalConfigField('dbWriteCap', Number(e.target.value))}
+                                    min={1}
+                                    value={capDraft.dbWriteCap}
+                                    onChange={(e) => setCapDraft(prev => ({ ...prev, dbWriteCap: e.target.value }))}
                                     className="w-full px-3 py-2 text-xs border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-bold"
                                 />
                             </div>
@@ -1499,10 +1539,21 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                                 </label>
                                 <input
                                     type="number"
-                                    value={portalConfig?.storageCap || 4800}
-                                    onChange={(e) => updatePortalConfigField('storageCap', Number(e.target.value))}
+                                    min={1}
+                                    value={capDraft.storageCap}
+                                    onChange={(e) => setCapDraft(prev => ({ ...prev, storageCap: e.target.value }))}
                                     className="w-full px-3 py-2 text-xs border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-bold"
                                 />
+                            </div>
+                            <div className="sm:col-span-3 flex justify-end">
+                                <button
+                                    type="button"
+                                    disabled={savingCaps}
+                                    onClick={handleSaveCaps}
+                                    className="px-4 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white transition-colors"
+                                >
+                                    {savingCaps ? 'Saving Caps...' : 'Save Caps'}
+                                </button>
                             </div>
                         </div>
 
@@ -1550,11 +1601,19 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                         <div className="pt-4 border-t flex flex-wrap gap-4">
                             <button
                                 type="button"
-                                onClick={() => updatePortalConfigField('manualEmergencyLock', !portalConfig?.manualEmergencyLock)}
+                                onClick={() => {
+                                    const nextVal = !portalConfig?.manualEmergencyLock;
+                                    const msg = nextVal
+                                        ? 'LOCK the entire database? Staff and employees will be blocked from reading/writing until unlocked.'
+                                        : 'UNLOCK the database and restore normal portal access?';
+                                    if (window.confirm(msg)) {
+                                        updatePortalConfigField('manualEmergencyLock', nextVal);
+                                    }
+                                }}
                                 className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-2 ${
                                     portalConfig?.manualEmergencyLock 
                                     ? 'bg-green-600 hover:bg-green-700 text-white' 
-                                    : 'bg-red-650 hover:bg-red-700 text-white'
+                                    : 'bg-red-600 hover:bg-red-700 text-white'
                                 }`}
                             >
                                 <Lock size={12} />
@@ -1562,11 +1621,19 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
                             </button>
                             <button
                                 type="button"
-                                onClick={() => updatePortalConfigField('manualReadOnly', !portalConfig?.manualReadOnly)}
+                                onClick={() => {
+                                    const nextVal = !portalConfig?.manualReadOnly;
+                                    const msg = nextVal
+                                        ? 'Enable Read-Only Mode? All non-Super Admin saves and submissions will be paused.'
+                                        : 'Disable Read-Only Mode and allow normal saves again?';
+                                    if (window.confirm(msg)) {
+                                        updatePortalConfigField('manualReadOnly', nextVal);
+                                    }
+                                }}
                                 className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-all border flex items-center gap-2 ${
                                     portalConfig?.manualReadOnly 
                                     ? 'bg-amber-600 border-amber-600 hover:bg-amber-700 text-white' 
-                                    : 'bg-slate-50 border-slate-200 text-slate-650 hover:bg-slate-100'
+                                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
                                 }`}
                             >
                                 <Sliders size={12} />

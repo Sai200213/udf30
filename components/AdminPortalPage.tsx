@@ -821,7 +821,7 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
         return <AdminStaffManagementPage staffUsers={staffUsers} setStaffUsers={setStaffUsers} roles={roles} sites={sites} setSites={setSites} loggedInUserId={authUser?.id || ''} isSuperAdmin={isSuperAdmin} onNotify={addToast} logAction={logAction} formSections={sections} />;
       case AppView.ADMIN_PORTAL_ROLE_MANAGEMENT:
         if (!hasPermission(Permission.MANAGE_ROLES)) return accessDenied;
-        return <AdminRoleManagementPage roles={roles} setRoles={setRoles} staffUsers={staffUsers} setStaffUsers={setStaffUsers} onNotify={addToast} formSections={sections} logAction={logAction} />;
+        return <AdminRoleManagementPage roles={roles} setRoles={setRoles} staffUsers={staffUsers} setStaffUsers={setStaffUsers} onNotify={addToast} formSections={sections} logAction={logAction} isSuperAdmin={isSuperAdmin} />;
 
       case AppView.ADMIN_PORTAL_PORTAL_MODULES:
         if (!hasPermission(Permission.MANAGE_WORKFLOWS) && !hasPermission(Permission.MANAGE_SYSTEM)) return accessDenied;

@@ -17,7 +17,7 @@ import { auth } from '../firebase/config';
 import { onAuthStateChanged } from 'firebase/auth';
 import { getEmployeeProfile, getAdminProfile, getStaffProfile } from '../services/authService';
 import { resolveEffectivePortalType } from '../utils/portalUtils';
-import { invalidateConfigCache } from '../services/configCache';
+import { invalidateConfigCache, clearPrivateConfigCaches } from '../services/configCache';
 import log from '../utils/logger';
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -101,6 +101,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 // Clear stale session artifacts only when transitioning out of an authenticated session (UDF-AUD-310)
                 if (hadAuthenticatedUserRef.current) {
                     hadAuthenticatedUserRef.current = false;
+                    clearPrivateConfigCaches();
                     try {
                         sessionStorage.removeItem('activeTimelineEmployeeId');
                         sessionStorage.clear();
@@ -121,6 +122,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // CLOUD-3 & #569: Real-time custom claims, permissions, and existence/deactivation sync listener for Admin/Staff AND Employees
     useEffect(() => {
         if (!user || !user.id) return;
+        // Phase 0 Critical: Never attach employee deactivation listener to PUBLIC onboarding applicants
+        if (user.type !== UserType.ADMIN && user.type !== UserType.EMPLOYEE) return;
         const isAdminUser = user.type === UserType.ADMIN;
         const loginRedirectPath = isAdminUser ? '/' : '/login';
 
@@ -130,6 +133,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         const forceSignOut = async (reason: string) => {
             log.warn(`AuthContext: ${reason}. Terminating session immediately.`);
+            clearPrivateConfigCaches();
             try {
                 await auth.signOut();
             } catch (_) {}
@@ -143,8 +147,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 const { doc, onSnapshot } = await import('firebase/firestore');
                 if (cancelled) return;
 
-                if (!isAdminUser) {
-                    // #569: Live deactivation/relief/deletion listener for Employees
+                if (user.type === UserType.EMPLOYEE) {
+                    // #569 + Phase 0 Critical: Live deactivation/relief/deletion listener for Employees only.
+                    // Track sawRecord so mismatched-ID legacy employees aren't falsely kicked out on initial miss;
+                    // server login already blocks deleted/missing accounts, and live deletions still kick out immediately.
+                    let sawRecord = false;
                     const checkEmployeeData = async (data: Record<string, any>) => {
                         const statusLower = String(data.status || '').toLowerCase().trim();
                         if (
@@ -163,14 +170,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     const empRef = doc(db, 'employees', user.id);
                     unsubPrimary = onSnapshot(empRef, async (snap) => {
                         if (snap.exists()) {
+                            sawRecord = true;
                             if (unsubFallback) { unsubFallback(); unsubFallback = null; }
                             await checkEmployeeData(snap.data());
+                        } else if (sawRecord) {
+                            await forceSignOut('Employee record no longer exists');
                         } else if (!unsubFallback) {
                             const subRef = doc(db, 'onboarding_submissions', user.id);
                             unsubFallback = onSnapshot(subRef, async (sSnap) => {
                                 if (sSnap.exists()) {
+                                    sawRecord = true;
                                     await checkEmployeeData(sSnap.data());
-                                } else {
+                                } else if (sawRecord) {
                                     await forceSignOut('Employee record no longer exists');
                                 }
                             }, (sErr) => {

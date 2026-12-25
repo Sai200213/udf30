@@ -46,6 +46,7 @@ const ContactPage: React.FC = () => {
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (submitting) return;
         setError('');
 
         // Anti-spam bot trap
@@ -74,7 +75,8 @@ const ContactPage: React.FC = () => {
             return;
         }
 
-        if (trimmedPhone.length < 10) {
+        const phoneDigits = trimmedPhone.replace(/[\s+-]/g, '');
+        if (!/^\d{10,15}$/.test(phoneDigits)) {
             setError('Please enter a valid 10-digit mobile number.');
             return;
         }

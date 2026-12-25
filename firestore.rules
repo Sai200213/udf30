@@ -180,7 +180,7 @@ service cloud.firestore {
       // #486 & #488: Direct client writes to settings/sites and settings/roles are restricted strictly to SuperAdmin
       // (Operational site info edits route through updateSiteInfoServer; prevents privilege/supervisor escalation via triggers)
       allow create, delete: if (isPortalWritable() || isSuperAdmin()) && (
-        isSuperAdmin() || hasPermission('MANAGE_SYSTEM') ||
+        isSuperAdmin() || (hasPermission('MANAGE_SYSTEM') && !(docId in ['sites', 'roles'])) ||
         (docId == 'workflows' && hasPermission('MANAGE_WORKFLOWS')) ||
         (docId == 'form_sections' && (hasPermission('MANAGE_FORMS') || hasPermission('MANAGE_FORM_SECTIONS'))) ||
         (docId == 'portal_config' && (hasPermission('MANAGE_SYSTEM') || hasPermission('MANAGE_WORKFLOWS'))) ||
@@ -192,7 +192,7 @@ service cloud.firestore {
         (docId == 'public_stats' && (isSuperAdmin() || hasPermission('MANAGE_SYSTEM')))
       );
       allow update: if (isPortalWritable() || isSuperAdmin()) && (
-        isSuperAdmin() || hasPermission('MANAGE_SYSTEM') ||
+        isSuperAdmin() || (hasPermission('MANAGE_SYSTEM') && !(docId in ['sites', 'roles'])) ||
         (docId == 'workflows' && hasPermission('MANAGE_WORKFLOWS')) ||
         (docId == 'form_sections' && (hasPermission('MANAGE_FORMS') || hasPermission('MANAGE_FORM_SECTIONS'))) ||
         (docId == 'portal_config' && (
@@ -680,23 +680,23 @@ service cloud.firestore {
                        hasPermission('BGV_MANAGE') || 
                        hasPermission('BGV_DISPATCH_VENDOR') || 
                        hasPermission('BGV_UPLOAD_CERTIFICATE') || 
-                       hasPermission('BGV_APPROVE_REJECT')) && (hasPermission('BGV_VIEW_SCOPE_ALL') || hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
+                       hasPermission('BGV_APPROVE_REJECT')) && (hasPermission('BGV_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
                      (hasPermission('BGV_VENDOR') && (
                        (resource.data.get('vendorId', '') != '' && resource.data.get('vendorId', '') == request.auth.uid) ||
                        (request.auth.token.get('email_verified', false) == true && resource.data.get('vendorName', '') != '' && resource.data.get('vendorName', '') == request.auth.token.get('email', ''))
                      ));
       allow create: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
                        (hasPermission('BGV_MANAGE') || hasPermission('BGV_DISPATCH_VENDOR')) &&
-                       (hasPermission('BGV_VIEW_SCOPE_ALL') || hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', '')))
+                       (hasPermission('BGV_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', '')))
                      ));
-      // SEC-06, UDF-AUD-09, UDF-AUD-422 & #574: Finalized records cannot be reopened via client updates;
-      // BGV_VENDOR updates are restricted to an explicit allowlist (cannot overwrite candidate PII fields).
+      // SEC-06, UDF-AUD-09, UDF-AUD-422, #574 & Phase 5 (#1, #2): Finalized records cannot be reopened via client updates;
+      // enforce module-only BGV_VIEW_SCOPE_ALL, destination siteId scope, strict staff/vendor allowlists, and vendor bgvDocumentPath prefix.
       allow update: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
         !(resource.data.get('status', '') in ['Completed', 'COMPLETED', 'completed', 'Failed', 'FAILED', 'failed', 'Rejected', 'REJECTED', 'rejected', 'Verified', 'VERIFIED', 'verified', 'Cleared', 'CLEARED', 'cleared']) && (
           (
             (hasPermission('BGV_MANAGE') || hasPermission('BGV_DISPATCH_VENDOR') || hasPermission('BGV_UPLOAD_CERTIFICATE') || hasPermission('BGV_APPROVE_REJECT')) &&
-            (hasPermission('BGV_VIEW_SCOPE_ALL') || hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', ''))) &&
-            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['approvedBy', 'approvedDate', 'rejectionReason', 'result']) &&
+            (hasPermission('BGV_VIEW_SCOPE_ALL') || (canStaffViewSite(resource.data.get('siteId', '')) && canStaffViewSite(request.resource.data.get('siteId', '')))) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'vendorId', 'vendorName', 'vendorCaseId', 'sentToVendorDate', 'vendorSubmittedDate', 'bgvDocumentUrl', 'bgvDocumentPath', 'bgvDocumentName', 'notes', 'updatedAt']) &&
             (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
              request.resource.data.status in ['UNDER_PROCESS', 'VENDOR_SUBMITTED', 'PENDING', 'under_process', 'in-progress', 'pending', 'vendor_submitted', 'Under Process', 'Vendor Submitted'])
           ) || (
@@ -705,6 +705,9 @@ service cloud.firestore {
               (request.auth.token.get('email_verified', false) == true && resource.data.get('vendorName', '') != '' && resource.data.get('vendorName', '') == request.auth.token.get('email', ''))
             ) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'bgvDocumentUrl', 'bgvDocumentPath', 'bgvDocumentName', 'vendorSubmittedDate', 'notes', 'updatedAt']) &&
+            (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['bgvDocumentPath']) ||
+             request.resource.data.get('bgvDocumentPath', '') == '' ||
+             request.resource.data.get('bgvDocumentPath', '').matches('^employees/' + resource.data.get('employeeId', '__NONE__') + '/bgv/[^/]+$')) &&
             (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
              request.resource.data.status in ['VENDOR_SUBMITTED', 'UNDER_PROCESS', 'PENDING', 'vendor_submitted', 'under_process', 'in-progress', 'Vendor Submitted', 'Under Process'])
           )
@@ -712,7 +715,7 @@ service cloud.firestore {
       ));
       allow delete: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
         (hasPermission('BGV_MANAGE') || canAdminDeleteEmployees()) &&
-        (hasPermission('BGV_VIEW_SCOPE_ALL') || hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))
+        (hasPermission('BGV_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))
       ));
     }
 
@@ -889,17 +892,24 @@ service cloud.firestore {
         (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', ''))) &&
         !resource.data.get('itemType', '').matches('(?i).*(STAFF|ROLE|USER|WORKFLOW).*')
       ));
-      // SEC-07, UDF-F15 & #549: Substring-safe block on privileged types + require matching delete permission on create
+      // SEC-07, UDF-F15, #549 & Phase 5 (#4, #8): Allow global DESIGNATION archives for MANAGE_SYSTEM,
+      // and verify source doc exists on collection-backed archives so bogus payloads cannot be forged.
       allow create: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
         !request.resource.data.get('itemType', '').matches('(?i).*(STAFF|ROLE|USER|WORKFLOW).*') &&
-        (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', ''))) &&
+        request.resource.data.get('originalId', '') is string &&
+        request.resource.data.get('originalId', '') != '' &&
         (
-          (request.resource.data.get('itemType', '').matches('(?i).*SITE.*') && (hasPermission('SITES_MANAGE') || hasPermission('MANAGE_SITES'))) ||
           (request.resource.data.get('itemType', '').matches('(?i).*DESIGNATION.*') && hasPermission('MANAGE_SYSTEM')) ||
-          (request.resource.data.get('itemType', '').matches('(?i).*VACANCY.*') && hasPermission('VACANCIES_MANAGE')) ||
-          (request.resource.data.get('itemType', '').matches('(?i).*INVITE.*') && (hasPermission('INVITES_DELETE') || hasPermission('INVITES_MANAGE'))) ||
-          (request.resource.data.get('itemType', '').matches('(?i).*SUBMISSION.*') && hasPermission('DELETE_SUBMISSION')) ||
-          (request.resource.data.get('itemType', '').matches('(?i).*EMPLOYEE.*') && hasPermission('DELETE_EMPLOYEE'))
+          (
+            (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', ''))) &&
+            (
+              (request.resource.data.get('itemType', '').matches('(?i).*SITE.*') && (hasPermission('SITES_MANAGE') || hasPermission('MANAGE_SITES'))) ||
+              (request.resource.data.get('itemType', '').matches('(?i).*VACANCY.*') && hasPermission('VACANCIES_MANAGE') && exists(/databases/$(database)/documents/vacancies/$(request.resource.data.originalId))) ||
+              (request.resource.data.get('itemType', '').matches('(?i).*INVITE.*') && (hasPermission('INVITES_DELETE') || hasPermission('INVITES_MANAGE')) && exists(/databases/$(database)/documents/referral_invites/$(request.resource.data.originalId))) ||
+              (request.resource.data.get('itemType', '').matches('(?i).*SUBMISSION.*') && hasPermission('DELETE_SUBMISSION') && exists(/databases/$(database)/documents/onboarding_submissions/$(request.resource.data.originalId))) ||
+              (request.resource.data.get('itemType', '').matches('(?i).*EMPLOYEE.*') && hasPermission('DELETE_EMPLOYEE') && exists(/databases/$(database)/documents/employees/$(request.resource.data.originalId)))
+            )
+          )
         )
       ));
     }

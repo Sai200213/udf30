@@ -81,10 +81,8 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
 }) => {
   const { user, hasPermission } = useAuth();
   const allowedSiteIds: string[] = (user as any)?.sitesManaged || [];
-  const hasGlobalView = isSuperAdmin || 
-    hasPermission(Permission.MANAGE_SYSTEM) || 
-    hasPermission(Permission.EMPLOYEES_VIEW_SCOPE_ALL) || 
-    hasPermission(Permission.SITES_MANAGE);
+  // Phase 5 (#7): Match firestore.rules EMPLOYEES_VIEW_SCOPE_ALL strictly
+  const hasGlobalView = isSuperAdmin || hasPermission(Permission.EMPLOYEES_VIEW_SCOPE_ALL);
 
   const [items, setItems] = useState<RecycleBinItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -452,19 +450,32 @@ const AdminRecycleBinPage: React.FC<AdminRecycleBinPageProps> = ({
                       {/* Actions */}
                       <td className="py-3.5 px-4 text-right">
                         <div className="flex items-center justify-end gap-2">
-                          <button
-                            onClick={() => handleRestore(item)}
-                            disabled={isRestoring}
-                            className="inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold px-2.5 py-1.5 rounded-lg border border-emerald-200 transition-colors text-xs"
-                            title="Restore back to original state"
-                          >
-                            {isRestoring ? (
-                              <Loader2 size={13} className="animate-spin" />
-                            ) : (
-                              <RotateCcw size={13} />
-                            )}
-                            Restore
-                          </button>
+                          {(() => {
+                            const t = String(item.itemType || '').toUpperCase();
+                            const canRestoreItem = isSuperAdmin ||
+                              (t === 'EMPLOYEE' && hasPermission(Permission.DELETE_EMPLOYEE)) ||
+                              (t === 'SUBMISSION' && hasPermission(Permission.DELETE_SUBMISSION)) ||
+                              (t === 'VACANCY' && hasPermission(Permission.VACANCIES_MANAGE)) ||
+                              (t === 'INVITE' && (hasPermission(Permission.INVITES_DELETE) || hasPermission(Permission.INVITES_MANAGE))) ||
+                              (t === 'SITE' && (hasPermission(Permission.MANAGE_SITES) || hasPermission('MANAGE_ALL_SITES' as Permission))) ||
+                              (t === 'DESIGNATION' && hasPermission(Permission.MANAGE_SYSTEM));
+                            if (!canRestoreItem) return null;
+                            return (
+                              <button
+                                onClick={() => handleRestore(item)}
+                                disabled={isRestoring}
+                                className="inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold px-2.5 py-1.5 rounded-lg border border-emerald-200 transition-colors text-xs"
+                                title="Restore back to original state"
+                              >
+                                {isRestoring ? (
+                                  <Loader2 size={13} className="animate-spin" />
+                                ) : (
+                                  <RotateCcw size={13} />
+                                )}
+                                Restore
+                              </button>
+                            );
+                          })()}
 
                           {isSuperAdmin && (
                             <button

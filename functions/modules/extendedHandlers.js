@@ -809,12 +809,9 @@ exports.bulkImportEmployeesServer = secureOnCall({ timeoutSeconds: 300, memory: 
                     profileData: mergedFormData
                 };
 
-                // Multi-tenant site authority check using Firestore-verified permissions & sites (UDF13-05 / UDF-AUD-10)
+                // Multi-tenant site authority check using Firestore-verified permissions & sites (Phase 3 #1: EMPLOYEES_VIEW_SCOPE_ALL only)
                 if (!isSuperAdmin) {
-                    const hasGlobalScope = permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL') ||
-                        permissions.includes('SUBMISSIONS_VIEW_SCOPE_ALL') ||
-                        permissions.includes('MANAGE_SITES') ||
-                        permissions.includes('MANAGE_ALL_SITES');
+                    const hasGlobalScope = permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL');
                     if (!hasGlobalScope && (!siteId || !authz.sitesManaged.includes(siteId))) {
                         warnings.push({ row: rowNum, warning: `Skipped: You do not manage site "${siteName || siteId || 'Unassigned'}".` });
                         continue;
@@ -835,46 +832,65 @@ exports.bulkImportEmployeesServer = secureOnCall({ timeoutSeconds: 300, memory: 
                         };
                     }
                 }
+                let recordToWrite = employeeRecord;
                 if (overwriteMode === 'skip') {
                     if (existingMatch || usedEmpIds.has(empId)) {
                         warnings.push({ row: rowNum, warning: `Skipped existing/duplicate employee ID "${empId}".` });
                         continue;
                     }
                 } else if (overwriteMode === 'overwrite' && existingMatch) {
-                    // #508: Prevent cross-site overwrite hijack — caller must also manage the EXISTING employee's site
+                    // #508 & Phase 3 (#1): Fail closed when existing employee has no assigned site; preserve password/lifecycle state
                     if (!isSuperAdmin) {
-                        const hasGlobalScope = permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL') ||
-                            permissions.includes('SUBMISSIONS_VIEW_SCOPE_ALL') ||
-                            permissions.includes('MANAGE_SITES') ||
-                            permissions.includes('MANAGE_ALL_SITES');
+                        const hasGlobalScope = permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL');
                         const existingSites = Array.from(new Set([
                             existingMatch.currentSiteId,
                             ...(Array.isArray(existingMatch.assignedSiteIds) ? existingMatch.assignedSiteIds : [])
                         ].filter(Boolean)));
-                        if (!hasGlobalScope && existingSites.length > 0 && !existingSites.some(s => authz.sitesManaged.includes(s))) {
-                            warnings.push({ row: rowNum, warning: `Skipped overwrite of "${empId}": existing employee belongs to another site outside your scope.` });
+                        if (!hasGlobalScope && (existingSites.length === 0 || !existingSites.some(s => authz.sitesManaged.includes(s)))) {
+                            warnings.push({ row: rowNum, warning: `Skipped overwrite of "${empId}": existing employee site is outside your managed scope.` });
                             continue;
                         }
                     }
                     targetDocId = existingMatch.id;
-                    employeeRecord.portalId = existingMatch.portalId || targetDocId;
+                    const {
+                        passwordHash: _omitPw,
+                        isDefaultPassword: _omitDefPw,
+                        portalId: _omitPortalId,
+                        status: _omitStatus,
+                        isActive: _omitActive,
+                        isRelieved: _omitRelieved,
+                        profileStatus: _omitProfileStatus,
+                        ...safeOverwriteFields
+                    } = employeeRecord;
+                    recordToWrite = {
+                        ...safeOverwriteFields,
+                        portalId: existingMatch.portalId || targetDocId
+                    };
                 }
 
                 usedEmpIds.add(empId);
-                existingEmpByEmpId.set(empId, { id: targetDocId, portalId: employeeRecord.portalId });
+                existingEmpByEmpId.set(empId, {
+                    id: targetDocId,
+                    portalId: recordToWrite.portalId,
+                    currentSiteId: siteId,
+                    assignedSiteIds: siteId ? [siteId] : []
+                });
 
                 const empRef = db.collection('employees').doc(targetDocId);
                 const subRef = db.collection('onboarding_submissions').doc(targetDocId);
 
-                batch.set(empRef, employeeRecord, { merge: overwriteMode === 'overwrite' });
+                const isOverwriteExisting = overwriteMode === 'overwrite' && Boolean(existingMatch);
+                batch.set(empRef, recordToWrite, { merge: isOverwriteExisting });
                 batch.set(subRef, {
-                    ...employeeRecord,
+                    ...recordToWrite,
                     formData: mergedFormData,
-                    status: isRelievedMode ? 'Relieved' : 'Approved',
-                    submissionDate: nowIso,
-                    approvedAt: nowIso,
-                    approvedBy: authz.name || 'Bulk Import'
-                }, { merge: overwriteMode === 'overwrite' });
+                    ...(isOverwriteExisting ? {} : {
+                        status: isRelievedMode ? 'Relieved' : 'Approved',
+                        submissionDate: nowIso,
+                        approvedAt: nowIso,
+                        approvedBy: authz.name || 'Bulk Import'
+                    })
+                }, { merge: isOverwriteExisting });
 
                 batchOps += 2;
                 successfulImports++;
@@ -2070,6 +2086,27 @@ exports.updateStaffUserServer = secureOnCall({ timeoutSeconds: 60 }, async (requ
     }
 
     if (isOverridesOnly) {
+        // Phase 1 (#1): Enforce caller scope over target's existing role & existing elevated overrides in overridesOnly mode
+        if (!callerAuthz.isSuperAdmin) {
+            const RESTRICTED_STAFF_PRIVS = new Set(['MANAGE_SYSTEM', 'MANAGE_ROLES', 'MANAGE_STAFF']);
+            const existingRoleId = String(currentData.roleId || '').trim();
+            if (existingRoleId) {
+                const existingRoleSnap = await db.collection('roles').doc(existingRoleId).get();
+                if (existingRoleSnap.exists) {
+                    const existingRolePerms = Array.isArray(existingRoleSnap.data()?.permissions) ? existingRoleSnap.data().permissions : [];
+                    if (existingRolePerms.some(p => (RESTRICTED_STAFF_PRIVS.has(p) && !callerAuthz.permissions.includes(p)) || !callerAuthz.permissions.includes(p))) {
+                        throw new functions.https.HttpsError('permission-denied', 'Cannot modify overrides for staff holding a role with permissions you do not hold.');
+                    }
+                }
+            }
+            const curOverridesObj = (currentData.permissionOverrides && typeof currentData.permissionOverrides === 'object')
+                ? currentData.permissionOverrides
+                : {};
+            const elevatedExisting = Object.entries(curOverridesObj).filter(([, v]) => v === true).map(([k]) => k);
+            if (elevatedExisting.some(p => !callerAuthz.permissions.includes(p))) {
+                throw new functions.https.HttpsError('permission-denied', 'Cannot modify overrides for staff holding override permissions you do not hold.');
+            }
+        }
         const prevOverrides = (currentData.permissionOverrides && typeof currentData.permissionOverrides === 'object')
             ? currentData.permissionOverrides
             : {};
@@ -2226,28 +2263,36 @@ exports.updateStaffUserServer = secureOnCall({ timeoutSeconds: 60 }, async (requ
     const currentEmail = String(currentData.email || '').trim().toLowerCase();
     const currentUsernameLower = String(currentData.usernameLower || currentData.username || '').trim().toLowerCase();
 
-    // Check username uniqueness if changed
+    // Check username uniqueness if changed (Phase 1 #1: also check users collection)
     if (lowerUsername !== currentUsernameLower) {
-        const [uSnap1, uSnap2] = await Promise.all([
+        const [uSnap1, uSnap2, legacyU1, legacyU2] = await Promise.all([
             db.collection('staff_accounts').where('usernameLower', '==', lowerUsername).limit(5).get(),
-            db.collection('staff_accounts').where('username', 'in', [cleanUsername, lowerUsername]).limit(5).get()
+            db.collection('staff_accounts').where('username', 'in', [cleanUsername, lowerUsername]).limit(5).get(),
+            db.collection('users').where('usernameLower', '==', lowerUsername).limit(5).get(),
+            db.collection('users').where('username', 'in', [cleanUsername, lowerUsername]).limit(5).get()
         ]);
-        const conflict = [...uSnap1.docs, ...uSnap2.docs].some(d => d.id !== cleanUid);
+        const conflict = [...uSnap1.docs, ...uSnap2.docs, ...legacyU1.docs, ...legacyU2.docs].some(d => d.id !== cleanUid);
         if (conflict) {
             throw new functions.https.HttpsError('already-exists', `Username "${cleanUsername}" is already taken.`);
         }
     }
 
-    // Check email uniqueness and sync Firebase Auth if email changed
+    // Check email uniqueness and sync Firebase Auth if email changed (Phase 1 #1: also check users collection)
     let emailChanged = false;
     if (cleanEmail !== currentEmail) {
         emailChanged = true;
-        const [staffEmailSnap, empEmailSnap, empGoogleSnap] = await Promise.all([
+        const [staffEmailSnap, legacyUserEmailSnap, empEmailSnap, empGoogleSnap] = await Promise.all([
             db.collection('staff_accounts').where('email', '==', cleanEmail).limit(5).get(),
+            db.collection('users').where('email', '==', cleanEmail).limit(5).get(),
             db.collection('employees').where('email', '==', cleanEmail).limit(5).get(),
             db.collection('employees').where('linkedGoogleEmail', '==', cleanEmail).limit(5).get()
         ]);
-        if (staffEmailSnap.docs.some(d => d.id !== cleanUid) || !empEmailSnap.empty || !empGoogleSnap.empty) {
+        if (
+            staffEmailSnap.docs.some(d => d.id !== cleanUid) ||
+            legacyUserEmailSnap.docs.some(d => d.id !== cleanUid) ||
+            !empEmailSnap.empty ||
+            !empGoogleSnap.empty
+        ) {
             throw new functions.https.HttpsError('already-exists', `Email "${cleanEmail}" is already in use by another account.`);
         }
     }
@@ -2277,11 +2322,8 @@ exports.updateStaffUserServer = secureOnCall({ timeoutSeconds: 60 }, async (requ
 
     const cleanSites = Array.isArray(sitesManaged) ? Array.from(new Set(sitesManaged.filter(Boolean).map(String))) : [];
     if (!callerAuthz.isSuperAdmin) {
-        const callerHasGlobalSites =
-            callerAuthz.permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL') ||
-            callerAuthz.permissions.includes('SITES_MANAGE') ||
-            callerAuthz.permissions.includes('MANAGE_SITES') ||
-            callerAuthz.permissions.includes('MANAGE_ALL_SITES');
+        // Phase 1 (#1): Only MANAGE_ALL_SITES (or SuperAdmin) may assign arbitrary sites across branches
+        const callerHasGlobalSites = callerAuthz.permissions.includes('MANAGE_ALL_SITES');
         if (!callerHasGlobalSites) {
             const prevSitesSet = new Set(Array.isArray(currentData.sitesManaged) ? currentData.sitesManaged.map(String) : []);
             const unauthorizedSite = cleanSites.find(s => !prevSitesSet.has(s) && !callerAuthz.sitesManaged.includes(s));

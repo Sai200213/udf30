@@ -262,7 +262,7 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [token, guestVerified]);
 
   useEffect(() => {
     if (initialSignOutDone) {

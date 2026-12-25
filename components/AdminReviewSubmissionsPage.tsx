@@ -472,6 +472,8 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
   const [isSavingRecruiter, setIsSavingRecruiter] = useState(false);
   const [isSavingApprovalRecruiter, setIsSavingApprovalRecruiter] = useState(false);
   const [isSubmittingApproval, setIsSubmittingApproval] = useState(false);
+  const [isReverting, setIsReverting] = useState(false);
+  const loadReqIdRef = React.useRef(0);
   const [approvalModalNotice, setApprovalModalNotice] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
   const [detailsModalNotice, setDetailsModalNotice] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
 
@@ -1089,7 +1091,9 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
   const config = workflowConfigs.find(c => c.moduleId === 'SUBMISSIONS');
 
   const loadMoreData = async (reset: boolean = false) => {
-    if (isLoading) return;
+    // Phase 2 (#12): Never silently drop filter/search resets while an older fetch is still in flight
+    if (isLoading && !reset) return;
+    const reqId = ++loadReqIdRef.current;
 
     // Only block if user cannot see all (no VIEW_SCOPE_ALL) AND has no site assignments
     // Field Officers are site-restricted even with SUBMISSIONS_APPROVE
@@ -1115,6 +1119,8 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
         'applicantName'
       );
 
+      if (reqId !== loadReqIdRef.current) return;
+
       if (reset) {
         setPaginatedData(result.submissions);
       } else {
@@ -1123,9 +1129,13 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
       setLastDoc(result.lastDoc);
       setHasMore(result.hasMore);
     } catch (error) {
-      console.error("Pagination Error:", error);
+      if (reqId === loadReqIdRef.current) {
+        console.error("Pagination Error:", error);
+      }
     } finally {
-      setIsLoading(false);
+      if (reqId === loadReqIdRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -1647,7 +1657,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
   };
 
   const handleRevert = async (targetLevel?: number) => {
-    if (!approvalTargetSubmission || !onRevert) return;
+    if (!approvalTargetSubmission || !onRevert || isReverting || isSubmittingApproval) return;
     setApprovalModalNotice(null);
     const siteName = String(approvalTargetSubmission.data?.['52ae217b-2602-4337-a1cd-a1f9bd36a4b0'] || '');
     const site = sites?.find(s => s.name === siteName || s.id === siteName);
@@ -1661,6 +1671,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
     }
 
     if (window.confirm(`Are you sure you want to revert this submission to Level ${levelToRevert}? This will return it to the previous approval stage.`)) {
+      setIsReverting(true);
       try {
         await onRevert(approvalTargetSubmission.id, levelToRevert, adminComments);
         setIsApprovalModalOpen(false);
@@ -1669,6 +1680,8 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
         loadMoreData(true);
       } catch (err: any) {
         setApprovalModalNotice({ type: 'error', message: `Revert Failed: ${err.message}` });
+      } finally {
+        setIsReverting(false);
       }
     }
   };
@@ -2813,10 +2826,11 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
 
                             <Button
                               variant="secondary"
+                              disabled={isReverting || isSubmittingApproval}
                               onClick={() => handleRevert(isSuperAdmin ? revertTargetLevel : effectiveLevel - 1)}
-                              className="bg-amber-100 text-amber-700 hover:bg-amber-200 border-amber-300 font-semibold"
+                              className="bg-amber-100 text-amber-700 hover:bg-amber-200 border-amber-300 font-semibold disabled:opacity-50"
                             >
-                              {isSuperAdmin ? 'Revert' : `Revert to Level ${effectiveLevel - 1}`}
+                              {isReverting ? 'Reverting...' : (isSuperAdmin ? 'Revert' : `Revert to Level ${effectiveLevel - 1}`)}
                             </Button>
                           </div>
                         </div>
@@ -3364,6 +3378,11 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                         className="bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-xs shadow-sm disabled:opacity-50"
                         onClick={async () => {
                           if (isFormSyncing) return;
+                          // Phase 2 (#14): Confirm before appending a duplicate row when already synced
+                          const isAlreadySynced = (sub as any).googleFormSyncStatus === 'synced';
+                          if (isAlreadySynced && !window.confirm('This candidate was already synced to the Google Form/Sheet. Re-syncing may create a duplicate row. Continue?')) {
+                            return;
+                          }
                           setIsFormSyncing(true);
                           try {
                             const { syncSubmissionToGoogleForm } = await import('../src/services/employeeService');

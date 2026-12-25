@@ -270,49 +270,30 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             return;
         }
 
+        // Phase 4 (#2): Scope each module strictly to its own *_VIEW_SCOPE_ALL permission to match firestore.rules
         if (moduleId === 'LEAVES') {
-            const hasLeaveGlobal = isSuperAdmin ||
-                hasPermission(Permission.LEAVES_VIEW_SCOPE_ALL) ||
-                hasPermission(Permission.EMPLOYEES_VIEW_SCOPE_ALL) ||
-                hasPermission(Permission.SUBMISSIONS_VIEW_SCOPE_ALL) ||
-                hasPermission(Permission.MANAGE_SITES) ||
-                hasPermission('MANAGE_ALL_SITES' as Permission);
+            const hasLeaveGlobal = isSuperAdmin || hasPermission(Permission.LEAVES_VIEW_SCOPE_ALL);
             const unsub = subscribeToLeaveRequests((reqs) => {
                 log.log(`[DataContext] Received ${reqs.length} pending leave requests (on-demand)`);
                 setLeaveRequests(reqs);
             }, hasLeaveGlobal ? undefined : staffAssignedSiteIds);
             dynamicUnsubsRef.current.push(unsub);
         } else if (moduleId === 'ACCOUNT_UPDATES') {
-            const hasUpdateGlobal = isSuperAdmin ||
-                hasPermission(Permission.ACCOUNT_UPDATES_VIEW_SCOPE_ALL) ||
-                hasPermission(Permission.EMPLOYEES_VIEW_SCOPE_ALL) ||
-                hasPermission(Permission.SUBMISSIONS_VIEW_SCOPE_ALL) ||
-                hasPermission(Permission.MANAGE_SITES) ||
-                hasPermission('MANAGE_ALL_SITES' as Permission);
+            const hasUpdateGlobal = isSuperAdmin || hasPermission(Permission.ACCOUNT_UPDATES_VIEW_SCOPE_ALL);
             const unsub = subscribeToAccountUpdates((reqs) => {
                 log.log(`[DataContext] Received ${reqs.length} pending account updates (on-demand)`);
                 setAccountUpdateRequests(reqs);
             }, hasUpdateGlobal ? undefined : staffAssignedSiteIds);
             dynamicUnsubsRef.current.push(unsub);
         } else if (moduleId === 'DISCIPLINE') {
-            const hasDisciplineGlobal = isSuperAdmin ||
-                hasPermission(Permission.DISCIPLINE_VIEW_SCOPE_ALL) ||
-                hasPermission(Permission.EMPLOYEES_VIEW_SCOPE_ALL) ||
-                hasPermission(Permission.SUBMISSIONS_VIEW_SCOPE_ALL) ||
-                hasPermission(Permission.MANAGE_SITES) ||
-                hasPermission('MANAGE_ALL_SITES' as Permission);
+            const hasDisciplineGlobal = isSuperAdmin || hasPermission(Permission.DISCIPLINE_VIEW_SCOPE_ALL);
             const unsub = subscribeToDisciplinaryActions((actions) => {
                 log.log(`[DataContext] Received ${actions.length} disciplinary actions (on-demand)`);
                 setDisciplinaryActions(actions);
             }, hasDisciplineGlobal ? undefined : staffAssignedSiteIds);
             dynamicUnsubsRef.current.push(unsub);
         } else if (moduleId === 'RESIGNATIONS') {
-            const hasResigGlobal = isSuperAdmin ||
-                hasPermission(Permission.RESIGNATIONS_VIEW_SCOPE_ALL) ||
-                hasPermission(Permission.EMPLOYEES_VIEW_SCOPE_ALL) ||
-                hasPermission(Permission.SUBMISSIONS_VIEW_SCOPE_ALL) ||
-                hasPermission(Permission.MANAGE_SITES) ||
-                hasPermission('MANAGE_ALL_SITES' as Permission);
+            const hasResigGlobal = isSuperAdmin || hasPermission(Permission.RESIGNATIONS_VIEW_SCOPE_ALL);
             const unsub = subscribeToResignationRequests((reqs) => {
                 log.log(`[DataContext] Received ${reqs.length} resignations (on-demand)`);
                 setResignationRequests(reqs);

@@ -60,6 +60,7 @@ const BlogsPage: React.FC = () => {
     const [vacancies, setVacancies] = useState<Vacancy[]>([]);
     const [sites, setSites] = useState<Site[]>([]);
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState(false);
     const [expandedRole, setExpandedRole] = useState<string | null>(null);
     const [selectedPost, setSelectedPost] = useState<BlogPost | null>(null);
     const [isAccessLocked, setIsAccessLocked] = useState(false);
@@ -164,6 +165,11 @@ const BlogsPage: React.FC = () => {
                 missedSlugRef.current = postId;
                 applyResolvedPost(null);
             }
+        }).catch(err => {
+            if (cancelled) return;
+            console.error("Failed to fetch blog post:", err);
+            missedSlugRef.current = postId;
+            applyResolvedPost(null);
         });
 
         return () => {
@@ -189,10 +195,12 @@ const BlogsPage: React.FC = () => {
 
     const loadInitialData = async () => {
         loadedAuthStateRef.current = Boolean(isEmployee || isStaff);
+        setLoading(true);
+        setLoadError(false);
         try {
             const [postsPage, vacancyData, sitesData] = await Promise.all([
                 getBlogPostsPage({ pageSize: DEFAULT_BLOG_PAGE_SIZE }),
-                import('../src/services/vacancyService').then(m => m.getOpenVacancies()),
+                import('../src/services/vacancyService').then(m => m.getOpenVacancies()).catch(() => []),
                 getSites().catch(() => [])
             ]);
             setPosts(postsPage.posts);
@@ -202,6 +210,7 @@ const BlogsPage: React.FC = () => {
             setSites(sitesData);
         } catch (err) {
             console.error("Failed to load blogs data", err);
+            setLoadError(true);
         } finally {
             setLoading(false);
         }
@@ -396,11 +405,11 @@ const BlogsPage: React.FC = () => {
                                 {relatedPosts.map(p => (
                                     <a 
                                         key={p.id}
-                                        href={`/blogs/${generateBlogSlug(p.title)}`}
+                                        href={`/blogs/${p.slug || generateBlogSlug(p.title)}`}
                                         onClick={(e) => {
                                             e.preventDefault();
                                             setSelectedPost(p);
-                                            navigate(`/blogs/${generateBlogSlug(p.title)}`);
+                                            navigate(`/blogs/${p.slug || generateBlogSlug(p.title)}`);
                                             window.scrollTo(0, 0);
                                         }}
                                         className="group block border-b border-slate-50 last:border-0 pb-3 last:pb-0"
@@ -495,19 +504,35 @@ const BlogsPage: React.FC = () => {
                             {filteredPosts.length === 0 ? (
                                 <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center">
                                     <BookOpen className="h-10 w-10 text-slate-300 mx-auto mb-3" />
-                                    <p className="text-slate-500 text-sm font-semibold">No articles found matching search</p>
-                                    <p className="text-slate-400 text-xs mt-1">Try updating your filters or search query.</p>
+                                    {loadError && posts.length === 0 ? (
+                                        <>
+                                            <p className="text-slate-700 text-sm font-semibold">Could not load articles right now</p>
+                                            <p className="text-slate-400 text-xs mt-1">The connection took too long on first load. Please try again.</p>
+                                            <button
+                                                type="button"
+                                                onClick={loadInitialData}
+                                                className="mt-4 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition-colors"
+                                            >
+                                                Retry
+                                            </button>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <p className="text-slate-500 text-sm font-semibold">No articles found matching search</p>
+                                            <p className="text-slate-400 text-xs mt-1">Try updating your filters or search query.</p>
+                                        </>
+                                    )}
                                 </div>
                             ) : (
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                                     {filteredPosts.map(post => (
                                         <a
                                             key={post.id}
-                                            href={`/blogs/${generateBlogSlug(post.title)}`}
+                                            href={`/blogs/${post.slug || generateBlogSlug(post.title)}`}
                                             onClick={(e) => {
                                                 e.preventDefault();
                                                 setSelectedPost(post);
-                                                navigate(`/blogs/${generateBlogSlug(post.title)}`);
+                                                navigate(`/blogs/${post.slug || generateBlogSlug(post.title)}`);
                                             }}
                                             className="bg-white rounded-2xl border border-slate-200 overflow-hidden hover:shadow-md hover:border-slate-300 transition-all duration-300 cursor-pointer flex flex-col justify-between block no-underline text-inherit"
                                         >

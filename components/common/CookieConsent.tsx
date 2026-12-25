@@ -30,12 +30,12 @@ const CookieConsent: React.FC = () => {
     }, []);
 
     const handleAccept = () => {
-        localStorage.setItem('cookieConsent', 'accepted');
+        try { localStorage.setItem('cookieConsent', 'accepted'); } catch {}
         setIsVisible(false);
     };
 
     const handleDecline = () => {
-        localStorage.setItem('cookieConsent', 'declined');
+        try { localStorage.setItem('cookieConsent', 'declined'); } catch {}
         setIsVisible(false);
     };
 

@@ -3252,6 +3252,25 @@ exports.moveStorageFolder = secureOnCall(async (request) => {
             authz.permissions.includes('MANAGE_ALL_SITES');
 
         if (isAdminOrStaff) {
+            // Phase 7 (#2): Require explicit write permission and protect /bgv/ and /disciplinary/ subfolders
+            if (!authz.isSuperAdmin) {
+                const canMoveGeneral = [
+                    'EMPLOYEES_EDIT_PROFILE', 'EMPLOYEES_EDIT', 'SUBMISSIONS_APPROVE',
+                    'BGV_MANAGE', 'BGV_UPLOAD_CERTIFICATE', 'DISCIPLINE_MANAGE',
+                    'MANAGE_SYSTEM', 'MANAGE_ALL_SITES'
+                ].some(p => authz.permissions.includes(p));
+                if (!canMoveGeneral) {
+                    throw new functions.https.HttpsError('permission-denied', 'You do not have permission to move stored documents.');
+                }
+                const touchesBgv = cleanSource.split('/')[2] === 'bgv' || cleanDest.split('/')[2] === 'bgv';
+                if (touchesBgv && !authz.permissions.includes('BGV_MANAGE') && !authz.permissions.includes('BGV_UPLOAD_CERTIFICATE')) {
+                    throw new functions.https.HttpsError('permission-denied', 'You do not have permission to move BGV documents.');
+                }
+                const touchesDiscipline = cleanSource.split('/')[2] === 'disciplinary' || cleanDest.split('/')[2] === 'disciplinary';
+                if (touchesDiscipline && !authz.permissions.includes('DISCIPLINE_MANAGE') && !authz.permissions.includes('MANAGE_SYSTEM')) {
+                    throw new functions.https.HttpsError('permission-denied', 'You do not have permission to move disciplinary documents.');
+                }
+            }
             if (!hasGlobalScope) {
                 const getDocSites = (d = {}) => Array.from(new Set([
                     d.currentSiteId,
@@ -3305,8 +3324,9 @@ exports.moveStorageFolder = secureOnCall(async (request) => {
 
             const ownsSource = ['onboarding', 'employees', 'draft_submissions'].includes(sourceParts[0]) && !!sourceId && allowedIds.has(sourceId);
             const ownsDest = ['onboarding', 'employees', 'draft_submissions'].includes(destParts[0]) && !!destId && allowedIds.has(destId);
+            const touchesRestrictedSub = ['bgv', 'disciplinary'].includes(sourceParts[2] || '') || ['bgv', 'disciplinary'].includes(destParts[2] || '');
 
-            if (!ownsSource || !ownsDest) {
+            if (!ownsSource || !ownsDest || touchesRestrictedSub) {
                 console.warn(`[SECURITY] IDOR file move blocked: User ${uid} attempted moving "${sourcePath}" to "${destinationPath}"`);
                 throw new functions.https.HttpsError('permission-denied', 'Access denied. You can only move files within your own employee profile.');
             }
@@ -3454,8 +3474,10 @@ exports.deleteStoragePath = secureOnCall(async (request) => {
     }
 
     // 2. Candidate / Employee / Staff self-deletion or HMAC-verified Correction Session checks (UDF-AUD-05 / UDF-AUD-172 / UDF-AUD-164)
+    // Phase 7 (#2): Employees may never self-delete their own /bgv/ or /disciplinary/ records
+    const isRestrictedSelfSubfolder = pathSegments[0] === 'employees' && ['bgv', 'disciplinary'].includes(pathSegments[2] || '');
     const verifiedEmail = (token.email_verified && token.email) ? String(token.email).toLowerCase().trim() : '';
-    if (!isAuthorized) {
+    if (!isAuthorized && !isRestrictedSelfSubfolder) {
         if (
             cleanPath.startsWith(`onboarding/${uid}/`) ||
             cleanPath.startsWith(`draft_submissions/${uid}/`) ||
@@ -3838,23 +3860,28 @@ exports.autoDeleteRecycleBin = onSchedule({
             const uniqueId = docSnap.id;
             console.log(`[CRON] Hard deleting ${collectionName} ${uniqueId}${isAbandoned ? ' (Abandoned >30d)' : ` (deletedAt: ${data.deletedAt})`}`);
 
-            // 1. Delete all associated Firebase Storage prefixes across docId, employeeId, portalId, and uid (UDF-AUD-56)
+            // 1. Delete all associated Firebase Storage prefixes across docId, employeeId, portalId, and uid (UDF-AUD-56, Phase 5 #6: strict safe-ID filter)
+            const isSafeCronStorageId = (val) => {
+                if (typeof val !== 'string') return false;
+                const clean = val.trim();
+                return /^[a-zA-Z0-9_-]{3,}$/.test(clean) && clean.toLowerCase() !== 'none';
+            };
             if (collectionName === 'employees') {
                 const empStoragePrefixes = Array.from(new Set(
                     [docSnap.id, data.employeeId, data.portalId]
-                        .filter(Boolean)
+                        .filter(isSafeCronStorageId)
                         .map(id => `employees/${String(id).trim()}/`)
                 ));
                 await Promise.all(empStoragePrefixes.map(p => bucket.deleteFiles({ prefix: p, force: true }).catch(() => { })));
-                if (data.portalId || data.submissionId) {
-                    const subPrefId = data.submissionId || data.portalId;
-                    await bucket.deleteFiles({ prefix: `onboarding/${subPrefId}/`, force: true }).catch(() => { });
+                const subPrefId = data.submissionId || data.portalId;
+                if (isSafeCronStorageId(subPrefId)) {
+                    await bucket.deleteFiles({ prefix: `onboarding/${String(subPrefId).trim()}/`, force: true }).catch(() => { });
                 }
                 console.log(`[CRON] Wiped Firebase Storage folders for employee ${docSnap.id}`);
             } else if (collectionName === 'onboarding_submissions') {
                 const onbPrefixes = Array.from(new Set(
                     [docSnap.id, data.linkedUid, data.uid]
-                        .filter(Boolean)
+                        .filter(isSafeCronStorageId)
                         .map(id => `onboarding/${String(id).trim()}/`)
                 ));
                 await Promise.all(onbPrefixes.map(p => bucket.deleteFiles({ prefix: p, force: true }).catch(() => { })));
@@ -3943,21 +3970,22 @@ exports.autoDeleteRecycleBin = onSchedule({
                 const origId = binData.originalId;
                 const innerData = binData.data || {};
                 try {
+                    const isSafePrefixToken = (v) => typeof v === 'string' && /^[a-zA-Z0-9_-]{3,}$/.test(v.trim()) && v.trim().toLowerCase() !== 'none';
                     if (iType === 'EMPLOYEE' && origId) {
-                        const empTarget = await db.collection('employees').doc(origId).get();
-                        if (empTarget.exists) {
+                        const empTarget = isSafePrefixToken(origId) ? await db.collection('employees').doc(origId).get() : null;
+                        if (empTarget && empTarget.exists) {
                             await performHardDelete(empTarget, 'employees', true);
                         } else {
                             const empIdVal = innerData.employeeId;
-                            await bucket.deleteFiles({ prefix: `employees/${origId}/`, force: true }).catch(() => { });
-                            if (empIdVal) await bucket.deleteFiles({ prefix: `employees/${empIdVal}/`, force: true }).catch(() => { });
+                            if (isSafePrefixToken(origId)) await bucket.deleteFiles({ prefix: `employees/${origId.trim()}/`, force: true }).catch(() => { });
+                            if (isSafePrefixToken(empIdVal)) await bucket.deleteFiles({ prefix: `employees/${empIdVal.trim()}/`, force: true }).catch(() => { });
                         }
                     } else if (iType === 'SUBMISSION' && origId) {
-                        const subTarget = await db.collection('onboarding_submissions').doc(origId).get();
-                        if (subTarget.exists) {
+                        const subTarget = isSafePrefixToken(origId) ? await db.collection('onboarding_submissions').doc(origId).get() : null;
+                        if (subTarget && subTarget.exists) {
                             await performHardDelete(subTarget, 'onboarding_submissions', true);
-                        } else {
-                            await bucket.deleteFiles({ prefix: `onboarding/${origId}/`, force: true }).catch(() => { });
+                        } else if (isSafePrefixToken(origId)) {
+                            await bucket.deleteFiles({ prefix: `onboarding/${origId.trim()}/`, force: true }).catch(() => { });
                         }
                     } else if (iType === 'STAFF' && origId) {
                         const [saSnap, uSnap] = await Promise.all([
@@ -5073,9 +5101,8 @@ exports.getUploadUrl = secureOnCall(async (request) => {
                     if (authz.isSuperAdmin) {
                         isAuthorized = true;
                     } else if (authz.isActiveStaff) {
+                        // Phase 7 (#1): Remove unrelated SUBMISSIONS_VIEW_SCOPE_ALL and MANAGE_SITES bypasses
                         const hasGlobal = authz.permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL') ||
-                            authz.permissions.includes('SUBMISSIONS_VIEW_SCOPE_ALL') ||
-                            authz.permissions.includes('MANAGE_SITES') ||
                             authz.permissions.includes('MANAGE_ALL_SITES');
                         if (hasGlobal) {
                             isAuthorized = true;
@@ -5176,27 +5203,21 @@ exports.getUploadUrl = secureOnCall(async (request) => {
                 const subFolder = pathParts[2] || '';
 
                 if (authz.isBgvVendor) {
-                    // Vendors may only upload to /bgv/ subfolder for their strictly assigned BGV cases
+                    // Vendors may only upload to /bgv/ subfolder for their strictly assigned BGV cases (Phase 7 #1: UID-only match)
                     if (subFolder === 'bgv') {
                         const bgvSnap = await db.collection('bgv_records').where('employeeId', '==', targetEmpId).limit(5).get();
                         for (const d of bgvSnap.docs) {
                             const bgvData = d.data() || {};
-                            const staffNameLower = (authz.name || '').toLowerCase().trim();
-                            const bgvVendorName = (bgvData.vendorName || '').toLowerCase().trim();
-                            const isVendorMatch = bgvData.vendorId
-                                ? bgvData.vendorId === uid
-                                : (bgvVendorName && staffNameLower && bgvVendorName === staffNameLower);
-                            if (isVendorMatch) {
+                            if (bgvData.vendorId && bgvData.vendorId === uid) {
                                 isAuthorized = true;
                                 break;
                             }
                         }
                     }
                 } else if (authz.isActiveStaff) {
-                    // Staff upload: verify live site scoping or global permissions (including assignedSiteIds)
+                    // Phase 7 (#1): BGV_VIEW_SCOPE_ALL only applies to /bgv/ subfolder; remove MANAGE_SITES bypass
                     const hasGlobal = permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL') ||
-                        permissions.includes('BGV_VIEW_SCOPE_ALL') ||
-                        permissions.includes('MANAGE_SITES') ||
+                        (subFolder === 'bgv' && permissions.includes('BGV_VIEW_SCOPE_ALL')) ||
                         permissions.includes('MANAGE_ALL_SITES');
                     if (hasGlobal) {
                         isAuthorized = true;
@@ -7551,12 +7572,11 @@ exports.approveOnboardingServer = secureOnCall(async (request) => {
         }
     }
 
-    // 3. Site authorization check using verified Firestore sitesManaged & permissions (UDF-AUD-10)
-    const subSiteId = siteId || subData.siteId || (subData.formData && subData.formData.siteId) || '';
+    // 3. Site authorization check using authoritative submission siteId (Phase 2 #1: never trust client-supplied siteId or MANAGE_SITES)
+    const subSiteId = subData.siteId || (subData.formData && subData.formData.siteId) || '';
     if (!isSuperAdmin) {
         const hasGlobalScope = permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL') ||
             permissions.includes('SUBMISSIONS_VIEW_SCOPE_ALL') ||
-            permissions.includes('MANAGE_SITES') ||
             permissions.includes('MANAGE_ALL_SITES');
         if (!hasGlobalScope && (!subSiteId || !authz.sitesManaged.includes(subSiteId))) {
             throw new functions.https.HttpsError('permission-denied', `You do not have management authority for site "${subSiteId || 'Unassigned'}".`);
@@ -7590,6 +7610,8 @@ exports.approveOnboardingServer = secureOnCall(async (request) => {
             .map(id => `onboarding/${id.trim()}`)
     ));
 
+    // Phase 2 (#4): Copy Storage files FIRST without deleting sources; delete originals only AFTER transaction commits.
+    const copiedSourceFiles = [];
     try {
         const bucket = admin.storage().bucket();
         for (const srcPref of candidateOnboardingPrefixes) {
@@ -7597,11 +7619,11 @@ exports.approveOnboardingServer = secureOnCall(async (request) => {
             for (const file of files) {
                 const destPath = file.name.replace(srcPref, newStoragePath);
                 await file.copy(destPath);
-                await file.delete().catch(() => { });
+                copiedSourceFiles.push(file);
             }
         }
     } catch (storageErr) {
-        console.warn(`[approveOnboardingServer] Storage move warning for ${submissionId}:`, storageErr.message);
+        console.warn(`[approveOnboardingServer] Storage copy warning for ${submissionId}:`, storageErr.message);
     }
 
     // Recursively rewrite any storage paths in profileData from onboarding/* to employees/{submissionId}/joining
@@ -7666,16 +7688,17 @@ exports.approveOnboardingServer = secureOnCall(async (request) => {
         profileCompletionStatus: profileCompletionData?.profileCompletionStatus === 'INCOMPLETE' ? 'INCOMPLETE' : 'COMPLETE',
         pendingProfileFields: profileCompletionData?.profileCompletionStatus === 'INCOMPLETE' ? (profileCompletionData?.pendingProfileFields || []) : [],
         pendingProfileNote: profileCompletionData?.profileCompletionStatus === 'INCOMPLETE' ? (profileCompletionData?.pendingProfileNote || '') : '',
-        aadhaarNumber: request.data.aadhaarNumber || subData.aadhaarNumber || null,
-        panNumber: request.data.panNumber || subData.panNumber || null,
-        uanNumber: request.data.uanNumber || subData.uanNumber || null,
-        phoneNumber: request.data.phoneNumber || subData.phoneNumber || null,
+        // Phase 2 (#2): Derive statutory IDs and passwordHash strictly from authoritative submission doc
+        aadhaarNumber: subData.aadhaarNumber || null,
+        panNumber: subData.panNumber || null,
+        uanNumber: subData.uanNumber || null,
+        phoneNumber: subData.phoneNumber || null,
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
         lastUpdated: new Date().toISOString()
     };
 
-    const resolvedPasswordHash = request.data.passwordHash || subData.passwordHash || null;
-    const resolvedIsDefaultPassword = request.data.isDefaultPassword !== undefined ? request.data.isDefaultPassword : (subData.isDefaultPassword || false);
+    const resolvedPasswordHash = subData.passwordHash || null;
+    const resolvedIsDefaultPassword = Boolean(subData.isDefaultPassword);
     if (resolvedPasswordHash) {
         newEmployee.passwordHash = resolvedPasswordHash;
         newEmployee.isDefaultPassword = resolvedIsDefaultPassword;
@@ -7703,7 +7726,7 @@ exports.approveOnboardingServer = secureOnCall(async (request) => {
                 }
             }
         }
-        const phoneOrAadhaar = request.data.phoneNumber || subData.phoneNumber || request.data.aadhaarNumber || subData.aadhaarNumber || '';
+        const phoneOrAadhaar = subData.phoneNumber || subData.aadhaarNumber || '';
         const cleanSuffix = (phoneOrAadhaar || '').replace(/\D/g, '').slice(-4);
         const serverDefaultPassword = `${firstName}${year}${cleanSuffix ? '@' + cleanSuffix : ''}`;
         newEmployee.passwordHash = await hashPassword(serverDefaultPassword);
@@ -7723,11 +7746,13 @@ exports.approveOnboardingServer = secureOnCall(async (request) => {
         ? db.collection('referral_invites').doc(subData.inviteId)
         : null;
 
-    // Atomic transaction prevents double-approval race conditions when two admins click simultaneously (#515)
+    // Atomic transaction prevents double-approval & duplicate employeeId TOCTOU races (#515, Phase 2 #3)
+    const empIdLockRef = db.collection('_employee_id_locks').doc(cleanEmpId);
     await db.runTransaction(async (tx) => {
-        const [freshSubSnap, freshEmpSnap, freshInviteSnap] = await Promise.all([
+        const [freshSubSnap, freshEmpSnap, empIdLockSnap, freshInviteSnap] = await Promise.all([
             tx.get(subRef),
             tx.get(empDocRef),
+            tx.get(empIdLockRef),
             inviteRef ? tx.get(inviteRef) : Promise.resolve(null)
         ]);
         if (!freshSubSnap.exists) {
@@ -7739,6 +7764,16 @@ exports.approveOnboardingServer = secureOnCall(async (request) => {
         }
         if (freshEmpSnap.exists) {
             throw new functions.https.HttpsError('already-exists', `Employee record for "${submissionId}" already exists.`);
+        }
+        if (empIdLockSnap.exists && empIdLockSnap.data()?.submissionId !== submissionId) {
+            throw new functions.https.HttpsError('already-exists', `Employee ID "${cleanEmpId}" is already assigned to another employee.`);
+        }
+        if (!empIdLockSnap.exists) {
+            tx.create(empIdLockRef, {
+                submissionId,
+                employeeId: cleanEmpId,
+                createdAt: new Date().toISOString()
+            });
         }
 
         tx.set(empDocRef, newEmployee);
@@ -7819,6 +7854,13 @@ exports.approveOnboardingServer = secureOnCall(async (request) => {
             timestamp: new Date().toISOString()
         });
     });
+
+    // Phase 2 (#4): Delete source onboarding files strictly AFTER the Firestore transaction commits
+    for (const srcFile of copiedSourceFiles) {
+        await srcFile.delete().catch((delErr) => {
+            console.warn(`[approveOnboardingServer] Post-commit source delete warning for ${srcFile.name}:`, delErr.message);
+        });
+    }
 
     console.log(`[approveOnboardingServer] Successfully approved submission ${submissionId} as ${cleanEmpId}`);
     return {
@@ -9909,7 +9951,20 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
 
     const nowIso = new Date().toISOString();
 
-    switch (String(itemType || '').toUpperCase()) {
+    // Phase 5 (#5): Atomically claim restore lock on binSnap to prevent concurrent double-restore races
+    await db.runTransaction(async (tx) => {
+        const freshBin = await tx.get(binSnap.ref);
+        if (!freshBin.exists) {
+            throw new functions.https.HttpsError('not-found', 'Recycle bin item was already restored or deleted.');
+        }
+        if (freshBin.data()?._restoring === true) {
+            throw new functions.https.HttpsError('already-exists', 'This item is already being restored. Please wait.');
+        }
+        tx.update(binSnap.ref, { _restoring: true, _restoringAt: nowIso });
+    });
+
+    try {
+        switch (String(itemType || '').toUpperCase()) {
         case 'SITE': {
             const sitesRef = db.collection('settings').doc('sites');
             await db.runTransaction(async (tx) => {
@@ -9982,23 +10037,32 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
                 restoredAt: nowIso
             }, { merge: true });
 
-            // Also re-activate onboarding_submissions if present
-            const subDocId = data?.submissionId || data?.portalId || originalId;
-            const subRef = db.collection('onboarding_submissions').doc(subDocId);
-            const subSnap = await subRef.get();
-            if (subSnap.exists) {
-                await subRef.update({
-                    isActive: !wasRelieved,
-                    isRelieved: wasRelieved,
-                    isDeleted: false,
-                    deletedAt: null,
-                    restoredAt: nowIso
-                }).catch(() => { });
+            // Also re-activate onboarding_submissions if present (Phase 5 #5: validate subDocId)
+            const subDocId = String(data?.submissionId || data?.portalId || originalId || '').trim();
+            if (/^[a-zA-Z0-9_-]{3,128}$/.test(subDocId)) {
+                const subRef = db.collection('onboarding_submissions').doc(subDocId);
+                const subSnap = await subRef.get();
+                if (subSnap.exists) {
+                    await subRef.update({
+                        isActive: !wasRelieved,
+                        isRelieved: wasRelieved,
+                        isDeleted: false,
+                        deletedAt: null,
+                        restoredAt: nowIso
+                    }).catch(() => { });
+                }
             }
 
-            const empAuthUid = data?.uid || data?.linkedUid || originalId;
-            if (!wasRelieved && empAuthUid && empAuthUid !== 'none' && empAuthUid.length > 5) {
-                await admin.auth().updateUser(empAuthUid, { disabled: false }).catch(() => { });
+            // Phase 5 (#5): Never blindly re-enable a staff/admin UID when restoring an employee
+            const empAuthUid = String(data?.uid || data?.linkedUid || originalId || '').trim();
+            if (!wasRelieved && /^[a-zA-Z0-9_-]{6,128}$/.test(empAuthUid) && empAuthUid.toLowerCase() !== 'none') {
+                const [stChk, usChk] = await Promise.all([
+                    db.collection('staff_accounts').doc(empAuthUid).get(),
+                    db.collection('users').doc(empAuthUid).get()
+                ]);
+                if (!stChk.exists && !usChk.exists) {
+                    await admin.auth().updateUser(empAuthUid, { disabled: false }).catch(() => { });
+                }
             }
             break;
         }
@@ -10061,9 +10125,13 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
             break;
         }
 
-        default: {
-            throw new functions.https.HttpsError('invalid-argument', `Unknown itemType: "${itemType}".`);
+            default: {
+                throw new functions.https.HttpsError('invalid-argument', `Unknown itemType: "${itemType}".`);
+            }
         }
+    } catch (restoreErr) {
+        await binSnap.ref.update({ _restoring: false }).catch(() => { });
+        throw restoreErr;
     }
 
     // Delete item from Recycle Bin

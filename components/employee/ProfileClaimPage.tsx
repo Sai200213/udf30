@@ -48,10 +48,13 @@ const ProfileClaimPage: React.FC = () => {
 
     // Load the legacy claim config to know which metric to ask for
     useEffect(() => {
+        let cancelled = false;
         let unsub: (() => void) | undefined;
         import('../../src/firebase/config').then(({ ensureAuthenticated }) =>
             ensureAuthenticated().then(() => {
+                if (cancelled) return;
                 unsub = onSnapshot(doc(db, 'settings', 'legacy_claim_config'), (snap) => {
+                    if (cancelled) return;
                     if (snap.exists()) {
                         setConfig(snap.data() as LegacyClaimConfig);
                     } else {
@@ -59,12 +62,16 @@ const ProfileClaimPage: React.FC = () => {
                     }
                     setConfigLoading(false);
                 }, (err) => {
+                    if (cancelled) return;
                     console.warn('[ProfileClaimPage] Config listener warning:', err?.message || err);
                     setConfigLoading(false);
                 });
             })
         );
-        return () => { if (unsub) unsub(); };
+        return () => {
+            cancelled = true;
+            if (unsub) unsub();
+        };
     }, []);
 
     const handleSubmit = async (e: React.FormEvent) => {

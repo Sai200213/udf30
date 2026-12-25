@@ -283,8 +283,26 @@ export const submitLeaveRequest = async (request: LeaveRequest) => {
     await logSystemAction('CREATE', 'LEAVES', `Submitted leave request for ${request.employeeName} (${request.employeeId}) [${request.leaveType}: ${request.startDate} to ${request.endDate}]`);
 };
 
+// Phase 4 (#1): Strip server/rules-locked fields before client setDoc merges
+const LOCKED_WORKFLOW_FIELDS = new Set([
+    'status', 'currentLevel', 'approvedBy', 'rejectedBy', 'approvalHistory',
+    'adminComments', 'deductedDays', 'isProcessed', 'employeeId', 'uid', 'siteId', 'portalId'
+]);
+const stripLockedRequestFields = (obj: Record<string, any>): Record<string, any> => {
+    const clean: Record<string, any> = {};
+    for (const [k, v] of Object.entries(obj)) {
+        if (!LOCKED_WORKFLOW_FIELDS.has(k) && v !== undefined) {
+            clean[k] = v;
+        }
+    }
+    return clean;
+};
+
 export const updateLeaveRequest = async (request: LeaveRequest) => {
-    await setDoc(doc(db, LEAVE_REQ_COL, request.id), request, { merge: true });
+    const safeUpdate = stripLockedRequestFields(request as unknown as Record<string, any>);
+    if (Object.keys(safeUpdate).length > 0) {
+        await setDoc(doc(db, LEAVE_REQ_COL, request.id), safeUpdate, { merge: true });
+    }
     const action = request.status === 'Approved' ? 'APPROVAL' : request.status === 'Rejected' ? 'REJECTION' : 'STATUS_CHANGE';
     await logSystemAction(action, 'LEAVES', `Leave request for ${request.employeeName} (${request.employeeId}) updated to ${request.status} (level ${request.currentLevel})`);
 };
@@ -332,7 +350,10 @@ export const submitAccountUpdateRequest = async (request: AccountUpdateRequest) 
 };
 
 export const updateAccountUpdateRequest = async (request: AccountUpdateRequest) => {
-    await setDoc(doc(db, ACCOUNT_UPD_COL, request.id), request, { merge: true });
+    const safeUpdate = stripLockedRequestFields(request as unknown as Record<string, any>);
+    if (Object.keys(safeUpdate).length > 0) {
+        await setDoc(doc(db, ACCOUNT_UPD_COL, request.id), safeUpdate, { merge: true });
+    }
     const action = request.status === 'Approved' ? 'APPROVAL' : request.status === 'Rejected' ? 'REJECTION' : 'STATUS_CHANGE';
     await logSystemAction(action, 'EMPLOYEES', `Account update request for ${request.employeeName} (${request.employeeId}) [${request.fieldLabel}] updated to ${request.status}`);
 };
@@ -370,7 +391,10 @@ export const submitResignationRequest = async (request: ResignationRequest) => {
 };
 
 export const updateResignationRequest = async (request: ResignationRequest) => {
-    await setDoc(doc(db, RESIGNATION_COL, request.id), request, { merge: true });
+    const safeUpdate = stripLockedRequestFields(request as unknown as Record<string, any>);
+    if (Object.keys(safeUpdate).length > 0) {
+        await setDoc(doc(db, RESIGNATION_COL, request.id), safeUpdate, { merge: true });
+    }
     const action = request.status === 'Approved' ? 'APPROVAL' : request.status === 'Rejected' ? 'REJECTION' : 'STATUS_CHANGE';
     await logSystemAction(action, 'EMPLOYEES', `Resignation request for ${request.employeeName} (${request.employeeId}) updated to ${request.status} (relieving: ${request.relievingDate})`);
 };

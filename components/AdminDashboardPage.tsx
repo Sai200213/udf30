@@ -55,8 +55,9 @@ const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     const pendingResignationsCount = isUnassignedStaff ? 0 : stats.pendingResignations;
     const pendingProfilesCount = isUnassignedStaff ? 0 : stats.pendingProfiles;
 
-    // Real-time leave breakdown computation by type (UDF-AUD-139)
+    // Real-time leave breakdown computation by type (UDF-AUD-139 / Phase 1 #9: gate on !isUnassignedStaff)
     const leavesByType = useMemo(() => {
+        if (isUnassignedStaff) return {};
         if ((stats as any)?.leavesByType && Object.keys((stats as any).leavesByType).length > 0) {
             return (stats as any).leavesByType;
         }
@@ -195,11 +196,11 @@ const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                                 <Shield className="mr-2 text-indigo-600" size={20} /> Deployment Status
                             </h3>
                             <div className="space-y-4 max-h-64 overflow-y-auto pr-2 custom-scrollbar">
-                                {stats.activeEmployees === 0 || !dashboardAnalytics?.headcountBySite ? (
+                                {isUnassignedStaff || activeEmployeesCount === 0 || !dashboardAnalytics?.headcountBySite ? (
                                     <p className="text-gray-400 text-sm text-center py-4">No active deployment data yet.</p>
                                 ) : (
                                     Object.entries(dashboardAnalytics.headcountBySite).sort(([, a], [, b]) => (b as number) - (a as number)).map(([site, count]) => {
-                                        const percentage = Math.round(((count as number) / (stats.activeEmployees || 1)) * 100);
+                                        const percentage = Math.round(((count as number) / (activeEmployeesCount || 1)) * 100);
                                         return (
                                             <div key={site}>
                                                 <div className="flex justify-between text-sm mb-1">
@@ -232,8 +233,8 @@ const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                             <div className="bg-gradient-to-r from-emerald-500 to-teal-600 rounded-xl p-6 text-white shadow-lg flex items-center justify-between">
                                 <div>
                                     <p className="text-emerald-100 text-sm font-bold uppercase tracking-wider mb-1">Growth (Last 30 Days)</p>
-                                    <h4 className="text-3xl font-black">{dashboardAnalytics?.recentHires || 0}</h4>
-                                    <p className="text-emerald-5 text-xs mt-1">New personnel onboarded</p>
+                                    <h4 className="text-3xl font-black">{isUnassignedStaff ? 0 : (dashboardAnalytics?.recentHires || 0)}</h4>
+                                    <p className="text-emerald-50 text-xs mt-1">New personnel onboarded</p>
                                 </div>
                                 <div className="bg-white/20 p-3 rounded-lg backdrop-blur-sm">
                                     <UserPlus size={28} className="text-white" />

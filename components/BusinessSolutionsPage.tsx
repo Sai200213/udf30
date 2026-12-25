@@ -314,12 +314,17 @@ const BusinessSolutionsPage: React.FC = () => {
                         </div>
 
                         <form
-                            id="proposal-form"
                             className="space-y-4 bg-white p-6 rounded-2xl border border-slate-200 shadow-2xs"
                             onSubmit={async (e) => {
                                 e.preventDefault();
+                                if (submitting) return;
                                 if (!companyName.trim() || !contactNamePhone.trim() || !techScope.trim()) {
                                     setSubmitError('Please fill in all required fields.');
+                                    return;
+                                }
+                                const extractedDigits = contactNamePhone.replace(/\D/g, '');
+                                if (extractedDigits.length < 10 || extractedDigits.length > 15) {
+                                    setSubmitError('Please include a valid 10-digit contact phone number.');
                                     return;
                                 }
                                 setSubmitting(true);
@@ -329,7 +334,7 @@ const BusinessSolutionsPage: React.FC = () => {
                                     await submitFn({
                                         name: contactNamePhone.trim().slice(0, 100),
                                         email: 'b2b-proposal@udfonline.in',
-                                        phone: contactNamePhone.replace(/[^\d+]/g, '').slice(0, 15) || '+910000000000',
+                                        phone: contactNamePhone.replace(/[^\d+]/g, '').slice(0, 15),
                                         subject: `B2B Proposal Request: ${companyName.trim()}`,
                                         message: `Company: ${companyName.trim()}\nContact: ${contactNamePhone.trim()}\nScope:\n${techScope.trim()}`,
                                         honeypot: ''

@@ -10,12 +10,19 @@ interface SecureDocumentLinkProps {
   children?: React.ReactNode;
 }
 
+const SAFE_DATA_URL_RE = /^data:(application\/pdf|image\/(png|jpeg|jpg|webp));base64,/i;
+
 const isSafeUrl = (urlStr: string): boolean => {
-  const lower = urlStr.toLowerCase().trim();
+  const trimmed = urlStr.trim();
+  const lower = trimmed.toLowerCase();
   if (lower.startsWith('javascript:') || lower.startsWith('vbscript:')) {
     return false;
   }
-  return lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('data:') || lower.startsWith('blob:');
+  if (lower.startsWith('data:')) {
+    // Phase 7 (#3): Block arbitrary data: URIs (e.g. text/html, image/svg+xml) to prevent same-origin XSS
+    return SAFE_DATA_URL_RE.test(trimmed);
+  }
+  return lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('blob:');
 };
 
 const SecureDocumentLink: React.FC<SecureDocumentLinkProps> = ({ 
@@ -41,7 +48,11 @@ const SecureDocumentLink: React.FC<SecureDocumentLinkProps> = ({
     setErrorMsg(null);
     try {
       let resolvedUrl = await getSecureURL(path);
-      if (resolvedUrl && resolvedUrl.startsWith('data:')) {
+      if (resolvedUrl && resolvedUrl.toLowerCase().trim().startsWith('data:')) {
+        if (!SAFE_DATA_URL_RE.test(resolvedUrl.trim())) {
+          setErrorMsg("Unsupported or unsafe document format.");
+          return;
+        }
         const res = await fetch(resolvedUrl);
         const blob = await res.blob();
         resolvedUrl = URL.createObjectURL(blob);

@@ -65,6 +65,8 @@ export interface EmployeeFieldProps {
   /** Optional map from option value to display label (e.g. siteId → siteName). */
   optionLabels?: Record<string, string>;
   draftId?: string;
+  /** When true, parent owns old Storage file deletion (e.g. to check shared Aadhaar PDF paths safely). */
+  deferStorageDelete?: boolean;
 }
 
 // --- RBAC & Workflow Types ---
