@@ -700,6 +700,10 @@ service cloud.firestore {
             (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
              request.resource.data.status in ['UNDER_PROCESS', 'VENDOR_SUBMITTED', 'PENDING', 'under_process', 'in-progress', 'pending', 'vendor_submitted', 'Under Process', 'Vendor Submitted'])
           ) || (
+            hasPermission('BGV_MANAGE') &&
+            (hasPermission('BGV_VIEW_SCOPE_ALL') || (canStaffViewSite(resource.data.get('siteId', '')) && canStaffViewSite(request.resource.data.get('siteId', '')))) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['customFields', 'siteId', 'siteName', 'isRelieved', 'employeeName', 'employeeId', 'designation', 'phoneNumber', 'dob', 'fatherName', 'aadhaarDocPath', 'photoUrl', 'updatedAt'])
+          ) || (
             hasPermission('BGV_VENDOR') && (
               (resource.data.get('vendorId', '') != '' && resource.data.get('vendorId', '') == request.auth.uid) ||
               (request.auth.token.get('email_verified', false) == true && resource.data.get('vendorName', '') != '' && resource.data.get('vendorName', '') == request.auth.token.get('email', ''))

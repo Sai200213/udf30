@@ -68,7 +68,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
             setPortalConfig(nextCfg);
             setCachedConfig('portal_config', nextCfg as any);
             await logSystemAction('UPDATE', 'SETTINGS', `Updated portal configuration safeguard "${field}"`).catch(() => {});
-            setMessage('Safeguard configuration updated.');
+            setMessage('Safeguard configuration updated successfully.');
             setTimeout(() => setMessage(''), 3000);
         } catch (err: any) {
             console.error("Failed to update config field:", err);
@@ -116,7 +116,7 @@ const AdminWebsiteManager: React.FC<{ isSuperAdmin: boolean; userRole?: any; all
             setPortalConfig(nextCfg);
             setCachedConfig('portal_config', nextCfg as any);
             await logSystemAction('UPDATE', 'SETTINGS', 'Updated portal circuit-breaker caps').catch(() => {});
-            setMessage('Safeguard caps saved.');
+            setMessage('Safeguard caps saved successfully.');
             setTimeout(() => setMessage(''), 3000);
         } catch (err: any) {
             console.error("Failed to save caps:", err);

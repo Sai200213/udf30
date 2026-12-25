@@ -9957,7 +9957,9 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
         if (!freshBin.exists) {
             throw new functions.https.HttpsError('not-found', 'Recycle bin item was already restored or deleted.');
         }
-        if (freshBin.data()?._restoring === true) {
+        const binData = freshBin.data() || {};
+        const lockAgeMs = binData._restoringAt ? (Date.now() - Date.parse(binData._restoringAt)) : Infinity;
+        if (binData._restoring === true && Number.isFinite(lockAgeMs) && lockAgeMs < 300000) {
             throw new functions.https.HttpsError('already-exists', 'This item is already being restored. Please wait.');
         }
         tx.update(binSnap.ref, { _restoring: true, _restoringAt: nowIso });

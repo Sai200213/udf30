@@ -166,6 +166,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
   };
 
   const handleDeleteDesignation = async (name: string) => {
+    if (!isSuperAdmin || isDeletingDesignation) return;
     setIsDeletingDesignation(true);
     try {
       const { collection, query, where, getCountFromServer } = await import('firebase/firestore');
@@ -366,7 +367,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
 
   const handleAddSite = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!hasManagePerm || isSavingSite) return;
+    if (!isSuperAdmin || isSavingSite) return;
     if (!siteName.trim() || !location.trim()) {
       onNotify("Site Name and Location are required", "error");
       return;
@@ -546,7 +547,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
   };
 
   const toggleSiteStatus = async (id: string) => {
-    if (!hasManagePerm || isSavingSite) return;
+    if (!isSuperAdmin || isSavingSite) return;
     setIsSavingSite(true);
     try {
       const { getSites } = await import('../src/services/siteService');
@@ -612,9 +613,11 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
               <Button onClick={() => setIsManageDesignationsOpen(true)} variant="secondary">
                 <Briefcase size={16} className="mr-1.5 text-slate-500" /> Manage Designations
               </Button>
-              <Button onClick={() => setIsAddModalOpen(true)} variant="primary">
-                <Plus size={18} className="mr-2" /> Add New Site
-              </Button>
+              {isSuperAdmin && (
+                <Button onClick={() => setIsAddModalOpen(true)} variant="primary">
+                  <Plus size={18} className="mr-2" /> Add New Site
+                </Button>
+              )}
             </div>
           ) : (
             <div className="bg-green-50 border border-green-200 text-green-700 px-4 py-2 rounded-md text-sm font-bold flex items-center">
@@ -739,7 +742,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
                           >
                             <Edit3 size={14} className="mr-1.5" /> Edit
                           </Button>
-                          {hasManagePerm && (
+                          {isSuperAdmin && (
                             <Button
                               variant="ghost"
                               size="sm"
@@ -847,7 +850,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
                               <button onClick={() => { setEditingSite({ ...site }); setIsEditModalOpen(true); }} className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors" title="Edit Site">
                                 <Edit3 size={16} />
                               </button>
-                              {hasManagePerm && (
+                              {isSuperAdmin && (
                                 <button onClick={() => toggleSiteStatus(site.id)} className={`p-1.5 rounded-lg transition-colors ${site.status === 'Active' ? 'text-slate-400 hover:text-red-500 hover:bg-red-50' : 'text-green-600 hover:bg-green-50'}`} title="Toggle Status">
                                   <Power size={16} />
                                 </button>
@@ -876,7 +879,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
         </div>
       )}
       {/* Add Modal */}
-      {isAddModalOpen && (
+      {isSuperAdmin && isAddModalOpen && (
         <Modal isOpen={isAddModalOpen} onClose={() => setIsAddModalOpen(false)} title="Register New Deployment Site">
           <form onSubmit={handleAddSite} className="space-y-4">
             <Input label="Site Name" value={siteName} onChange={e => setSiteName(e.target.value)} placeholder="e.g. City Central Mall" required />
@@ -1429,17 +1432,19 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
                 return list.map(name => (
                   <div key={name} className="flex items-center justify-between p-3 bg-white hover:bg-gray-50 transition-colors">
                     <span className="text-sm font-semibold text-gray-700">{name}</span>
-                    <button
-                      onClick={() => {
-                        setDesignationToDelete(name);
-                        setIsDeleteDesignationConfirmOpen(true);
-                      }}
-                      disabled={isSavingDesignations || isDeletingDesignation}
-                      className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-50"
-                      title="Delete Designation"
-                    >
-                      <Trash2 size={14} />
-                    </button>
+                    {isSuperAdmin && (
+                      <button
+                        onClick={() => {
+                          setDesignationToDelete(name);
+                          setIsDeleteDesignationConfirmOpen(true);
+                        }}
+                        disabled={isSavingDesignations || isDeletingDesignation}
+                        className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-50"
+                        title="Delete Designation"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
                   </div>
                 ));
               })()}

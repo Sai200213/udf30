@@ -2122,6 +2122,7 @@ const App: React.FC = () => {
       sendNotification(authUser?.id || 'admin', `Employee rejoined successfully.`, 'success');
     } catch (err: any) {
       alert(`Rejoin Failed: ${err.message}`);
+      throw err;
     }
   }, [authUser, logSystemAction, sendNotification, sites]);
 
