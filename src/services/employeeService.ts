@@ -4281,7 +4281,7 @@ const safeIsoDate = (val: any): string => {
 };
 
 // --- Timeline ---
-export const getEmployeeTimeline = async (employeeId: string): Promise<TimelineEvent[]> => {
+export const getEmployeeTimeline = async (employeeId: string, allowedSiteIds?: string[]): Promise<TimelineEvent[]> => {
     const events: TimelineEvent[] = [];
     if (!employeeId) return events;
 
@@ -4506,13 +4506,27 @@ export const getEmployeeTimeline = async (employeeId: string): Promise<TimelineE
     } catch (_) { }
 
     // 9. Fetch Data Correction Requests across all related IDs (UDF-AUD-92: query targetId and submissionId)
+    // MED-04: Scope by siteId in chunks of 30 for site-restricted callers to satisfy firestore.rules
     try {
         const corrPromises: Promise<any>[] = [];
-        relatedIds.forEach(rid => {
-            corrPromises.push(getDocs(query(collection(db, 'correction_requests'), where('targetId', '==', rid), limit(100))).catch(() => ({ forEach: () => { } } as any)));
-            corrPromises.push(getDocs(query(collection(db, 'correction_requests'), where('submissionId', '==', rid), limit(100))).catch(() => ({ forEach: () => { } } as any)));
-        });
-        const corrSnaps = await Promise.all(corrPromises);
+        if (allowedSiteIds === undefined) {
+            relatedIds.forEach(rid => {
+                corrPromises.push(getDocs(query(collection(db, 'correction_requests'), where('targetId', '==', rid), limit(100))).catch(() => ({ forEach: () => { } } as any)));
+                corrPromises.push(getDocs(query(collection(db, 'correction_requests'), where('submissionId', '==', rid), limit(100))).catch(() => ({ forEach: () => { } } as any)));
+            });
+        } else if (allowedSiteIds.length > 0) {
+            const siteChunks: string[][] = [];
+            for (let i = 0; i < allowedSiteIds.length; i += 30) {
+                siteChunks.push(allowedSiteIds.slice(i, i + 30));
+            }
+            relatedIds.forEach(rid => {
+                siteChunks.forEach(chunk => {
+                    corrPromises.push(getDocs(query(collection(db, 'correction_requests'), where('targetId', '==', rid), where('siteId', 'in', chunk), limit(100))).catch(() => ({ forEach: () => { } } as any)));
+                    corrPromises.push(getDocs(query(collection(db, 'correction_requests'), where('submissionId', '==', rid), where('siteId', 'in', chunk), limit(100))).catch(() => ({ forEach: () => { } } as any)));
+                });
+            });
+        }
+        const corrSnaps = corrPromises.length > 0 ? await Promise.all(corrPromises) : [];
         const seenCorrIds = new Set<string>();
 
         corrSnaps.forEach(snap => {

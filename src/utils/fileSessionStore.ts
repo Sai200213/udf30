@@ -17,23 +17,7 @@ async function clearStaleEncryptedEntries(): Promise<void> {
     const db = await openDB();
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
-    const [keys, vals] = await Promise.all([
-      new Promise<IDBValidKey[]>((resolve, reject) => {
-        const r = store.getAllKeys();
-        r.onsuccess = () => resolve(r.result);
-        r.onerror = () => reject(r.error);
-      }),
-      new Promise<any[]>((resolve, reject) => {
-        const r = store.getAll();
-        r.onsuccess = () => resolve(r.result);
-        r.onerror = () => reject(r.error);
-      }),
-    ]);
-    keys.forEach((k, i) => {
-      if (vals[i]?.iv) {
-        store.delete(k);
-      }
-    });
+    store.clear();
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
@@ -303,6 +287,7 @@ export async function getAllFilesFromSession(): Promise<Record<string, File>> {
 
 /** Clear all stored files (call on successful submission or exit) */
 export async function clearFileSession(): Promise<void> {
+  cachedKeyPromise = null;
   try {
     sessionStorage.removeItem('__fs_key');
     try {

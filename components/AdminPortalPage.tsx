@@ -828,7 +828,6 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
           isSuperAdmin={isSuperAdmin}
           sites={sites}
           authUser={authUser}
-          portalConfig={portalConfig}
           allowedSiteIds={allowedSiteIds}
         />;
       case AppView.ADMIN_PORTAL_STAFF_MANAGEMENT:

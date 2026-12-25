@@ -1540,7 +1540,7 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
                         <div className="min-w-0">
                           <div className="text-sm font-bold text-gray-800 break-words">{invite.siteName}</div>
                           <div className="text-xs text-gray-500">{invite.designation}</div>
-                          <div className="text-[10px] font-mono text-gray-400 mt-0.5">{invite.id.slice(0, 8)}... • {invite.createdByName}</div>
+                          <div className="text-[10px] font-mono text-gray-400 mt-0.5">{(invite.id || '').slice(0, 8)}... • {invite.createdByName}</div>
                         </div>
                         <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-black uppercase border shrink-0 ${displayStatus === 'Active' ? 'bg-green-50 text-green-700 border-green-200' : displayStatus === 'Expired' ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
                           {displayStatus}

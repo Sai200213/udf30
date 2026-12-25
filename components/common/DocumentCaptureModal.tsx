@@ -274,6 +274,10 @@ export const DocumentCaptureModal: React.FC<DocumentCaptureModalProps> = ({
       setMode('crop');
       setRotation(0);
     };
+    reader.onerror = () => {
+      console.error("Image file read error:", reader.error);
+      alert("Could not read the selected image file. Please try another photo.");
+    };
     reader.readAsDataURL(file);
     e.target.value = '';
   };

@@ -75,6 +75,10 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                     alert("Failed to parse Excel file. Please ensure it is a valid .xlsx or .csv file.");
                 }
             };
+            reader.onerror = () => {
+                console.error("Excel file read error:", reader.error);
+                alert("Could not read the selected Excel file. Please try selecting it again or re-saving it.");
+            };
             reader.readAsArrayBuffer(file);
         } else {
             const reader = new FileReader();
@@ -95,6 +99,10 @@ const BulkImportModal: React.FC<BulkImportModalProps> = ({
                     console.error("CSV parse error:", err);
                     alert("Failed to parse CSV file. Please ensure it is properly formatted.");
                 }
+            };
+            reader.onerror = () => {
+                console.error("CSV file read error:", reader.error);
+                alert("Could not read the selected CSV file. Please try selecting it again or re-saving it.");
             };
             reader.readAsText(file);
         }

@@ -83,6 +83,12 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
           setLocalThumbnail(reader.result as string);
         }
       };
+      reader.onerror = () => {
+        console.error("Thumbnail read error:", reader.error);
+        if (gen === thumbnailGenRef.current) {
+          setLocalThumbnail(null);
+        }
+      };
       reader.readAsDataURL(file);
     } else {
       thumbnailReaderRef.current = null;
@@ -261,6 +267,10 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
         setModalMode('crop');
         setIsModalOpen(true);
       };
+      reader.onerror = () => {
+        console.error("Image file read error:", reader.error);
+        alert("Could not read the selected image file. Please try selecting a different file.");
+      };
       reader.readAsDataURL(file);
     } else {
       // It's a PDF: background upload
@@ -296,6 +306,10 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
         setModalMode('crop');
         setIsModalOpen(true);
       };
+      reader.onerror = () => {
+        console.error("Dropped image read error:", reader.error);
+        alert("Could not read the dropped image file. Please try selecting a different file.");
+      };
       reader.readAsDataURL(file);
     } else {
       startBackgroundUpload(file);
@@ -320,6 +334,10 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
         setModalImageSrc(reader.result as string);
         setModalMode('crop');
         setIsModalOpen(true);
+      };
+      reader.onerror = () => {
+        console.error("Existing image read error:", reader.error);
+        alert("Could not open the image for cropping. Please re-upload it.");
       };
       reader.readAsDataURL(value);
     }

@@ -98,6 +98,7 @@ interface DataContextType {
     leavePolicy: LeavePolicy | null;
     portalConfig: PortalConfig | null;
     allowedSiteIds?: string[];
+    staffAssignedSiteIds: string[];
 
     // Structural Setters
     setRoles: React.Dispatch<React.SetStateAction<Role[]>>;
@@ -789,6 +790,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         leavePolicy,
         portalConfig,
         allowedSiteIds,
+        staffAssignedSiteIds,
         isRolesLoaded,
         isSitesLoaded,
         isStaffLoaded,

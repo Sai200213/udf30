@@ -212,10 +212,10 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
   }, [effectiveIsSuperAdmin, authUser, userRole]);
 
   const hasViewScopeAll = effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_VIEW_SCOPE_ALL);
-  const canPromote = isSuperAdmin || effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_ACTION_PROMOTE) || hasPermission(Permission.EMPLOYEES_EDIT_PROFILE) || hasPermission(Permission.EMPLOYEES_MANAGE_DEPLOYMENTS);
-  const canRelieve = isSuperAdmin || effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_ACTION_RELIEVE) || hasPermission(Permission.RESIGNATIONS_APPROVE);
-  const canManageDeployments = isSuperAdmin || effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_MANAGE_DEPLOYMENTS);
-  const canManageClientIds = isSuperAdmin || effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_MANAGE_CLIENT_IDS);
+  const canPromote = effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_ACTION_PROMOTE) || hasPermission(Permission.EMPLOYEES_EDIT_PROFILE) || hasPermission(Permission.EMPLOYEES_MANAGE_DEPLOYMENTS);
+  const canRelieve = effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_ACTION_RELIEVE) || hasPermission(Permission.RESIGNATIONS_APPROVE);
+  const canManageDeployments = effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_MANAGE_DEPLOYMENTS);
+  const canManageClientIds = effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_MANAGE_CLIENT_IDS);
 
   // Auth Management State
   const [isAuthUpdating, setIsAuthUpdating] = useState(false);
@@ -261,7 +261,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
   }, [hasPermission]);
 
   React.useEffect(() => {
-    if (!isSuperAdmin && userRole) {
+    if (!effectiveIsSuperAdmin && userRole) {
       const permittedTabs: ('ACTIVE' | 'PENDING' | 'RELIEVED' | 'RECYCLE_BIN')[] = [];
       if (hasTabPermission('ACTIVE')) permittedTabs.push('ACTIVE');
       if (hasTabPermission('PENDING')) permittedTabs.push('PENDING');
@@ -272,7 +272,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
         setViewMode(permittedTabs[0]);
       }
     }
-  }, [userRole, isSuperAdmin, hasTabPermission, viewMode]);
+  }, [userRole, effectiveIsSuperAdmin, hasTabPermission, viewMode]);
 
   React.useEffect(() => {
     const userKey = `masterListColumnPrefs_${authUser?.id || 'default'}`;
@@ -374,7 +374,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
 
   const handleSaveJoiningDate = async () => {
     // H-42: Enforce RBAC, busy lock, and strict YYYY-MM-DD format
-    if (!(hasPermission(Permission.EMPLOYEES_EDIT_PROFILE) || hasPermission(Permission.EMPLOYEES_CORRECT_ID) || isSuperAdmin)) {
+    if (!(hasPermission(Permission.EMPLOYEES_EDIT_PROFILE) || hasPermission(Permission.EMPLOYEES_CORRECT_ID) || effectiveIsSuperAdmin)) {
       alert('You do not have permission to edit joining dates.');
       return;
     }
@@ -773,10 +773,10 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
     }
   }, [onExport, hasViewScopeAll, effectiveAllowedSiteIds, hasMore, currentPage, filteredEmployees, debouncedSearchTerm, safeSites, selectedSite, viewMode, filterAndSortEmployeeList]);
 
-  const canExport = isSuperAdmin || hasPermission(Permission.EXPORT_DATA);
-  const canDelete = isSuperAdmin || hasPermission(Permission.DELETE_EMPLOYEE);
+  const canExport = effectiveIsSuperAdmin || hasPermission(Permission.EXPORT_DATA);
+  const canDelete = effectiveIsSuperAdmin || hasPermission(Permission.DELETE_EMPLOYEE);
   const [isBulkProcessing, setIsBulkProcessing] = useState(false);
-  const canViewSensitive = isSuperAdmin || hasPermission(Permission.VIEW_SENSITIVE_INFO) || hasPermission(Permission.EMPLOYEES_VIEW_SENSITIVE_INFO);
+  const canViewSensitive = effectiveIsSuperAdmin || hasPermission(Permission.VIEW_SENSITIVE_INFO) || hasPermission(Permission.EMPLOYEES_VIEW_SENSITIVE_INFO);
 
   const isSensitiveField = (label: string) => {
     const sensitiveKeywords = ['mobile', 'phone', 'email', 'bank', 'account', 'aadhaar', 'pan', 'ifsc', 'salary', 'ctc', 'amount'];
@@ -1692,7 +1692,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                       </div>
                     )}
 
-                    {(hasPermission(Permission.EMPLOYEES_EDIT_PROFILE) || hasPermission(Permission.EMPLOYEES_CORRECT_ID) || isSuperAdmin) && viewMode === 'ACTIVE' && (
+                    {(hasPermission(Permission.EMPLOYEES_EDIT_PROFILE) || hasPermission(Permission.EMPLOYEES_CORRECT_ID) || effectiveIsSuperAdmin) && viewMode === 'ACTIVE' && (
                       <div className="pt-3 border-t border-gray-100">
                         <div className="flex items-center justify-between mb-1.5">
                           <label className="text-[10px] font-black text-blue-600 uppercase tracking-widest flex items-center gap-1">
@@ -1837,7 +1837,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                     <div className="grid grid-cols-2 gap-3 pt-4 border-t border-gray-50">
                       {viewMode === 'RECYCLE_BIN' ? (
                         <>
-                          {(isSuperAdmin || hasPermission(Permission.EMPLOYEES_ACTION_RESTORE)) && (
+                          {(effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_ACTION_RESTORE)) && (
                             <Button
                               variant="secondary"
                               disabled={isRestoring || isDeletingRecord}
@@ -1859,7 +1859,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                               }}
                             ><RotateCcw size={16} className="mr-2" /> {isRestoring ? 'Restoring...' : 'Restore'}</Button>
                           )}
-                          {(isSuperAdmin || hasPermission(Permission.DELETE_EMPLOYEE)) && (
+                          {(effectiveIsSuperAdmin || hasPermission(Permission.DELETE_EMPLOYEE)) && (
                             <Button
                               variant="danger"
                               disabled={isDeletingRecord || isRestoring}
@@ -1890,7 +1890,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                             </p>
                             <p className="text-xs text-gray-500">Reason: {(managementTarget as any).relievingReason || 'N/A'}</p>
                           </div>
-                          {(isSuperAdmin || hasPermission(Permission.EMPLOYEES_ACTION_REJOIN)) && (
+                          {(effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_ACTION_REJOIN)) && (
                             <Button variant="secondary" className="w-full bg-green-600 text-white font-bold" onClick={() => {
                               // Initialize rejoin modal state and open it
                               setRejoinDate(new Date().toISOString().split('T')[0]);
@@ -1986,7 +1986,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                               {viewMode === 'PENDING' ? (
                                 <>
                                   {(managementTarget as any).profileStatus === 'waiting_for_admin' ? (
-                                    (isSuperAdmin || hasPermission(Permission.EMPLOYEES_EDIT_PROFILE)) && (
+                                    (effectiveIsSuperAdmin || hasPermission(Permission.EMPLOYEES_EDIT_PROFILE)) && (
                                       <Button
                                         variant="primary"
                                         disabled={isApprovingProfile}
@@ -2077,7 +2077,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                               )}
                             </div>
                           )}
-                          {(isSuperAdmin || hasPermission(Permission.DELETE_EMPLOYEE)) && (
+                          {(effectiveIsSuperAdmin || hasPermission(Permission.DELETE_EMPLOYEE)) && (
                             <Button
                               variant="danger"
                               disabled={isDeletingRecord}
@@ -2867,7 +2867,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
             </div>
           </div>
           <div className="flex items-center space-x-2">
-            {!isSuperAdmin && (<div className="text-[10px] text-blue-500 font-black uppercase tracking-widest bg-white px-3 py-1.5 rounded-full border border-blue-200 flex items-center"><ShieldAlert size={12} className="mr-1.5" /> Access Controlled by {userRole?.name} Policy</div>)}
+            {!effectiveIsSuperAdmin && (<div className="text-[10px] text-blue-500 font-black uppercase tracking-widest bg-white px-3 py-1.5 rounded-full border border-blue-200 flex items-center"><ShieldAlert size={12} className="mr-1.5" /> Access Controlled by {userRole?.name} Policy</div>)}
             <div className="text-[10px] text-gray-400 font-bold uppercase tracking-widest">Master List Mode: Read-Only</div>
           </div>
         </div>

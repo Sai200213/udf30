@@ -10,12 +10,14 @@ export interface CreateStaffUserData {
     username: string;
     roleId: string;
     phoneNumber?: string;
+    sitesManaged?: string[];
 }
 
 export interface CreateStaffResult {
     success: boolean;
     uid?: string;
     email?: string;
+    updatedSites?: any[] | null;
     message?: string;
 }
 
@@ -34,6 +36,9 @@ export const createStaffUser = async (data: CreateStaffUserData): Promise<Create
         const result = await createFn(data);
         if (result.data?.success) {
             invalidateConfigCache('staff_accounts');
+            if (Array.isArray(result.data.updatedSites)) {
+                setCachedConfig('sites', result.data.updatedSites);
+            }
             await logSystemAction('CREATE', 'STAFF', `Created staff user "${data.name}" (${data.email}, @${data.username}) with role ID: ${data.roleId}`);
         }
         return result.data;
@@ -61,8 +66,17 @@ export const deleteStaffUser = async (uid: string): Promise<DeleteStaffResult> =
     }
 };
 
+export interface SetStaffUserStatusOptions {
+    siteAction?: 'clear-sites' | 'sync-sites';
+    clearOverrides?: boolean;
+    targetSitesForSync?: string[];
+    cleanSiteLinks?: boolean;
+    removeProfileDocs?: boolean;
+}
+
 export interface SetStaffUserStatusResult {
     success: boolean;
+    updatedSites?: any[] | null;
     message?: string;
 }
 
@@ -74,12 +88,15 @@ export interface ResetStaffUserPasswordResult {
 /**
  * Calls the Cloud Function `setStaffUserStatus` (requires SuperAdmin).
  */
-export const setStaffUserStatus = async (uid: string, isDisabled: boolean): Promise<SetStaffUserStatusResult> => {
+export const setStaffUserStatus = async (uid: string, isDisabled: boolean, options?: SetStaffUserStatusOptions): Promise<SetStaffUserStatusResult> => {
     try {
-                const setStatusFn = httpsCallable<{ uid: string; isDisabled: boolean }, SetStaffUserStatusResult>(functions, 'setStaffUserStatus');
-        const result = await setStatusFn({ uid, isDisabled });
+        const setStatusFn = httpsCallable<{ uid: string; isDisabled: boolean } & SetStaffUserStatusOptions, SetStaffUserStatusResult>(functions, 'setStaffUserStatus');
+        const result = await setStatusFn({ uid, isDisabled, ...(options || {}) });
         if (result.data?.success) {
             invalidateConfigCache('staff_accounts');
+            if (Array.isArray(result.data.updatedSites)) {
+                setCachedConfig('sites', result.data.updatedSites);
+            }
             await logSystemAction('STATUS_CHANGE', 'STAFF', `${isDisabled ? 'Disabled' : 'Enabled'} staff account (UID: ${uid})`);
         }
         return result.data;

@@ -294,6 +294,8 @@ const App: React.FC = () => {
   const adminLoginInFlightRef = useRef(false);
   const confirmDeleteInFlightRef = useRef(false);
   const bulkDeleteInFlightRef = useRef(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const isLoggingOutRef = useRef(false);
   useEffect(() => {
     const now = Date.now();
     if (now - lastRenderReset.current > 1000) {
@@ -407,6 +409,8 @@ const App: React.FC = () => {
   useEffect(() => { sitesRef.current = sites; }, [sites]);
   const staffUsersRef = useRef<StaffUser[]>(staffUsers);
   useEffect(() => { staffUsersRef.current = staffUsers; }, [staffUsers]);
+  const leavePolicyRef = useRef<LeavePolicy | null>(leavePolicy);
+  useEffect(() => { leavePolicyRef.current = leavePolicy; }, [leavePolicy]);
 
   // Get notifications from NotificationContext
   const {
@@ -578,7 +582,9 @@ const App: React.FC = () => {
   }, [setStaffUsers]);
   const handleUpdateLeavePolicy = async (newPol: LeavePolicy | ((prev: LeavePolicy) => LeavePolicy)) => {
     if (authUser?.type !== UserType.ADMIN) throw new Error('Admin access required.');
-    const updatedPolicy = typeof newPol === 'function' ? newPol(leavePolicy) : newPol;
+    const currentPolicy = leavePolicyRef.current ?? defaultLeavePolicy;
+    const updatedPolicy = typeof newPol === 'function' ? newPol(currentPolicy) : newPol;
+    leavePolicyRef.current = updatedPolicy;
     await updateLeavePolicy(updatedPolicy);
     logSystemAction('UPDATE', 'SYSTEM', `Updated leave policy quotas.`);
     // M-33: Keep remaining days aligned when leave quotas change or new types are added
@@ -1001,6 +1007,9 @@ const App: React.FC = () => {
   }, [navigate]);
 
   const handleLogout = useCallback(async () => {
+    if (isLoggingOutRef.current) return;
+    isLoggingOutRef.current = true;
+    setIsLoggingOut(true);
     const userSnapshot = authUser;
 
     // 1. Synchronously purge all local state, private in-memory caches, and tokens (0ms delay)
@@ -1029,6 +1038,8 @@ const App: React.FC = () => {
       setAuthUser(null);
       setCurrentView(AppView.LANDING);
       navigateTo(AppView.LANDING);
+      isLoggingOutRef.current = false;
+      setIsLoggingOut(false);
     }
   }, [authUser, logSystemAction, navigateTo, setAuthUser]);
 
@@ -1262,6 +1273,16 @@ const App: React.FC = () => {
     return false;
   }, [portalConfig]);
 
+  // M-32: Shared client-side guard matching Firestore rules (isPortalWritable() || isSuperAdmin())
+  const assertAdminWritable = useCallback((): boolean => {
+    if (authUser?.type !== UserType.ADMIN) {
+      toast.error('Admin access required.');
+      return false;
+    }
+    if (isSuperAdmin) return true;
+    return !checkWritesBlock();
+  }, [authUser?.type, isSuperAdmin, checkWritesBlock]);
+
   const handleEmployeeFormSubmit = useCallback(async (
     formData: Record<string, any>,
     formSections: FormSection[],
@@ -1446,7 +1467,7 @@ const App: React.FC = () => {
   }, [leaveRequests, authUser, workflowConfigs, roles, logSystemAction, sendNotification, notifyApprovers, refreshGlobalStats, sites, staffUsers]);
 
   const handleAddDisciplinaryAction = useCallback(async (actionData: any) => {
-    if (!authUser) return;
+    if (!authUser || !assertAdminWritable()) return;
 
     const newAction: DisciplinaryAction = {
       ...actionData,
@@ -1457,7 +1478,7 @@ const App: React.FC = () => {
     const savedAction = await addDisciplinaryAction(newAction);
     setDisciplinaryActions(prev => [savedAction, ...prev.filter(a => a.id !== savedAction.id)]);
     sendNotification(savedAction.employeeId || actionData.employeeId, `You have received a new disciplinary record: ${savedAction.actionType}.`, 'error', AppView.EMPLOYEE_DISCIPLINARY);
-  }, [authUser, setDisciplinaryActions, sendNotification]);
+  }, [authUser, setDisciplinaryActions, sendNotification, assertAdminWritable]);
 
   const handleAdminResignationAction = useCallback(async (requestId: string, newStatus: RequestStatus, adminComments?: string, updatedRelievingDate?: string, isBypass?: boolean) => {
     if (!authUser) return;
@@ -1689,6 +1710,7 @@ const App: React.FC = () => {
 
   // NEW: ADVANCED MANAGEMENT HANDLERS
   const handleUpdateSubmissionId = useCallback(async (submissionId: string, oldId: string, newId: string): Promise<boolean> => {
+    if (!assertAdminWritable()) return false;
     const normalizedNewId = (newId || '').trim().toUpperCase();
     try {
       await updateSubmissionEmployeeId(submissionId, oldId, normalizedNewId);
@@ -1699,10 +1721,10 @@ const App: React.FC = () => {
       alert(`Update Failed: ${err.message}`);
       return false;
     }
-  }, [authUser, logSystemAction, sendNotification]);
+  }, [authUser, logSystemAction, sendNotification, assertAdminWritable]);
 
   const handleRevertSubmission = useCallback(async (submissionId: string, level: number, comments?: string) => {
-    if (!authUser) return;
+    if (!authUser || !assertAdminWritable()) return;
     const actorName = authUser.name || 'Admin';
     const actorRole = roles.find(r => r.id === authUser.roleId)?.name || 'Admin';
 
@@ -1730,7 +1752,7 @@ const App: React.FC = () => {
     } catch (err: any) {
       alert(`Revert Failed: ${err.message}`);
     }
-  }, [authUser, roles, logSystemAction, sendNotification]);
+  }, [authUser, roles, logSystemAction, sendNotification, assertAdminWritable]);
 
   const handleSoftDeleteSubmission = useCallback(async (id: string) => {
     try {
@@ -1785,6 +1807,7 @@ const App: React.FC = () => {
 
 
   const handleDeleteSubmission = useCallback(async (id: string) => {
+    if (!assertAdminWritable()) return;
     setScanLoading({ isScanning: true, targetId: id, name: 'Employee' });
     try {
       // 1. Resolve full employee identity across employee records, submissions, auth UIDs, and emails
@@ -1817,7 +1840,7 @@ const App: React.FC = () => {
       log.error('[handleDeleteSubmission] Error scanning employee context:', error);
       alert(`Scan Failed: ${error.message}`);
     }
-  }, [submittedForms]);
+  }, [submittedForms, assertAdminWritable]);
 
   const requireGoogleReauth = useCallback(async (): Promise<boolean> => {
     setIsAuthenticating(true);
@@ -1902,6 +1925,7 @@ const App: React.FC = () => {
   };
 
   const handleBulkSoftDeleteSubmissions = useCallback(async (ids: string[]) => {
+    if (!assertAdminWritable()) return;
     try {
       // SMART HANDLING: Detect ID types accurately
       const subIds: string[] = [];
@@ -1967,10 +1991,11 @@ const App: React.FC = () => {
     } catch (error: any) {
       alert(error.message);
     }
-  }, [logSystemAction, authUser, sendNotification, refreshGlobalStats]);
+  }, [logSystemAction, authUser, sendNotification, refreshGlobalStats, assertAdminWritable]);
 
   const handleBulkDeleteSubmissions = useCallback(async (ids: string[]) => {
     // M-30: Synchronous re-entry lock + M-31: honest status toast based on actual success/failure counts
+    if (!assertAdminWritable()) return;
     if (bulkDeleteInFlightRef.current || ids.length === 0) return;
     bulkDeleteInFlightRef.current = true;
     try {
@@ -2012,9 +2037,10 @@ const App: React.FC = () => {
     } finally {
       bulkDeleteInFlightRef.current = false;
     }
-  }, [requireGoogleReauth, logSystemAction, authUser, sendNotification, refreshGlobalStats, setSubmittedForms, setEmployees]);
+  }, [requireGoogleReauth, logSystemAction, authUser, sendNotification, refreshGlobalStats, setSubmittedForms, setEmployees, assertAdminWritable]);
 
   const handleRevertWorkflowRequest = useCallback(async (moduleId: 'LEAVES' | 'ACCOUNT_UPDATES' | 'RESIGNATIONS', requestId: string, level: number) => {
+    if (!assertAdminWritable()) return;
     try {
       const collMap = {
         'LEAVES': 'leave_requests',
@@ -2031,10 +2057,11 @@ const App: React.FC = () => {
     } catch (err: any) {
       alert(`Revert Failed: ${err.message}`);
     }
-  }, [authUser, logSystemAction, sendNotification, refreshGlobalStats, leaveRequests]);
+  }, [authUser, logSystemAction, sendNotification, refreshGlobalStats, leaveRequests, assertAdminWritable]);
 
 
   const handleDeleteWorkflowRequest = useCallback(async (moduleId: 'LEAVES' | 'ACCOUNT_UPDATES' | 'RESIGNATIONS', requestId: string) => {
+    if (!assertAdminWritable()) return;
     try {
       if (window.confirm(`PERMANENT DELETE: Are you sure you want to delete this ${moduleId.toLowerCase().replace('_', ' ')} request?`)) {
         const res = await deleteWorkflowRequestServerCall(moduleId, requestId);
@@ -2052,9 +2079,10 @@ const App: React.FC = () => {
     } catch (err: any) {
       alert(`Delete Failed: ${err.message}`);
     }
-  }, [authUser, sendNotification, refreshGlobalStats, setLeaveRequests, setAccountUpdateRequests, setResignationRequests]);
+  }, [authUser, sendNotification, refreshGlobalStats, setLeaveRequests, setAccountUpdateRequests, setResignationRequests, assertAdminWritable]);
 
   const handleDeleteDisciplinaryAction = useCallback(async (actionId: string) => {
+    if (!assertAdminWritable()) return;
     try {
       if (window.confirm("PERMANENT DELETE: Delete this disciplinary record?")) {
         await deleteDisciplinaryActionServerCall(actionId);
@@ -2065,7 +2093,7 @@ const App: React.FC = () => {
     } catch (err: any) {
       alert(`Delete Failed: ${err.message}`);
     }
-  }, [authUser, setDisciplinaryActions, sendNotification, refreshGlobalStats]);
+  }, [authUser, setDisciplinaryActions, sendNotification, refreshGlobalStats, assertAdminWritable]);
 
 
   const handleSaveDraft = useCallback(async (data: any, sectionIndex: number, existingDraftId?: string) => {
@@ -2133,6 +2161,7 @@ const App: React.FC = () => {
   }, []);
 
   const handleRestoreEmployee = useCallback(async (id: string) => {
+    if (!assertAdminWritable()) return;
     try {
       sendNotification(authUser?.id || 'admin', `Restoring record...`, 'info');
 
@@ -2151,13 +2180,14 @@ const App: React.FC = () => {
     } catch (err: any) {
       alert(`Restore Failed: ${err.message}`);
     }
-  }, [authUser, logSystemAction, sendNotification]);
+  }, [authUser, logSystemAction, sendNotification, assertAdminWritable]);
 
   const handleRelieveEmployee = useCallback(async (
     employeeId: string,
     relievingDate: string,
     reason: 'Resignation' | 'Termination' | 'Absconding' | 'ContractEnded' | 'Other'
   ) => {
+    if (!assertAdminWritable()) return;
     try {
       sendNotification(authUser?.id || 'admin', `Relieving employee...`, 'info');
       await relieveEmployee(employeeId, relievingDate, reason);
@@ -2166,7 +2196,7 @@ const App: React.FC = () => {
     } catch (err: any) {
       alert(`Relieve Failed: ${err.message}`);
     }
-  }, [authUser, logSystemAction, sendNotification]);
+  }, [authUser, logSystemAction, sendNotification, assertAdminWritable]);
 
   const handleRejoinEmployee = useCallback(async (
     employeeId: string,
@@ -2177,6 +2207,7 @@ const App: React.FC = () => {
     newEmployeeId?: string,
     foldersToCopy?: string[]
   ) => {
+    if (!assertAdminWritable()) return;
     try {
       sendNotification(authUser?.id || 'admin', `Rejoining employee...`, 'info');
 
@@ -2208,11 +2239,12 @@ const App: React.FC = () => {
       alert(`Rejoin Failed: ${err.message}`);
       throw err;
     }
-  }, [authUser, logSystemAction, sendNotification, sites]);
+  }, [authUser, logSystemAction, sendNotification, sites, assertAdminWritable]);
 
   // findSubmissionIdByEmployeeId is now used directly from employeeService import
 
   const handleApproveProfileCompletion = useCallback(async (employeeId: string) => {
+    if (!assertAdminWritable()) return;
     try {
       const { db } = await import('./src/firebase/config');
       const { doc, updateDoc, getDoc, writeBatch } = await import('firebase/firestore');
@@ -2336,9 +2368,10 @@ const App: React.FC = () => {
     } catch (err: any) {
       alert(`Approval Failed: ${err.message}`);
     }
-  }, [authUser, logSystemAction, sendNotification]);
+  }, [authUser, logSystemAction, sendNotification, assertAdminWritable]);
 
   const handleUpdateSubmissionComment = useCallback(async (submissionId: string, historyIndex: number, newComment: string) => {
+    if (!assertAdminWritable()) return;
     try {
       const { db } = await import('./src/firebase/config');
       const { doc, getDoc, writeBatch } = await import('firebase/firestore');
@@ -2369,7 +2402,7 @@ const App: React.FC = () => {
     } catch (err: any) {
       alert(`Failed to update comment: ${err.message}`);
     }
-  }, [authUser, sendNotification]);
+  }, [authUser, sendNotification, assertAdminWritable]);
 
   const adminProps = {
     currentAdminView: currentView,
@@ -2569,6 +2602,12 @@ const App: React.FC = () => {
     navigateTo: navigateTo,
     onLogout: handleLogout,
     onLoginSuccess: async (emp: any) => {
+      // Capture ?redirect= BEFORE setAuthUser triggers AppRoutes <Navigate> and replaces window.location.search
+      const redirectParam = new URLSearchParams(window.location.search).get('redirect');
+      // Strictly prevent Open Redirect: must start with single '/', never '//' or '/\\', no protocol/scheme or CRLF
+      const safeRedirect = (redirectParam && /^\/(?!\/|\\)/.test(redirectParam) && !redirectParam.includes('://') && !/[\r\n]/.test(redirectParam))
+        ? redirectParam
+        : '/dashboard';
       const name = emp.applicantName || emp.name || getApplicantName(emp.data, emp.originalFormSections) || emp.employeeId;
       const employeeUser = {
         type: UserType.EMPLOYEE,
@@ -2583,12 +2622,7 @@ const App: React.FC = () => {
       setAuthUser(employeeUser);
       await logSystemAction('LOGIN', 'AUTH', `Employee logged in: ${name} (${emp.employeeId})`, employeeUser);
       const balance = leaveBalances.find(b => b.employeeId === emp.employeeId || b.employeeId === employeeUser.portalId);
-      const redirectParam = new URLSearchParams(window.location.search).get('redirect');
-      // Strictly prevent Open Redirect: must start with single '/', never '//', no protocol/scheme
-      const safeRedirect = (redirectParam && redirectParam.startsWith('/') && !redirectParam.startsWith('//') && !redirectParam.startsWith('/\\') && !redirectParam.includes('://'))
-        ? redirectParam
-        : '/dashboard';
-      navigate(safeRedirect);
+      navigate(safeRedirect, { replace: true });
     },
     authUser: authUser,
     employeeData: employeeData,
@@ -2818,6 +2852,16 @@ const App: React.FC = () => {
               <Loader2 className="animate-spin text-blue-600" size={16} />
               <span>Analyzing links, please wait...</span>
             </div>
+          </div>
+        </div>
+      )}
+      {/* Screen-Locking Logout Overlay (Prevents interaction while sign-out completes) */}
+      {isLoggingOut && (
+        <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm z-[99999] flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl shadow-2xl p-6 max-w-xs w-full text-center space-y-3 border border-slate-100">
+            <Loader2 className="animate-spin text-blue-600 mx-auto" size={28} />
+            <h3 className="text-sm font-bold text-slate-800">Signing out...</h3>
+            <p className="text-xs text-slate-500">Securing your session, please wait.</p>
           </div>
         </div>
       )}

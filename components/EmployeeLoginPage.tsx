@@ -39,6 +39,7 @@ const EmployeeLoginPage: React.FC<EmployeeLoginPageProps> = ({
   // SSO and Candidate flows
   const [ssoRedirectUrl, setSsoRedirectUrl] = useState<string | null>(null);
   const [hasPendingGoogleSso, setHasPendingGoogleSso] = useState(false);
+  const pendingRedirectRef = useRef<string | null>(null);
   const [isPublicCandidate, setIsPublicCandidate] = useState(false);
   const [authenticatedUserEmail, setAuthenticatedUserEmail] = useState('');
   const [authenticatedUserName, setAuthenticatedUserName] = useState('');
@@ -57,6 +58,10 @@ const EmployeeLoginPage: React.FC<EmployeeLoginPageProps> = ({
     if (params.get('sso') === 'google') {
       // Prompt for explicit click instead of firing a popup inside useEffect (UDF-AUD-144)
       setHasPendingGoogleSso(true);
+    }
+    const rawRedirect = params.get('redirect');
+    if (rawRedirect && /^\/(?!\/|\\)/.test(rawRedirect) && !rawRedirect.includes('://') && !/[\r\n]/.test(rawRedirect)) {
+      pendingRedirectRef.current = rawRedirect;
     }
   }, []);
 
@@ -162,7 +167,11 @@ const EmployeeLoginPage: React.FC<EmployeeLoginPageProps> = ({
 
           const appTarget = import.meta.env.VITE_APP_TARGET;
           if (appTarget === 'public' || !appTarget) {
-            setSsoRedirectUrl(`https://employee.udfonline.in/login?sso=google`);
+            const safeRedirect = pendingRedirectRef.current;
+            const ssoTarget = safeRedirect
+              ? `https://employee.udfonline.in/login?sso=google&redirect=${encodeURIComponent(safeRedirect)}`
+              : `https://employee.udfonline.in/login?sso=google`;
+            setSsoRedirectUrl(ssoTarget);
             unlockSession();
           } else {
             onLoginSuccess(employeeData);

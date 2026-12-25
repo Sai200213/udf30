@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { TimelineEvent, FirestoreEmployee } from '../../types';
+import React, { useEffect, useState, useMemo } from 'react';
+import { TimelineEvent, FirestoreEmployee, Permission } from '../../types';
 import { getEmployeeTimeline, getEmployeeById } from '../../src/services/employeeService';
+import { useAuth } from '../../src/context/AuthContext';
+import { useData } from '../../src/contexts/DataContext';
 import {
     Calendar, CheckCircle, AlertTriangle, FileText,
     UserMinus, UserPlus, ArrowUpCircle, Clock,
@@ -26,12 +28,33 @@ const TIMELINE_FILTER_OPTIONS: { key: 'ALL' | TimelineEvent['type']; label: stri
 ];
 
 const EmployeeTimelinePage: React.FC<EmployeeTimelinePageProps> = ({ employeeId, onClose }) => {
+    const { user } = useAuth();
+    const { roles, staffAssignedSiteIds, isRolesLoaded, isSitesLoaded, isStaffLoaded } = useData();
     const [events, setEvents] = useState<TimelineEvent[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [employee, setEmployee] = useState<FirestoreEmployee | null>(null);
     const [selectedType, setSelectedType] = useState<'ALL' | TimelineEvent['type']>('ALL');
     const [visibleCount, setVisibleCount] = useState<number>(TIMELINE_PAGE_SIZE);
+
+    // Match firestore.rules correction_requests read scope strictly (excludes MANAGE_SITES wildcard)
+    const correctionSiteIds = useMemo<string[] | undefined>(() => {
+        if (!user) return [];
+        const isSuper = (user as any)?.roleId === 'role-super-admin' || user.id === 'super-admin';
+        if (isSuper) return undefined;
+        const roleObj = roles.find(r => r.id === (user as any)?.roleId);
+        if (roleObj?.isDisabled === true) return [];
+        const overrides = (user as any)?.permissionOverrides;
+        const hasPerm = (p: Permission) => {
+            if (overrides && overrides[p] !== undefined) return Boolean(overrides[p]);
+            return Boolean(roleObj?.permissions?.includes(p));
+        };
+        if (hasPerm(Permission.EMPLOYEES_VIEW_SCOPE_ALL) || hasPerm(Permission.SUBMISSIONS_VIEW_SCOPE_ALL)) {
+            return undefined;
+        }
+        return staffAssignedSiteIds;
+    }, [user, roles, staffAssignedSiteIds]);
+    const correctionScopeKey = correctionSiteIds === undefined ? '__ALL__' : correctionSiteIds.slice().sort().join(',');
 
     useEffect(() => {
         let isCancelled = false;
@@ -49,8 +72,10 @@ const EmployeeTimelinePage: React.FC<EmployeeTimelinePageProps> = ({ employeeId,
                     setEmployee(empData as unknown as FirestoreEmployee);
                 }
 
+                // Wait until roles/sites/staff hydrate before running site-scoped correction query
+                const scopedIds = (isRolesLoaded && isSitesLoaded && isStaffLoaded) ? correctionSiteIds : [];
                 // Fetch full timeline
-                const timelineEvents = await getEmployeeTimeline(employeeId);
+                const timelineEvents = await getEmployeeTimeline(employeeId, scopedIds);
                 if (!isCancelled) {
                     setEvents(Array.isArray(timelineEvents) ? timelineEvents : []);
                 }
@@ -69,7 +94,7 @@ const EmployeeTimelinePage: React.FC<EmployeeTimelinePageProps> = ({ employeeId,
         return () => {
             isCancelled = true;
         };
-    }, [employeeId]);
+    }, [employeeId, correctionScopeKey, isRolesLoaded, isSitesLoaded, isStaffLoaded]);
 
     const getIcon = (type: string) => {
         switch (type) {

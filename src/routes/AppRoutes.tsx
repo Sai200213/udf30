@@ -251,7 +251,7 @@ const AppRoutes: React.FC<AppRoutesProps> = (props) => {
                             initialDraft={props.activeDraft}
                         />
                     } />
-                    <Route path="/employee/login" element={<Navigate to="/login" replace />} />
+                    <Route path="/employee/login" element={<PreserveSearchNavigate to="/login" />} />
                     <Route path="/employee/dashboard" element={<Navigate to="/dashboard" replace />} />
                     <Route path="/employee/*" element={
                         <AuthGuard allowedUserTypes={[UserType.EMPLOYEE]}>

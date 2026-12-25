@@ -1417,7 +1417,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
                               className={`p-2.5 rounded-lg border text-xs font-bold text-center transition-all ${
                                 localAccessLevel === opt.value
                                   ? 'bg-blue-600 border-blue-600 text-white shadow-md'
-                                  : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-55'
+                                  : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
                               }`}
                             >
                               {opt.label}
@@ -1439,7 +1439,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
                               className={`flex-1 p-2.5 rounded-lg border text-xs font-bold text-center transition-all ${
                                 localAccessLevel === opt.value
                                   ? 'bg-blue-600 border-blue-600 text-white shadow-md'
-                                  : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-55'
+                                  : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
                               }`}
                             >
                               {opt.label}
@@ -1632,7 +1632,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
                                     <label
                                       key={field.id}
                                       className={`flex items-center space-x-3 p-2.5 rounded-lg border cursor-pointer transition-all ${
-                                        isChecked ? 'bg-white border-emerald-300 shadow-sm' : 'bg-white border-gray-100 hover:bg-gray-55'
+                                        isChecked ? 'bg-white border-emerald-300 shadow-sm' : 'bg-white border-gray-100 hover:bg-gray-50'
                                       }`}
                                     >
                                       <input

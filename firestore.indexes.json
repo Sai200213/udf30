@@ -618,6 +618,70 @@
                 { "fieldPath": "assignedSiteIds", "arrayConfig": "CONTAINS" },
                 { "fieldPath": "deletedAt", "order": "DESCENDING" }
             ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "isActive", "order": "ASCENDING" },
+                { "fieldPath": "employeeId", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "isActive", "order": "ASCENDING" },
+                { "fieldPath": "designation", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "isActive", "order": "ASCENDING" },
+                { "fieldPath": "siteName", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "isActive", "order": "ASCENDING" },
+                { "fieldPath": "subUnitId", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "isActive", "order": "ASCENDING" },
+                { "fieldPath": "subUnitName", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "isActive", "order": "ASCENDING" },
+                { "fieldPath": "profileStatus", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "correction_requests",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "targetId", "order": "ASCENDING" },
+                { "fieldPath": "siteId", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "correction_requests",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "submissionId", "order": "ASCENDING" },
+                { "fieldPath": "siteId", "order": "ASCENDING" }
+            ]
         }
     ],
     "fieldOverrides": []

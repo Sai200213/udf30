@@ -247,10 +247,20 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
     return !!(refId || savedRefId);
   });
 
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const restoreReferralFromDraft = useCallback((inviteId?: string | null) => {
     if (!inviteId) return;
     import('../src/services/employeeService').then(({ getReferralInvite }) => {
+      if (!isMountedRef.current) return;
       getReferralInvite(inviteId).then(invite => {
+        if (!isMountedRef.current) return;
         if (!invite || invite.status === 'Revoked') {
           setInviteError("This referral invitation is inactive.");
           clearOnboardingSession();
@@ -270,8 +280,12 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
           __referralInviteId: inviteId
         }));
         setReferralInvite(invite);
-      }).catch(e => console.warn('[Draft] Failed to restore referral invite:', e));
-    }).catch(e => console.warn('[Draft] Failed to load referral invite helper:', e));
+      }).catch(e => {
+        if (isMountedRef.current) console.warn('[Draft] Failed to restore referral invite:', e);
+      });
+    }).catch(e => {
+      if (isMountedRef.current) console.warn('[Draft] Failed to load referral invite helper:', e);
+    });
   }, []);
 
   // ─── Session Continuity Check: active within 30 minutes and matching referral ───

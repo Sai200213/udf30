@@ -125,7 +125,44 @@ exports.deleteSiteServer = secureOnCall({ timeoutSeconds: 60 }, async (request) 
     let resolvedSiteName = siteName || siteId;
 
     await db.runTransaction(async (tx) => {
-        const sitesSnap = await tx.get(sitesRef);
+        // MED-06: Re-check active employees and pending submissions inside the transaction to close concurrent assign/submit race
+        const [
+            sitesSnap,
+            txEmpBySiteId,
+            txEmpByCurrentSiteId,
+            txEmpByAssignedSiteIds,
+            txSubSnap
+        ] = await Promise.all([
+            tx.get(sitesRef),
+            tx.get(db.collection('employees').where('siteId', '==', siteId)),
+            tx.get(db.collection('employees').where('currentSiteId', '==', siteId)),
+            tx.get(db.collection('employees').where('assignedSiteIds', 'array-contains', siteId)),
+            tx.get(db.collection('onboarding_submissions').where('siteId', '==', siteId))
+        ]);
+        const txActiveEmps = new Set();
+        [...txEmpBySiteId.docs, ...txEmpByCurrentSiteId.docs, ...txEmpByAssignedSiteIds.docs].forEach(d => {
+            const ed = d.data();
+            if (!ed.isDeleted && !ed.deletedAt && ed.isActive !== false && ed.status !== 'Relieved' && ed.isRelieved !== true) {
+                txActiveEmps.add(d.id);
+            }
+        });
+        if (txActiveEmps.size > 0) {
+            throw new functions.https.HttpsError(
+                'failed-precondition',
+                `Cannot delete "${siteName || siteId}". It still has ${txActiveEmps.size} active employee(s) assigned.`
+            );
+        }
+        const txPendingSubs = txSubSnap.docs.filter(d => {
+            const s = d.data().status;
+            return (s === 'Pending' || s === 'Pending Review') && !d.data().deletedAt && !d.data().isDeleted;
+        });
+        if (txPendingSubs.length > 0) {
+            throw new functions.https.HttpsError(
+                'failed-precondition',
+                `Cannot delete "${siteName || siteId}" because it is linked to ${txPendingSubs.length} pending onboarding application(s). Resolve or reject these submissions first.`
+            );
+        }
+
         const siteList = sitesSnap.exists ? (sitesSnap.data().sites || []) : [];
         const targetSite = siteList.find(s => s && s.id === siteId);
         if (!targetSite) {

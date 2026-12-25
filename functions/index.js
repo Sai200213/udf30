@@ -4,6 +4,7 @@ const bcrypt = require('bcryptjs');
 const { onDocumentWritten, onDocumentCreated } = require('firebase-functions/v2/firestore');
 
 admin.initializeApp();
+admin.firestore().settings({ ignoreUndefinedProperties: true });
 
 // SECURITY: Use bcrypt (cost 12) for all password operations — NOT SHA-256.
 // bcrypt is intentionally slow, making brute-force attacks far more expensive.
@@ -749,6 +750,9 @@ exports.createStaffUser = secureOnCall(async (request) => {
             userRecord = await admin.auth().createUser(createAuthPayload);
         }
 
+        const cleanSites = Array.isArray(request.data?.sitesManaged)
+            ? Array.from(new Set(request.data.sitesManaged.filter(Boolean).map(String)))
+            : [];
         const staffData = {
             id: userRecord.uid,
             type: 'Admin', // #505: Consistent staff schema field
@@ -758,13 +762,53 @@ exports.createStaffUser = secureOnCall(async (request) => {
             name: name,
             ...(cleanPhone ? { phoneNumber: cleanPhone } : {}),
             roleId: roleId,
+            sitesManaged: cleanSites,
             isDisabled: false,
             mustChangePassword: true,
             createdAt: admin.firestore.FieldValue.serverTimestamp(),
         };
 
+        let updatedSitesResult = null;
         try {
-            await db.collection('staff_accounts').doc(userRecord.uid).set(staffData);
+            // CRIT-03: Write staff_accounts doc and sync settings/sites supervisor links atomically server-side
+            const sitesRef = db.collection('settings').doc('sites');
+            await db.runTransaction(async (tx) => {
+                const sitesSnap = cleanSites.length > 0 ? await tx.get(sitesRef) : null;
+                tx.set(db.collection('staff_accounts').doc(userRecord.uid), staffData);
+                if (sitesSnap && sitesSnap.exists) {
+                    const currentSites = Array.isArray(sitesSnap.data()?.sites) ? sitesSnap.data().sites : [];
+                    const assignedSet = new Set(cleanSites);
+                    let modified = false;
+                    const updatedSites = currentSites.map((s) => {
+                        if (!s || !s.id) return s;
+                        const isAssigned = assignedSet.has(s.id);
+                        if (!isAssigned) return s;
+                        const sSupervisorIds = Array.isArray(s.supervisorIds) ? [...s.supervisorIds] : (s.supervisorId ? [s.supervisorId] : []);
+                        let currentSupervisorId = s.supervisorId || '';
+                        let siteChanged = false;
+                        if (!sSupervisorIds.includes(userRecord.uid)) {
+                            sSupervisorIds.push(userRecord.uid);
+                            siteChanged = true;
+                        }
+                        if (!currentSupervisorId) {
+                            currentSupervisorId = userRecord.uid;
+                            siteChanged = true;
+                        }
+                        if (siteChanged) {
+                            modified = true;
+                            return { ...s, supervisorId: currentSupervisorId, supervisorIds: Array.from(new Set(sSupervisorIds)) };
+                        }
+                        return s;
+                    });
+                    if (modified) {
+                        tx.update(sitesRef, { sites: updatedSites });
+                        updatedSitesResult = updatedSites;
+                    }
+                }
+            });
+            if (updatedSitesResult) {
+                invalidateServerCache('doc:settings/sites');
+            }
         } catch (fsErr) {
             // M-05: Roll back newly created Auth account so no orphan login remains
             await admin.auth().deleteUser(userRecord.uid).catch(() => { });
@@ -775,6 +819,7 @@ exports.createStaffUser = secureOnCall(async (request) => {
             success: true,
             uid: userRecord.uid,
             email: normalizedEmail,
+            ...(updatedSitesResult ? { updatedSites: updatedSitesResult } : {}),
             message: `User ${name} created successfully`
         };
     } catch (error) {
@@ -858,7 +903,7 @@ exports.setStaffUserStatus = secureOnCall(async (request) => {
         throw new functions.https.HttpsError('permission-denied', 'Only SuperAdmins can manage staff status.');
     }
 
-    const { uid, isDisabled } = request.data || {};
+    const { uid, isDisabled, siteAction, clearOverrides, targetSitesForSync, cleanSiteLinks, removeProfileDocs } = request.data || {};
     if (!uid || isDisabled === undefined) {
         throw new functions.https.HttpsError('invalid-argument', 'Missing required fields: uid or isDisabled');
     }
@@ -891,21 +936,74 @@ exports.setStaffUserStatus = secureOnCall(async (request) => {
             await admin.auth().revokeRefreshTokens(uid).catch(() => { });
         }
 
-        // 2. Update existing Firestore record(s) with .update() instead of .set(..., {merge:true})
-        if (targetStaffSnap.exists) {
-            await db.collection('staff_accounts').doc(uid).update({
-                isDisabled: Boolean(isDisabled),
-                claimsUpdatedAt: admin.firestore.FieldValue.serverTimestamp()
-            });
-        }
-        if (targetUserSnap.exists) {
-            await db.collection('users').doc(uid).update({
-                isDisabled: Boolean(isDisabled),
-                claimsUpdatedAt: admin.firestore.FieldValue.serverTimestamp()
-            });
+        // 2. CRIT-03: Update/delete staff docs and sync settings/sites supervisor links atomically server-side
+        let updatedSitesResult = null;
+        const shouldSyncSites = siteAction === 'clear-sites' || cleanSiteLinks === true || (!Boolean(isDisabled) && Array.isArray(targetSitesForSync));
+        const sitesRef = db.collection('settings').doc('sites');
+        await db.runTransaction(async (tx) => {
+            const sitesSnap = shouldSyncSites ? await tx.get(sitesRef) : null;
+
+            if (removeProfileDocs === true) {
+                if (targetStaffSnap.exists) tx.delete(db.collection('staff_accounts').doc(uid));
+                if (targetUserSnap.exists) tx.delete(db.collection('users').doc(uid));
+            } else {
+                const statusUpdates = {
+                    isDisabled: Boolean(isDisabled),
+                    claimsUpdatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                    ...(siteAction === 'clear-sites' ? { sitesManaged: [] } : {}),
+                    ...(siteAction === 'clear-sites' && clearOverrides ? { permissionOverrides: {} } : {})
+                };
+                if (targetStaffSnap.exists) {
+                    tx.update(db.collection('staff_accounts').doc(uid), statusUpdates);
+                }
+                if (targetUserSnap.exists) {
+                    tx.update(db.collection('users').doc(uid), {
+                        isDisabled: Boolean(isDisabled),
+                        claimsUpdatedAt: admin.firestore.FieldValue.serverTimestamp()
+                    });
+                }
+            }
+
+            if (sitesSnap && sitesSnap.exists) {
+                const currentSites = Array.isArray(sitesSnap.data()?.sites) ? sitesSnap.data().sites : [];
+                const targetSet = (siteAction === 'clear-sites' || cleanSiteLinks === true)
+                    ? new Set()
+                    : new Set((Array.isArray(targetSitesForSync) ? targetSitesForSync : []).filter(Boolean).map(String));
+                let modified = false;
+                const updatedSites = currentSites.map((s) => {
+                    if (!s || !s.id) return s;
+                    const shouldBeAssigned = targetSet.has(s.id);
+                    const prevList = Array.isArray(s.supervisorIds) ? s.supervisorIds : (s.supervisorId ? [s.supervisorId] : []);
+                    const nextList = shouldBeAssigned
+                        ? Array.from(new Set([...prevList, uid]))
+                        : prevList.filter(id => id !== uid);
+                    const prevSup = s.supervisorId || '';
+                    const nextSup = shouldBeAssigned
+                        ? (prevSup || uid)
+                        : (prevSup === uid ? (nextList[0] || '') : prevSup);
+                    if (nextSup !== prevSup || JSON.stringify(nextList) !== JSON.stringify(prevList)) {
+                        modified = true;
+                        return { ...s, supervisorId: nextSup, supervisorIds: nextList };
+                    }
+                    return s;
+                });
+                if (modified) {
+                    tx.update(sitesRef, { sites: updatedSites });
+                    updatedSitesResult = updatedSites;
+                }
+            }
+        });
+        if (updatedSitesResult) {
+            invalidateServerCache('doc:settings/sites');
         }
 
-        return { success: true, message: `User status set to ${isDisabled ? 'Disabled' : 'Enabled'} successfully` };
+        return {
+            success: true,
+            ...(updatedSitesResult ? { updatedSites: updatedSitesResult } : {}),
+            message: removeProfileDocs === true
+                ? 'User disabled and profile documents removed'
+                : `User status set to ${isDisabled ? 'Disabled' : 'Enabled'} successfully`
+        };
     } catch (error) {
         console.error('Error toggling staff user status:', error);
         if (error instanceof functions.https.HttpsError) throw error;
@@ -3877,7 +3975,7 @@ exports.autoDeleteRecycleBin = onSchedule({
             const metricType = 'firestore.googleapis.com/document/write_count';
             const url = `https://monitoring.googleapis.com/v3/projects/${projectId}/timeSeries?filter=metric.type="${metricType}"&interval.startTime=${startTime}&interval.endTime=${endTime}`;
 
-            const res = await fetch(url, { headers: { 'Authorization': `Bearer ${accessToken}` } });
+            const res = await fetch(url, { headers: { 'Authorization': `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15000) });
             if (res.ok) {
                 const data = await res.json();
                 let todayWrites = 0;
@@ -4600,7 +4698,7 @@ exports.getSystemMetrics = secureOnCall(async (request) => {
         const getMetricCount = async (metricType) => {
             const url = `https://monitoring.googleapis.com/v3/projects/${projectId}/timeSeries?filter=metric.type="${metricType}"&interval.startTime=${startTime}&interval.endTime=${endTime}`;
             try {
-                const res = await fetch(url, { headers: { 'Authorization': `Bearer ${accessToken}` } });
+                const res = await fetch(url, { headers: { 'Authorization': `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15000) });
                 if (!res.ok) return 0;
                 const data = await res.json();
                 let sum = 0;
@@ -4628,7 +4726,7 @@ exports.getSystemMetrics = secureOnCall(async (request) => {
         const getLatestMetricValue = async (metricType) => {
             const url = `https://monitoring.googleapis.com/v3/projects/${projectId}/timeSeries?filter=metric.type="${metricType}"&interval.startTime=${startTime}&interval.endTime=${endTime}`;
             try {
-                const res = await fetch(url, { headers: { 'Authorization': `Bearer ${accessToken}` } });
+                const res = await fetch(url, { headers: { 'Authorization': `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15000) });
                 if (!res.ok) return 0;
                 const data = await res.json();
                 if (data.timeSeries && data.timeSeries[0] && data.timeSeries[0].points && data.timeSeries[0].points[0]) {
@@ -4925,6 +5023,7 @@ exports.syncStaffGoogleLogin = secureOnCall(async (request) => {
         if (!staffQuery.empty) {
             const origRef = staffQuery.docs[0].ref;
             const origId = staffQuery.docs[0].id;
+            let didMigrate = false;
             await db.runTransaction(async (tx) => {
                 const [freshNew, freshOrig] = await Promise.all([tx.get(staffRef), tx.get(origRef)]);
                 if (freshNew.exists || !freshOrig.exists) return;
@@ -4942,9 +5041,10 @@ exports.syncStaffGoogleLogin = secureOnCall(async (request) => {
                 if (origId !== uid) {
                     tx.delete(origRef);
                 }
+                didMigrate = true;
             });
-            if (origId !== uid) {
-                // M-13: Swap migrated origId -> uid inside settings/sites supervisorId/supervisorIds
+            if (didMigrate && origId !== uid) {
+                // M-13 / LOW-02: Swap migrated origId -> uid inside settings/sites only when migration committed
                 const sitesRef = db.collection('settings').doc('sites');
                 await db.runTransaction(async (tx) => {
                     const sitesSnap = await tx.get(sitesRef);
@@ -4976,6 +5076,7 @@ exports.syncStaffGoogleLogin = secureOnCall(async (request) => {
             const origRef = userQuery.docs[0].ref;
             const origId = userQuery.docs[0].id;
             const newRef = db.collection('users').doc(uid);
+            let didMigrate = false;
             await db.runTransaction(async (tx) => {
                 const [freshNew, freshOrig] = await Promise.all([tx.get(newRef), tx.get(origRef)]);
                 if (freshNew.exists || !freshOrig.exists) return;
@@ -4992,8 +5093,9 @@ exports.syncStaffGoogleLogin = secureOnCall(async (request) => {
                 if (origId !== uid) {
                     tx.delete(origRef);
                 }
+                didMigrate = true;
             });
-            if (origId !== uid) {
+            if (didMigrate && origId !== uid) {
                 // M-13: Swap migrated origId -> uid inside settings/sites supervisorId/supervisorIds
                 const sitesRef = db.collection('settings').doc('sites');
                 await db.runTransaction(async (tx) => {
@@ -8776,9 +8878,6 @@ exports.completeTrainingQuizServer = secureOnCall(async (request) => {
     if (!correctAnswer && rulesData.dailyQuiz && rulesData.dailyQuiz.correctAnswer) {
         correctAnswer = rulesData.dailyQuiz.correctAnswer;
     }
-    if (!correctAnswer && cleanQuestionId === 'default') {
-        correctAnswer = 'B';
-    }
 
     if (!correctAnswer) {
         throw new functions.https.HttpsError('failed-precondition', 'Quiz question or correct answer not found.');
@@ -8982,9 +9081,14 @@ async function uploadFileViaAppsScriptServer(storagePath, targetName, uniqueId, 
             operationName: folderType || 'Joining Documents',
             uniqueId: uniqueId,
             token: APPS_SCRIPT_SERVER_SECRET
-        })
+        }),
+        signal: AbortSignal.timeout(30000)
     });
 
+    if (!response.ok) {
+        const errBody = await response.text().catch(() => '');
+        throw new Error(`Apps Script upload HTTP ${response.status}: ${errBody.slice(0, 200)}`);
+    }
     const result = await response.json();
     if (!result.success) throw new Error(result.error || 'Apps Script fallback failed');
     return { fileId: result.fileId, url: result.url };
@@ -9041,13 +9145,21 @@ async function syncRecordToDriveAndSheetsCore(recordId, explicitType) {
 
         console.log(`[CLOUD-7 syncRecordToDriveAndSheetsCore] Starting sync for ${applicantName} (${folderId})...`);
 
-        // 1. Collect all Storage paths from form data (H-15: enforce safe prefix + traversal check on both string and object storagePath)
+        // 1. Collect all Storage paths from form data (H-15 / HIGH-07: enforce safe prefix, no traversal, and record ownership)
+        const allowedOwnerIds = new Set(
+            [recordId, targetSnap.id, recordData.employeeId, recordData.portalId, recordData.submissionId, recordData.uid, recordData.linkedUid]
+                .filter(v => typeof v === 'string' && v.trim() !== '' && v.trim().toLowerCase() !== 'none')
+                .map(v => v.trim())
+        );
         const storagePaths = [];
         const isSafeSyncPath = (p) => {
             if (typeof p !== 'string') return false;
             const clean = p.trim();
             if (!clean || clean.includes('..') || clean.includes('\\')) return false;
-            return clean.startsWith('onboarding/') || clean.startsWith('employees/');
+            const parts = clean.split('/');
+            if (parts.length < 3) return false;
+            if (parts[0] !== 'onboarding' && parts[0] !== 'employees') return false;
+            return allowedOwnerIds.has(parts[1]);
         };
         const extractPaths = (obj, prefix = '') => {
             if (!obj || typeof obj !== 'object') return;
@@ -9202,12 +9314,15 @@ async function syncRecordToDriveAndSheetsCore(recordId, explicitType) {
         let sheetsSyncStatus = 'pending';
         try {
             sheetsSyncStatus = await appendSubmissionToSheetsServer(recordData, updatedFormData, folderUrl, targetDocRef);
-            const isSheetsSuccess = sheetsSyncStatus === 'sheets_appended' || sheetsSyncStatus === 'form_synced' || sheetsSyncStatus === 'already_synced';
-            await targetDocRef.update({
-                googleFormSyncStatus: isSheetsSuccess ? 'synced' : 'failed',
-                googleFormSyncedAt: new Date().toISOString(),
-                googleSheetsSyncStatus: sheetsSyncStatus
-            });
+            // MED-02: Do not overwrite an in-flight sync's status when a concurrent call returns 'already_synced'
+            if (sheetsSyncStatus !== 'already_synced') {
+                const isSheetsSuccess = sheetsSyncStatus === 'sheets_appended' || sheetsSyncStatus === 'form_synced';
+                await targetDocRef.update({
+                    googleFormSyncStatus: isSheetsSuccess ? 'synced' : 'failed',
+                    googleFormSyncedAt: new Date().toISOString(),
+                    googleSheetsSyncStatus: sheetsSyncStatus
+                });
+            }
         } catch (sheetErr) {
             console.warn(`[CLOUD-7] Sheets sync warning for ${recordId}:`, sheetErr.message);
             await targetDocRef.update({
@@ -9438,8 +9553,13 @@ async function appendSubmissionToSheetsServer(recordData, formData, driveFolderU
                 fields,
                 email: email || null,
                 token: APPS_SCRIPT_SERVER_SECRET
-            })
+            }),
+            signal: AbortSignal.timeout(15000)
         });
+        if (!res.ok) {
+            const errBody = await res.text().catch(() => '');
+            throw new Error(`Apps Script form sync HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+        }
         const formRes = await res.json();
         console.log(`[CLOUD-7] Server-side Form Sync Response:`, formRes);
         return formRes.success ? 'form_synced' : 'form_sync_failed';
@@ -9863,8 +9983,7 @@ exports.permanentDeleteEmployeeServer = secureOnCall({ timeoutSeconds: 300, memo
         { name: 'bgv_records', field: 'employeeId' },
         { name: 'correction_requests', field: 'targetId' },
         { name: 'correction_requests', field: 'submissionId' },
-        { name: 'draft_submissions', field: 'ownerUid' },
-        { name: 'recycle_bin', field: 'originalId' }
+        { name: 'draft_submissions', field: 'ownerUid' }
     ];
 
     const commitDeletesInChunks = async (docRefs, label) => {
@@ -9958,7 +10077,8 @@ exports.permanentDeleteEmployeeServer = secureOnCall({ timeoutSeconds: 300, memo
                         employeeName: resolvedName,
                         uniqueId: employeeId,
                         token: APPS_SCRIPT_SERVER_SECRET
-                    })
+                    }),
+                    signal: AbortSignal.timeout(15000)
                 }).catch(() => { });
             } catch (driveErr) {
                 console.warn(`[permanentDeleteEmployeeServer] Drive delete non-fatal error:`, driveErr.message);
@@ -10198,16 +10318,24 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
             });
             invalidateServerCache('doc:settings/sites');
 
-            // Restore linked vacancies if present (preserve Closed status so closed positions do not reopen)
+            // Restore linked vacancies if present (CRIT-02: non-SuperAdmins only flip isDeleted/status on existing docs instead of replacing data)
             if (metadata && Array.isArray(metadata.linkedVacancies)) {
                 for (const vac of metadata.linkedVacancies) {
                     if (vac && vac.id && /^[a-zA-Z0-9_-]{3,128}$/.test(String(vac.id))) {
-                        await db.collection('vacancies').doc(vac.id).set({
-                            ...sanitizeRestoredData(vac),
-                            status: (vac.status === 'Closed' ? 'Closed' : 'Open'),
-                            isDeleted: false,
-                            restoredAt: nowIso
-                        }, { merge: true }).catch(() => { });
+                        const vacRef = db.collection('vacancies').doc(vac.id);
+                        if (isSuperAdmin) {
+                            await vacRef.set({
+                                ...sanitizeRestoredData(vac),
+                                status: (vac.status === 'Closed' ? 'Closed' : 'Open'),
+                                isDeleted: false,
+                                restoredAt: nowIso
+                            }, { merge: true }).catch(() => { });
+                        } else {
+                            await vacRef.update({
+                                isDeleted: false,
+                                restoredAt: nowIso
+                            }).catch(() => { });
+                        }
                     }
                 }
             }
@@ -10241,10 +10369,18 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
         }
 
         case 'EMPLOYEE': {
-            const wasRelieved = !!(data?.isRelieved === true || data?.status === 'Relieved' || data?.relievingDate);
+            // CRIT-02: Read live employee doc first; never trust client-archived lifecycle, site-assignment, or profile-approval flags
             const empRef = db.collection('employees').doc(originalId);
+            const liveEmpSnap = await empRef.get();
+            const liveEmp = liveEmpSnap.exists ? (liveEmpSnap.data() || {}) : null;
+            const wasRelieved = liveEmp
+                ? !!(liveEmp.isRelieved === true || liveEmp.status === 'Relieved' || liveEmp.relievingDate)
+                : false;
+            const protectedEmpKeys = isSuperAdmin
+                ? ['status', 'isActive', 'isRelieved']
+                : ['status', 'isActive', 'isRelieved', 'relievingDate', 'relievingReason', 'assignedSiteIds', 'currentSiteId', 'siteId', 'profileStatus', 'needsProfileCompletion', 'profileCompletionStatus', 'pendingProfileFields', 'pendingProfileNote'];
             await empRef.set({
-                ...sanitizeRestoredData(data, ['status', 'isActive', 'isRelieved']),
+                ...sanitizeRestoredData(data, protectedEmpKeys),
                 id: originalId,
                 isActive: !wasRelieved,
                 status: wasRelieved ? 'Relieved' : 'Active',
@@ -10254,8 +10390,8 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
                 restoredAt: nowIso
             }, { merge: true });
 
-            // Also re-activate onboarding_submissions if present (Phase 5 #5: validate subDocId)
-            const subDocId = String(data?.submissionId || data?.portalId || originalId || '').trim();
+            // Also re-activate onboarding_submissions if present (Phase 5 #5: validate subDocId from live doc first)
+            const subDocId = String((liveEmp && (liveEmp.submissionId || liveEmp.portalId)) || data?.submissionId || data?.portalId || originalId || '').trim();
             if (/^[a-zA-Z0-9_-]{3,128}$/.test(subDocId)) {
                 const subRef = db.collection('onboarding_submissions').doc(subDocId);
                 const subSnap = await subRef.get();
@@ -10270,10 +10406,8 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
                 }
             }
 
-            // Phase 5 (#5): Never blindly re-enable a staff/admin UID when restoring an employee (read authoritative live doc, not forged bin data)
-            const liveEmpSnap = await empRef.get();
-            const liveEmp = liveEmpSnap.exists ? (liveEmpSnap.data() || {}) : {};
-            const empAuthUid = String(liveEmp.uid || liveEmp.linkedUid || originalId || '').trim();
+            // Phase 5 (#5): Never blindly re-enable a staff/admin UID when restoring an employee (read authoritative live doc)
+            const empAuthUid = String((liveEmp && (liveEmp.uid || liveEmp.linkedUid)) || originalId || '').trim();
             if (!wasRelieved && /^[a-zA-Z0-9_-]{6,128}$/.test(empAuthUid) && empAuthUid.toLowerCase() !== 'none') {
                 const [stChk, usChk] = await Promise.all([
                     db.collection('staff_accounts').doc(empAuthUid).get(),
@@ -10288,10 +10422,18 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
 
         case 'SUBMISSION': {
             const subRef = db.collection('onboarding_submissions').doc(originalId);
+            const liveSubSnap = await subRef.get();
+            const liveSub = liveSubSnap.exists ? (liveSubSnap.data() || {}) : null;
+            const protectedSubKeys = isSuperAdmin
+                ? ['status']
+                : ['status', 'siteId', 'currentSiteId', 'assignedSiteIds', 'profileStatus', 'needsProfileCompletion', 'profileCompletionStatus', 'pendingProfileFields', 'pendingProfileNote', 'employeeId'];
+            const restoredStatus = (liveSub && liveSub.status && liveSub.status !== 'Archived')
+                ? liveSub.status
+                : ((data && data.status === 'Archived') ? 'Pending Review' : (isSuperAdmin ? (data?.status || 'Pending Review') : 'Pending Review'));
             await subRef.set({
-                ...sanitizeRestoredData(data, ['status']),
+                ...sanitizeRestoredData(data, protectedSubKeys),
                 id: originalId,
-                status: (data && data.status === 'Archived') ? 'Pending Review' : (data?.status || 'Pending Review'),
+                status: restoredStatus,
                 isDeleted: false,
                 deletedAt: null,
                 restoredAt: nowIso

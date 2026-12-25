@@ -43,6 +43,16 @@ const SecuritySettingsModal: React.FC<SecuritySettingsModalProps> = ({
         }
     }, [isOpen, initialTab]);
 
+    // CRIT-01: Keep Escape-key hook above early return to satisfy React Rules of Hooks
+    useEffect(() => {
+        if (!isOpen || isForced) return;
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') onClose();
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [isOpen, isForced, onClose]);
+
     if (!isOpen) return null;
 
     const handleChangePassword = async () => {
@@ -100,15 +110,6 @@ const SecuritySettingsModal: React.FC<SecuritySettingsModalProps> = ({
             setMsg(err.message || 'Failed to link Google account.');
         }
     };
-
-    useEffect(() => {
-        if (!isOpen || isForced) return;
-        const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') onClose();
-        };
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [isOpen, isForced, onClose]);
 
     const handleSubmit = () => {
         if (activeTab === 'change_password') {

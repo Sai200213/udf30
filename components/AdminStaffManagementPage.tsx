@@ -241,29 +241,6 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
     return { updatedSites, modified };
   };
 
-  // Sync staff site assignments to settings/sites collection in Firestore atomically
-  const syncStaffSitesToDatabase = async (staffId: string, assignedSiteIds: string[]) => {
-    try {
-      const sitesDocRef = doc(db, SETTINGS_COLLECTION, 'sites');
-      let resultingSites: Site[] | null = null;
-      await runTransaction(db, async (tx) => {
-        const sitesSnap = await tx.get(sitesDocRef);
-        if (!sitesSnap.exists()) return;
-        const currentSites: Site[] = sitesSnap.data().sites || [];
-        const { updatedSites, modified } = computeUpdatedSitesList(currentSites, staffId, assignedSiteIds);
-        if (modified) {
-          tx.update(sitesDocRef, { sites: updatedSites });
-          resultingSites = updatedSites;
-        }
-      });
-      if (resultingSites && setSites) {
-        setSites(resultingSites);
-      }
-    } catch (err) {
-      console.warn("Could not sync staff sites to settings/sites:", err);
-    }
-  };
-
   // Add new staff account
   const handleAddStaff = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -297,32 +274,14 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
         name,
         username,
         roleId,
+        sitesManaged: createSelectedSites,
         ...(cleanPhone ? { phoneNumber: cleanPhone } : {})
       });
 
       if (result.success && result.uid) {
         const createdUid: string = result.uid;
-        let resultingSites: Site[] | null = null;
-        await runTransaction(db, async (tx) => {
-          const sitesDocRef = doc(db, SETTINGS_COLLECTION, 'sites');
-          const sitesSnap = await tx.get(sitesDocRef);
-
-          tx.set(doc(db, 'staff_accounts', createdUid), {
-            sitesManaged: createSelectedSites,
-            mustChangePassword: true
-          }, { merge: true });
-
-          if (createSelectedSites.length > 0 && sitesSnap.exists()) {
-            const currentSites: Site[] = sitesSnap.data().sites || [];
-            const { updatedSites, modified } = computeUpdatedSitesList(currentSites, createdUid, createSelectedSites);
-            if (modified) {
-              tx.update(sitesDocRef, { sites: updatedSites });
-              resultingSites = updatedSites;
-            }
-          }
-        });
-        if (resultingSites && setSites) {
-          setSites(resultingSites);
+        if (Array.isArray(result.updatedSites) && setSites) {
+          setSites(result.updatedSites);
         }
         await refreshStaffClaims(createdUid);
 
@@ -453,40 +412,29 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
     const newState = !staff.isDisabled;
     setIsLoading(true);
     try {
-      await setStaffUserStatus(staff.id, newState);
-
-      let updatedSitesManaged = Array.isArray(staff.sitesManaged) ? staff.sitesManaged : [];
-      let updatedOverrides = staff.permissionOverrides;
-
-      if (siteAction === 'clear-sites' || !newState) {
-        const targetSitesForSync = siteAction === 'clear-sites' ? [] : getStaffAssignedSiteIds(staff);
-        let resultingSites: Site[] | null = null;
-        await runTransaction(db, async (tx) => {
-          const sitesDocRef = doc(db, SETTINGS_COLLECTION, 'sites');
-          const sitesSnap = await tx.get(sitesDocRef);
-
-          if (siteAction === 'clear-sites') {
-            const staffDocUpdates: Record<string, any> = { sitesManaged: [] };
-            if (clearOverrides) {
-              staffDocUpdates.permissionOverrides = {};
-              updatedOverrides = {};
+      const shouldSyncSites = siteAction === 'clear-sites' || !newState;
+      const targetSitesForSync = siteAction === 'clear-sites' ? [] : getStaffAssignedSiteIds(staff);
+      const statusRes = await setStaffUserStatus(
+        staff.id,
+        newState,
+        shouldSyncSites
+          ? {
+              siteAction: siteAction === 'clear-sites' ? 'clear-sites' : 'sync-sites',
+              clearOverrides: Boolean(siteAction === 'clear-sites' && clearOverrides),
+              targetSitesForSync
             }
-            tx.set(doc(db, 'staff_accounts', staff.id), staffDocUpdates, { merge: true });
-            updatedSitesManaged = [];
-          }
+          : undefined
+      );
 
-          if (sitesSnap.exists()) {
-            const currentSites: Site[] = sitesSnap.data().sites || [];
-            const { updatedSites, modified } = computeUpdatedSitesList(currentSites, staff.id, targetSitesForSync);
-            if (modified) {
-              tx.update(sitesDocRef, { sites: updatedSites });
-              resultingSites = updatedSites;
-            }
-          }
-        });
-        if (resultingSites && setSites) {
-          setSites(resultingSites);
-        }
+      const updatedSitesManaged = siteAction === 'clear-sites'
+        ? []
+        : (Array.isArray(staff.sitesManaged) ? staff.sitesManaged : []);
+      const updatedOverrides = (siteAction === 'clear-sites' && clearOverrides)
+        ? {}
+        : staff.permissionOverrides;
+
+      if (Array.isArray(statusRes?.updatedSites) && setSites) {
+        setSites(statusRes.updatedSites);
       }
       await refreshStaffClaims(staff.id);
 
@@ -774,34 +722,8 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
         });
       }
 
-      // 2. Safely unassign links ONLY if mode is 'clean-links' (UDF-AUD-66 / #590)
+      // 2. Safely unassign links ONLY if mode is 'clean-links' (UDF-AUD-66 / #590; site cleanup routed server-side via CRIT-03)
       if (mode === 'clean-links') {
-        if (deleteLinks.sites.length > 0) {
-          try {
-            const sitesDocRef = doc(db, SETTINGS_COLLECTION, 'sites');
-            let updatedSitesResult: Site[] | null = null;
-            await runTransaction(db, async (tx) => {
-              const sitesSnap = await tx.get(sitesDocRef);
-              if (!sitesSnap.exists()) return;
-              const allSites: Site[] = sitesSnap.data().sites || [];
-              const updated = allSites.map(site => {
-                const sSupervisorIds = Array.isArray(site.supervisorIds) ? site.supervisorIds.filter(id => id !== staffToDelete) : [];
-                const sSupervisorId = site.supervisorId === staffToDelete ? (sSupervisorIds[0] || '') : site.supervisorId;
-                return {
-                  ...site,
-                  supervisorId: sSupervisorId,
-                  supervisorIds: sSupervisorIds
-                };
-              });
-              tx.update(sitesDocRef, { sites: updated });
-              updatedSitesResult = updated;
-            });
-            if (updatedSitesResult && setSites) setSites(updatedSitesResult);
-          } catch (e) {
-            console.warn('Could not clean site supervisor links:', e);
-          }
-        }
-
         const cleanupErrors: string[] = [];
 
         if (deleteLinks.employeeCount > 0) {
@@ -844,16 +766,17 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
         }
       }
 
-      // 3. Handle Firebase Authentication user status or permanent purge (#565: surface server errors — no silent client deleteDoc fallback!)
+      // 3. Handle Firebase Authentication user status or permanent purge (#565 / CRIT-03: 100% server-side)
       if (permanentAuthPurge) {
         await deleteStaffUser(staffToDelete);
       } else {
-        await setStaffUserStatus(staffToDelete, true);
-        // C-05: Surface cleanup failures instead of swallowing errors and showing a false success toast
-        await Promise.all([
-          deleteDoc(doc(db, 'staff_accounts', staffToDelete)),
-          deleteDoc(doc(db, 'users', staffToDelete))
-        ]);
+        const softDelRes = await setStaffUserStatus(staffToDelete, true, {
+          removeProfileDocs: true,
+          cleanSiteLinks: mode === 'clean-links' && deleteLinks.sites.length > 0
+        });
+        if (Array.isArray(softDelRes?.updatedSites) && setSites) {
+          setSites(softDelRes.updatedSites);
+        }
       }
 
       const deletedStaffCopy = staffObj ? { ...staffObj } : null;

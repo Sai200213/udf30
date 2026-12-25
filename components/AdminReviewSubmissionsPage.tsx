@@ -3282,7 +3282,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
             {selectedSubmissionForDetails.originalFormSections.map(sec => {
               // Filter out fields that are marked HIDDEN for this role (except for SuperAdmin)
               const visibleFields = (sec.fields || []).filter(f => {
-                if (isSuperAdmin) return true;
+                if (effectiveIsSuperAdmin) return true;
                 const visibility = userRole?.onboardingFieldVisibility?.[f.id];
                 return visibility !== 'HIDDEN';
               });
