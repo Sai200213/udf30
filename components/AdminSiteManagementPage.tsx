@@ -6,7 +6,7 @@ import Button from './common/Button';
 import Input from './common/Input';
 import Modal from './common/Modal';
 import Select from './common/Select';
-import { MapPin, Plus, Trash2, Edit3, Users, Building, MapPinOff, UserCircle, ShieldCheck, AlertTriangle, Info, Power, Loader2, X, Briefcase, ShieldHalf } from 'lucide-react';
+import { MapPin, Plus, Trash2, Edit3, Users, Building, MapPinOff, UserCircle, ShieldCheck, AlertTriangle, Info, Power, Loader2, X, Briefcase, ShieldHalf, Phone } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 
 interface AdminSiteManagementPageProps {
@@ -56,6 +56,9 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
 
   const [siteName, setSiteName] = useState('');
   const [location, setLocation] = useState('');
+  const [address, setAddress] = useState('');
+  const [googleMapsLink, setGoogleMapsLink] = useState('');
+  const [contactNumber, setContactNumber] = useState('');
   const [supervisorId, setSupervisorId] = useState('');
   const [requiredClientIdIds, setRequiredClientIdIds] = useState<string[]>([]);
   const [allowedDesignations, setAllowedDesignations] = useState<string[]>([]);
@@ -365,6 +368,41 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
     return null;
   };
 
+  const getSupervisorPhone = (supId?: string, site?: Site): string => {
+    if (supId) {
+      const direct = staffUsers.find(s => s.id === supId);
+      if (direct?.phoneNumber) return direct.phoneNumber;
+    }
+    if (site?.supervisorIds?.length) {
+      for (const id of site.supervisorIds) {
+        const s = staffUsers.find(u => u.id === id);
+        if (s?.phoneNumber) return s.phoneNumber;
+      }
+    }
+    if (site?.id) {
+      const byManaged = staffUsers.find(s => s.sitesManaged?.includes(site.id) && s.phoneNumber);
+      if (byManaged?.phoneNumber) return byManaged.phoneNumber;
+    }
+    return '';
+  };
+
+  const isValidGoogleMapsUrl = (raw: string): boolean => {
+    const link = raw.trim();
+    if (!link) return true;
+    try {
+      const parsed = new URL(link);
+      const host = parsed.hostname.toLowerCase();
+      const okHost =
+        host === 'maps.google.com' ||
+        host === 'goo.gl' ||
+        host === 'maps.app.goo.gl' ||
+        ((host === 'www.google.com' || host === 'google.com') && parsed.pathname.startsWith('/maps'));
+      return parsed.protocol === 'https:' && okHost;
+    } catch {
+      return false;
+    }
+  };
+
   const handleAddSite = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isSuperAdmin || isSavingSite) return;
@@ -372,11 +410,24 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
       onNotify("Site Name and Location are required", "error");
       return;
     }
+    const cleanMapsLink = googleMapsLink.trim();
+    if (!isValidGoogleMapsUrl(cleanMapsLink)) {
+      onNotify("Google Maps link must be a valid https:// Google Maps URL.", "error");
+      return;
+    }
+    const cleanContact = contactNumber.trim();
+    if (cleanContact && (!/^[+\d\s()-]{7,20}$/.test(cleanContact) || cleanContact.replace(/\D/g, '').length < 7)) {
+      onNotify("Please enter a valid contact number.", "error");
+      return;
+    }
 
     const newSite: Site = {
       id: uuidv4(),
       name: siteName.trim(),
       location: location.trim(),
+      ...(address.trim() ? { address: address.trim() } : {}),
+      ...(cleanMapsLink ? { googleMapsLink: cleanMapsLink } : {}),
+      ...(cleanContact ? { contactNumber: cleanContact } : {}),
       ...(supervisorId ? { supervisorId } : {}),
       requiredClientIdIds: requiredClientIdIds,
       allowedDesignations: allowedDesignations,
@@ -410,6 +461,9 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
   const resetForm = () => {
     setSiteName('');
     setLocation('');
+    setAddress('');
+    setGoogleMapsLink('');
+    setContactNumber('');
     setSupervisorId('');
     setRequiredClientIdIds([]);
     setAllowedDesignations([]);
@@ -425,8 +479,19 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
     // Phase 6 (#2): Reject blank or whitespace-only site name/location on edit
     const trimmedName = (editingSite.name || '').trim();
     const trimmedLocation = (editingSite.location || '').trim();
+    const trimmedAddress = (editingSite.address || '').trim();
+    const trimmedMapsLink = (editingSite.googleMapsLink || '').trim();
+    const trimmedContact = (editingSite.contactNumber || '').trim();
     if (!trimmedName || !trimmedLocation) {
       onNotify("Site name and location cannot be empty.", "error");
+      return;
+    }
+    if (!isValidGoogleMapsUrl(trimmedMapsLink)) {
+      onNotify("Google Maps link must be a valid https:// Google Maps URL.", "error");
+      return;
+    }
+    if (trimmedContact && (!/^[+\d\s()-]{7,20}$/.test(trimmedContact) || trimmedContact.replace(/\D/g, '').length < 7)) {
+      onNotify("Please enter a valid contact number.", "error");
       return;
     }
 
@@ -437,6 +502,9 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
         const updatedSite = await updateSiteDetails(editingSite.id, {
           name: trimmedName,
           location: trimmedLocation,
+          address: trimmedAddress,
+          googleMapsLink: trimmedMapsLink,
+          contactNumber: trimmedContact,
           allowedDesignations: editingSite.allowedDesignations,
           subUnits: editingSite.subUnits
         });
@@ -459,6 +527,9 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
         ...editingSite,
         name: trimmedName,
         location: trimmedLocation,
+        address: trimmedAddress,
+        googleMapsLink: trimmedMapsLink,
+        contactNumber: trimmedContact,
         supervisorIds: mergedSupervisorIds
       };
 
@@ -883,7 +954,55 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
         <Modal isOpen={isAddModalOpen} onClose={() => setIsAddModalOpen(false)} title="Register New Deployment Site">
           <form onSubmit={handleAddSite} className="space-y-4">
             <Input label="Site Name" value={siteName} onChange={e => setSiteName(e.target.value)} placeholder="e.g. City Central Mall" required />
-            <Input label="Location / Address" value={location} onChange={e => setLocation(e.target.value)} placeholder="Full address or area" required />
+            <Input label="Area / Short Location" value={location} onChange={e => setLocation(e.target.value)} placeholder="e.g. Madhapur, Hyderabad" required />
+
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">Full Address (Optional)</label>
+              <textarea
+                rows={2}
+                value={address}
+                onChange={e => setAddress(e.target.value)}
+                placeholder="Building, street, landmark, pincode..."
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                label="Google Maps Link (Optional)"
+                type="url"
+                value={googleMapsLink}
+                onChange={e => setGoogleMapsLink(e.target.value)}
+                placeholder="https://maps.app.goo.gl/..."
+              />
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-bold text-slate-600 flex items-center gap-1">
+                    <Phone size={12} /> Contact Number
+                  </label>
+                  {(() => {
+                    const supPhone = getSupervisorPhone(supervisorId);
+                    return supPhone ? (
+                      <button
+                        type="button"
+                        onClick={() => setContactNumber(supPhone)}
+                        className="text-[10px] font-bold text-blue-600 hover:underline"
+                      >
+                        Use supervisor&apos;s no.
+                      </button>
+                    ) : null;
+                  })()}
+                </div>
+                <input
+                  type="tel"
+                  value={contactNumber}
+                  onChange={e => setContactNumber(e.target.value)}
+                  placeholder="Official / hiring desk number"
+                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <p className="text-[10px] text-gray-400 mt-0.5">Shown publicly on job vacancy posts.</p>
+              </div>
+            </div>
 
             <Select
               label="Assigned Supervisor / Staff In-Charge"
@@ -1016,7 +1135,55 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
         <Modal isOpen={isEditModalOpen} onClose={() => setIsEditModalOpen(false)} title="Update Site Details">
           <div className="space-y-4">
             <Input label="Site Name" value={editingSite.name} onChange={e => setEditingSite({ ...editingSite, name: e.target.value })} />
-            <Input label="Location" value={editingSite.location} onChange={e => setEditingSite({ ...editingSite, location: e.target.value })} />
+            <Input label="Area / Short Location" value={editingSite.location} onChange={e => setEditingSite({ ...editingSite, location: e.target.value })} />
+
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">Full Address (Optional)</label>
+              <textarea
+                rows={2}
+                value={editingSite.address || ''}
+                onChange={e => setEditingSite({ ...editingSite, address: e.target.value })}
+                placeholder="Building, street, landmark, pincode..."
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                label="Google Maps Link (Optional)"
+                type="url"
+                value={editingSite.googleMapsLink || ''}
+                onChange={e => setEditingSite({ ...editingSite, googleMapsLink: e.target.value })}
+                placeholder="https://maps.app.goo.gl/..."
+              />
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-bold text-slate-600 flex items-center gap-1">
+                    <Phone size={12} /> Contact Number
+                  </label>
+                  {(() => {
+                    const supPhone = getSupervisorPhone(editingSite.supervisorId, editingSite);
+                    return supPhone ? (
+                      <button
+                        type="button"
+                        onClick={() => setEditingSite({ ...editingSite, contactNumber: supPhone })}
+                        className="text-[10px] font-bold text-blue-600 hover:underline"
+                      >
+                        Use supervisor&apos;s no.
+                      </button>
+                    ) : null;
+                  })()}
+                </div>
+                <input
+                  type="tel"
+                  value={editingSite.contactNumber || ''}
+                  onChange={e => setEditingSite({ ...editingSite, contactNumber: e.target.value })}
+                  placeholder="Official / hiring desk number"
+                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <p className="text-[10px] text-gray-400 mt-0.5">Shown publicly on job vacancy posts.</p>
+              </div>
+            </div>
 
             {hasManagePerm && (
               <>

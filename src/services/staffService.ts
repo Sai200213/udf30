@@ -9,6 +9,7 @@ export interface CreateStaffUserData {
     name: string;
     username: string;
     roleId: string;
+    phoneNumber?: string;
 }
 
 export interface CreateStaffResult {
@@ -126,6 +127,7 @@ export interface UpdateStaffUserPayload {
     email: string;
     username: string;
     roleId: string;
+    phoneNumber?: string;
     sitesManaged: string[];
     allowedPrefillFieldIds?: string[];
 }

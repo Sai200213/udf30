@@ -7,7 +7,7 @@ import Modal from './common/Modal';
 import { 
   UserPlus, Trash2, Edit3, AlertTriangle, UserX, UserCheck, Loader2, Mail, 
   CheckCircle, XCircle, Search, Filter, ArrowLeftRight, Building, CheckSquare, 
-  Square, X, RefreshCw, ShieldCheck, Users, MapPin, Plus
+  Square, X, RefreshCw, ShieldCheck, Users, MapPin, Plus, Phone
 } from 'lucide-react';
 import { createStaffUser, deleteStaffUser, setStaffUserStatus, resetStaffUserPassword, refreshStaffClaims, updateStaffUserServer } from '../src/services/staffService';
 import { auth } from '../src/firebase/config';
@@ -56,6 +56,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [roleId, setRoleId] = useState(() => {
@@ -278,6 +279,14 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
       onNotify("Password must be at least 8 characters and include uppercase, lowercase, and a number or symbol", "error");
       return;
     }
+    const cleanPhone = phoneNumber.trim();
+    if (cleanPhone) {
+      const phoneDigits = cleanPhone.replace(/\D/g, '');
+      if (!/^[+\d\s()-]{7,20}$/.test(cleanPhone) || phoneDigits.length < 7 || phoneDigits.length > 15) {
+        onNotify("Please enter a valid mobile number (7–15 digits).", "error");
+        return;
+      }
+    }
 
     setIsLoading(true);
     try {
@@ -286,7 +295,8 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
         password,
         name,
         username,
-        roleId
+        roleId,
+        ...(cleanPhone ? { phoneNumber: cleanPhone } : {})
       });
 
       if (result.success && result.uid) {
@@ -320,6 +330,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
           id: createdUid,
           email,
           name,
+          ...(cleanPhone ? { phoneNumber: cleanPhone } : {}),
           username,
           roleId,
           isDisabled: false,
@@ -336,6 +347,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
 
         setUsername('');
         setEmail('');
+        setPhoneNumber('');
         setPassword('');
         setName('');
         setCreateSelectedSites([]);
@@ -378,6 +390,14 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
         onNotify("Name and username cannot be empty.", "error");
         return;
       }
+      const trimmedPhone = (editingStaff.phoneNumber || '').trim();
+      if (trimmedPhone) {
+        const phoneDigits = trimmedPhone.replace(/\D/g, '');
+        if (!/^[+\d\s()-]{7,20}$/.test(trimmedPhone) || phoneDigits.length < 7 || phoneDigits.length > 15) {
+          onNotify("Please enter a valid mobile number (7–15 digits).", "error");
+          return;
+        }
+      }
       setIsLoading(true);
       try {
         const sitesToSave = editingStaff.sitesManaged || [];
@@ -389,6 +409,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
           email: trimmedEmail,
           username: trimmedUsername,
           roleId: editingStaff.roleId,
+          phoneNumber: trimmedPhone,
           sitesManaged: sitesToSave,
           allowedPrefillFieldIds: allowedPrefill
         });
@@ -404,6 +425,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
           email: trimmedEmail,
           username: trimmedUsername,
           roleId: editingStaff.roleId,
+          phoneNumber: trimmedPhone,
           sitesManaged: sitesToSave,
           allowedPrefillFieldIds: allowedPrefill
         } : s));
@@ -1071,6 +1093,11 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
                               )}
                             </div>
                             <span className="text-xs text-gray-500">{staff.email}</span>
+                            {staff.phoneNumber && (
+                              <span className="text-[11px] text-gray-500 flex items-center gap-1 mt-0.5">
+                                <Phone size={10} className="text-gray-400" /> {staff.phoneNumber}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -1281,12 +1308,19 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
               />
             </div>
 
-            <div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <Select label="Assign Role" value={roleId} onChange={e => setRoleId(e.target.value)} required>
                 {roles.filter(r => r.id !== 'role-super-admin' && r.name.toLowerCase() !== 'super admin' && r.name.toLowerCase() !== 'superadmin').map(r => (
                   <option key={r.id} value={r.id}>{r.name}</option>
                 ))}
               </Select>
+              <Input
+                label="Mobile Number (Optional)"
+                type="tel"
+                value={phoneNumber}
+                onChange={e => setPhoneNumber(e.target.value)}
+                placeholder="e.g. +91 9876543210"
+              />
             </div>
 
             {/* Multi-Site Assignment for New Staff */}
@@ -1404,6 +1438,16 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
                 value={editingStaff.email}
                 disabled
               />
+              <Input
+                label="Mobile Number (Optional)"
+                type="tel"
+                value={editingStaff.phoneNumber || ''}
+                onChange={e => setEditingStaff({ ...editingStaff, phoneNumber: e.target.value })}
+                placeholder="e.g. +91 9876543210"
+              />
+            </div>
+
+            <div>
               <Select
                 label="Role"
                 value={editingStaff.roleId}

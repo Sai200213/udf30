@@ -682,10 +682,18 @@ exports.createStaffUser = secureOnCall(async (request) => {
     }
     await assertPortalWritable(db, true);
 
-    const { email, password, name, username, roleId } = request.data || {};
+    const { email, password, name, username, roleId, phoneNumber } = request.data || {};
 
     if (!email || !password || !name || !username || !roleId) {
         throw new functions.https.HttpsError('invalid-argument', 'Missing required fields');
+    }
+
+    const cleanPhone = typeof phoneNumber === 'string' ? phoneNumber.trim() : '';
+    if (cleanPhone) {
+        const phoneDigits = cleanPhone.replace(/\D/g, '');
+        if (!/^[+\d\s()-]{7,20}$/.test(cleanPhone) || phoneDigits.length < 7 || phoneDigits.length > 15) {
+            throw new functions.https.HttpsError('invalid-argument', 'Please enter a valid mobile number (7–15 digits).');
+        }
     }
 
     // Enforce staff password complexity: 8+ chars with uppercase, lowercase, and number/special char (UDF-AUD-400)
@@ -742,6 +750,7 @@ exports.createStaffUser = secureOnCall(async (request) => {
             usernameLower: lowerUsername,
             email: normalizedEmail,
             name: name,
+            ...(cleanPhone ? { phoneNumber: cleanPhone } : {}),
             roleId: roleId,
             isDisabled: false,
             mustChangePassword: true,

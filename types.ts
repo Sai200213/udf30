@@ -281,6 +281,7 @@ export interface StaffUser {
   email: string; // Used for Firebase Authentication lookup
   password?: string; // DEPRECATED: Only used transiently during creation, never stored in Firestore
   name: string;
+  phoneNumber?: string;
   roleId: string;
   sitesManaged?: string[]; // New
   isDisabled?: boolean;
@@ -421,6 +422,7 @@ export interface User {
   portalId?: string; // Global portal ID (onboarding submission ID)
   name?: string;
   email?: string;
+  phoneNumber?: string;
   roleId?: string;
   sitesManaged?: string[]; // New: Site IDs this user can access
   profilePhotoURL?: string; // Firebase Storage URL

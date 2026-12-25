@@ -2055,6 +2055,7 @@ exports.updateStaffUserServer = secureOnCall({ timeoutSeconds: 60 }, async (requ
         email,
         username,
         roleId,
+        phoneNumber,
         sitesManaged,
         allowedPrefillFieldIds,
         permissionOverrides
@@ -2336,6 +2337,18 @@ exports.updateStaffUserServer = secureOnCall({ timeoutSeconds: 60 }, async (requ
     const roleChanged = currentData.roleId !== cleanRoleId;
     const nowIso = new Date().toISOString();
 
+    const hasPhoneField = Object.prototype.hasOwnProperty.call(request.data || {}, 'phoneNumber');
+    let cleanPhone = '';
+    if (hasPhoneField) {
+        cleanPhone = typeof phoneNumber === 'string' ? phoneNumber.trim() : '';
+        if (cleanPhone) {
+            const phoneDigits = cleanPhone.replace(/\D/g, '');
+            if (!/^[+\d\s()-]{7,20}$/.test(cleanPhone) || phoneDigits.length < 7 || phoneDigits.length > 15) {
+                throw new functions.https.HttpsError('invalid-argument', 'Please enter a valid mobile number (7–15 digits).');
+            }
+        }
+    }
+
     const allowlistedUpdates = {
         name: cleanName,
         email: cleanEmail,
@@ -2344,6 +2357,7 @@ exports.updateStaffUserServer = secureOnCall({ timeoutSeconds: 60 }, async (requ
         roleId: cleanRoleId,
         sitesManaged: cleanSites,
         allowedPrefillFieldIds: cleanPrefill,
+        ...(hasPhoneField ? { phoneNumber: cleanPhone } : {}),
         updatedAt: nowIso,
         updatedBy: callerUid
     };
