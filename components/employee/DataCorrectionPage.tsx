@@ -200,7 +200,7 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
 
       // Fetch target data (Employee or Submission) ONLY if already verified or authorized
       let data: any = null;
-      if (isPostVerify || guestVerified || (auth.currentUser && !auth.currentUser.isAnonymous)) {
+      if (request.targetId && (isPostVerify || (auth.currentUser && !auth.currentUser.isAnonymous))) {
         try {
           const targetCollection = request.targetType === 'employee' ? 'employees' : 'onboarding_submissions';
           let targetRef = doc(db, targetCollection, request.targetId);
@@ -266,7 +266,7 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
     } finally {
       setLoading(false);
     }
-  }, [token, guestVerified]);
+  }, [token]);
 
   useEffect(() => {
     if (initialSignOutDone) {
