@@ -265,7 +265,7 @@ const RequestCorrectionModal: React.FC<RequestCorrectionModalProps> = ({
             <div>
               <h4 className="text-lg font-bold text-gray-900">Secure Correction Link Generated!</h4>
               <p className="text-sm text-gray-500 mt-1">
-                Copy the link below and send it to **{applicantName}** (via WhatsApp, email, or SMS).
+                Copy the link below and send it to <strong>{applicantName}</strong> (via WhatsApp, email, or SMS).
               </p>
             </div>
 
@@ -292,13 +292,13 @@ const RequestCorrectionModal: React.FC<RequestCorrectionModalProps> = ({
                 <ShieldAlert size={14} /> Security Notice
               </div>
               <p>
-                - This link expires automatically in **{expiryMinutes < 60 ? `${expiryMinutes} minutes` : `${Math.round(expiryMinutes / 60)} hours`}** ({new Date(Date.now() + expiryMinutes * 60 * 1000).toLocaleTimeString()}).
+                - This link expires automatically in <strong>{expiryMinutes < 60 ? `${expiryMinutes} minutes` : `${Math.round(expiryMinutes / 60)} hours`}</strong> ({new Date(Date.now() + expiryMinutes * 60 * 1000).toLocaleTimeString()}).
               </p>
               <p>
-                - **Single-Use**: Once the employee submits their updates, this link is permanently deactivated.
+                - <strong>Single-Use</strong>: Once the employee submits their updates, this link is permanently deactivated.
               </p>
               <p>
-                - **Identity Locked**: The employee must log in to their account or verify their Registered Email & Date of Birth to view the form.
+                - <strong>Identity Locked</strong>: The employee must log in to their account or verify their Registered Email &amp; Date of Birth to view the form.
               </p>
             </div>
 

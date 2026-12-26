@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { FormSection, FormField, FieldType, CorrectionRequest } from '../../types';
 import { getCorrectionRequest, submitCorrectionResponse, getCorrectionChallengeClient, verifyCorrectionIdentityClient, submitCorrectionServerClient } from '../../src/services/employeeService';
@@ -171,6 +171,8 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
         const challenge = await getCorrectionChallengeClient(token);
         if (challenge && challenge.request) {
           request = challenge.request;
+        } else if (challenge && challenge.success) {
+          request = challenge;
         }
       } catch (_) {}
       if (!request) {
@@ -248,12 +250,14 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
         }
       }
 
-      // Initialize form values with token metadata or existing target values
+      // Initialize form values with token metadata or existing target values (guard pre-verification challenge payloads)
       const initialValues: Record<string, any> = {};
       const fields = request.requestedFieldValues || data?.formData || data?.profileData || data?.data || {};
-      request.requestedFields.forEach(fieldId => {
-        initialValues[fieldId] = fields[fieldId] !== undefined ? fields[fieldId] : '';
-      });
+      if (Array.isArray(request.requestedFields)) {
+        request.requestedFields.forEach((fieldId: string) => {
+          initialValues[fieldId] = fields[fieldId] !== undefined ? fields[fieldId] : '';
+        });
+      }
       setFormData(initialValues);
 
     } catch (err: any) {
@@ -269,6 +273,44 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
       loadCorrectionDetails();
     }
   }, [initialSignOutDone, loadCorrectionDetails]);
+
+  // P10-B1: Auto-verify signed-in Active Employee or matching Google candidate so sessionToken & unlocked fields hydrate
+  const autoVerifyAttemptedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!token || !requestDoc || requestDoc.status !== 'pending' || sessionToken) return;
+    if (autoVerifyAttemptedRef.current === token) return;
+    const isSignedInEmployee = requestDoc.targetType === 'employee' && Boolean(authUser);
+    const isSignedInGoogle = authNeededProvider === 'google' && Boolean(currentUser && !currentUser.isAnonymous);
+    if (!isSignedInEmployee && !isSignedInGoogle) return;
+
+    autoVerifyAttemptedRef.current = token;
+    verifyCorrectionIdentityClient(token, '', '')
+      .then((serverVerify) => {
+        if (serverVerify && serverVerify.success) {
+          if (serverVerify.sessionToken) {
+            setSessionToken(serverVerify.sessionToken);
+            try { sessionStorage.setItem(`corr_session_${token}`, serverVerify.sessionToken); } catch {}
+          }
+          setRequestDoc((prev: any) => ({
+            ...(prev || {}),
+            ...serverVerify,
+            status: 'pending',
+            fieldReasons: serverVerify.fieldReasons || prev?.fieldReasons || {}
+          }));
+          const unlockedFields = Array.isArray(serverVerify.requestedFields) ? serverVerify.requestedFields : [];
+          const unlockedValues = serverVerify.requestedFieldValues || {};
+          const initialValues: Record<string, any> = {};
+          unlockedFields.forEach((fieldId: string) => {
+            initialValues[fieldId] = unlockedValues[fieldId] !== undefined ? unlockedValues[fieldId] : '';
+          });
+          setFormData(initialValues);
+          setGuestVerified(true);
+        }
+      })
+      .catch(() => {
+        // Leave locked for explicit sign-in / account switch
+      });
+  }, [token, requestDoc, sessionToken, authUser, authNeededProvider, currentUser]);
 
   // 3. Perform local verification checks
   const isIdentityVerified = useMemo((): boolean => {
@@ -348,9 +390,21 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
             setSessionToken(serverVerify.sessionToken);
             try { sessionStorage.setItem(`corr_session_${token}`, serverVerify.sessionToken); } catch {}
           }
-          await ensureAuthenticated();
+          // P10-B1: Merge unlocked payload returned by verifyCorrectionIdentity directly into state (do NOT overwrite with stripped challenge)
+          setRequestDoc((prev: any) => ({
+            ...(prev || {}),
+            ...serverVerify,
+            status: 'pending',
+            fieldReasons: serverVerify.fieldReasons || prev?.fieldReasons || {}
+          }));
+          const unlockedFields = Array.isArray(serverVerify.requestedFields) ? serverVerify.requestedFields : [];
+          const unlockedValues = serverVerify.requestedFieldValues || {};
+          const initialValues: Record<string, any> = {};
+          unlockedFields.forEach((fieldId: string) => {
+            initialValues[fieldId] = unlockedValues[fieldId] !== undefined ? unlockedValues[fieldId] : '';
+          });
+          setFormData(initialValues);
           setGuestVerified(true);
-          await loadCorrectionDetails(true);
           return;
         } else {
           setVerificationError((serverVerify as any)?.message || "Verification failed: details do not match our records.");
@@ -376,7 +430,33 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
         await auth.signOut();
       }
       await loginWithGoogleForOnboarding();
-      await loadCorrectionDetails(); // Reload to evaluate auth match
+      // P10-B1: Verify Google ownership server-side so unmasked email match issues sessionToken & unlocks fields
+      if (token) {
+        const serverVerify = await verifyCorrectionIdentityClient(token, '', '');
+        if (serverVerify && serverVerify.success) {
+          if (serverVerify.sessionToken) {
+            setSessionToken(serverVerify.sessionToken);
+            try { sessionStorage.setItem(`corr_session_${token}`, serverVerify.sessionToken); } catch {}
+          }
+          setRequestDoc((prev: any) => ({
+            ...(prev || {}),
+            ...serverVerify,
+            status: 'pending',
+            fieldReasons: serverVerify.fieldReasons || prev?.fieldReasons || {}
+          }));
+          const unlockedFields = Array.isArray(serverVerify.requestedFields) ? serverVerify.requestedFields : [];
+          const unlockedValues = serverVerify.requestedFieldValues || {};
+          const initialValues: Record<string, any> = {};
+          unlockedFields.forEach((fieldId: string) => {
+            initialValues[fieldId] = unlockedValues[fieldId] !== undefined ? unlockedValues[fieldId] : '';
+          });
+          setFormData(initialValues);
+          setGuestVerified(true);
+          setLoading(false);
+          return;
+        }
+      }
+      await loadCorrectionDetails(); // Fallback reload to evaluate auth match
     } catch (err: any) {
       console.error("Google sign in error:", err);
       setAuthActionError("Sign in failed: " + (err.message || err));
@@ -720,8 +800,9 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
     if (!token || !requestDoc) return;
 
     // Validation
+    const reqFields = Array.isArray(requestDoc.requestedFields) ? requestDoc.requestedFields : [];
     const errors: Record<string, string> = {};
-    requestDoc.requestedFields.forEach(fieldId => {
+    reqFields.forEach(fieldId => {
       const field = findFieldDefinition(fieldId);
       if (field) {
         const val = formData[fieldId];
@@ -742,7 +823,7 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
 
     // Check if at least one field was actually updated
     const originalFields = requestDoc.requestedFieldValues || targetData?.formData || targetData?.profileData || targetData?.data || {};
-    const hasAnyChange = requestDoc.requestedFields.some(fieldId => {
+    const hasAnyChange = reqFields.some(fieldId => {
       const orig = originalFields[fieldId] ?? '';
       const curr = formData[fieldId] ?? '';
       if (curr instanceof File) return true;
@@ -765,7 +846,7 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
           ...prev,
           [fieldId]: { status, percent }
         }));
-      }, sessionToken);
+      }, sessionToken, { targetId: requestDoc.targetId, targetType: requestDoc.targetType });
 
       setSuccess(true);
     } catch (err: any) {
@@ -877,7 +958,7 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
           
           <h2 className="text-xl font-bold text-gray-900 mb-2">Authentication Required</h2>
           <p className="text-sm text-gray-500 mb-6">
-            This correction link is locked for security. You must log in as **{requestDoc.applicantName}** to access it.
+            This correction link is locked for security. You must log in as <strong>{requestDoc.applicantName}</strong> to access it.
           </p>
 
           {authNeededProvider === 'google' ? (
@@ -1006,13 +1087,13 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
 
         {/* Dynamic Inputs Form */}
         <form onSubmit={handleSubmit} className="p-6 md:p-8 space-y-8">
-          {requestDoc?.requestedFields.map(fieldId => {
+          {(requestDoc?.requestedFields || []).map(fieldId => {
             const field = findFieldDefinition(fieldId);
             if (!field) return null;
             if (!isFieldVisible(field)) return null;
 
             const errorMsg = formErrors[fieldId];
-            const reason = requestDoc.fieldReasons[fieldId];
+            const reason = requestDoc?.fieldReasons?.[fieldId];
             const progress = submitProgress[fieldId];
             const val = formData[fieldId];
 

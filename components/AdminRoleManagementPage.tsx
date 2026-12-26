@@ -763,7 +763,6 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
       await refreshStaffClaims(updatedUser.id);
       setStaffUsers(prev => prev.map(s => s.id === updatedUser.id ? updatedUser : s));
       onNotify(`Permission overrides updated for ${updatedUser.name} and saved to server.`, 'success');
-      if (logAction) logAction('UPDATE', 'STAFF', `Updated permission overrides for staff account: ${updatedUser.name}`);
       // H-23: Only close modal after server confirms save succeeded
       setEditingUserOverrides(null);
     } catch (err: any) {

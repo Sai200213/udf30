@@ -6407,19 +6407,33 @@ exports.verifyCorrectionIdentity = secureOnCall(async (request) => {
         }
     }
 
-    // Check if Google-linked and caller authenticated via Google
+    // Check if Google-linked or authenticated Active Employee owner
     let isGoogleVerified = false;
     if (data.authProvider === 'google' || data.linkedGoogleEmail) {
         if (request.auth && request.auth.token && request.auth.token.email && request.auth.token.email_verified === true) {
             const callerEmail = request.auth.token.email.toLowerCase().trim();
             const targetEmail = (data.linkedGoogleEmail || '').toLowerCase().trim();
-            if (callerEmail === targetEmail) {
+            if (callerEmail && targetEmail && callerEmail === targetEmail) {
                 isGoogleVerified = true;
             }
         }
     }
 
-    if (!isGoogleVerified) {
+    let isAuthenticatedOwner = false;
+    if (data.targetType === 'employee' && request.auth && request.auth.token?.firebase?.sign_in_provider !== 'anonymous') {
+        const authUid = String(request.auth.uid || '').trim().toLowerCase();
+        const authEmpId = String(request.auth.token?.employeeId || '').trim().toLowerCase();
+        const targetIdLower = String(data.targetId || '').trim().toLowerCase();
+        const dataEmpIdLower = String(data.employeeId || '').trim().toLowerCase();
+        if (
+            (authUid && authUid === targetIdLower) ||
+            (authEmpId && (authEmpId === targetIdLower || (dataEmpIdLower && authEmpId === dataEmpIdLower)))
+        ) {
+            isAuthenticatedOwner = true;
+        }
+    }
+
+    if (!isGoogleVerified && !isAuthenticatedOwner) {
         if (!dob || !phone) {
             throw new functions.https.HttpsError('invalid-argument', 'Date of birth and mobile number are required.');
         }
@@ -6492,6 +6506,7 @@ exports.verifyCorrectionIdentity = secureOnCall(async (request) => {
         requestedFieldDefinitions: data.requestedFieldDefinitions || [],
         originalFormSections: data.originalFormSections || [],
         instructions: data.instructions || '',
+        fieldReasons: data.fieldReasons || {},
         applicantName: data.applicantName || ''
     };
 });

@@ -460,8 +460,34 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
     }
     return Boolean(userRole?.permissions?.includes(p));
   };
+  const canTakeDecision = hasPermission(Permission.SUBMISSIONS_APPROVE) || hasPermission(Permission.SUBMISSIONS_REJECT);
   const hasManagePerm = hasPermission(Permission.SUBMISSIONS_APPROVE);
   const hasViewScopeAll = effectiveIsSuperAdmin || hasPermission(Permission.SUBMISSIONS_VIEW_SCOPE_ALL);
+
+  // P10-B2: Resolve passport photo by canonical ID first, then fall back to form file_upload label match
+  const getPhotoFieldValue = (sub: SubmittedFormData, hiddenCheck?: (fieldId: string) => boolean): any => {
+    const checkHidden = hiddenCheck || ((fid: string) => !effectiveIsSuperAdmin && userRole?.fieldVisibility?.[fid] === 'HIDDEN');
+    const legacyId = '7fbd2b8f-62b5-402d-a1dd-262531fa00af';
+    if (!checkHidden(legacyId)) {
+      const val = getFieldValue(sub, legacyId);
+      if (val) return val;
+    }
+    const sourceSections = (sub.originalFormSections && sub.originalFormSections.length > 0)
+      ? sub.originalFormSections
+      : formSections;
+    const matched = (sourceSections || [])
+      .flatMap(s => s.fields || [])
+      .find(f => {
+        if (f.type !== FieldType.FILE_UPLOAD) return false;
+        const lbl = (f.label || '').toLowerCase();
+        if (lbl.includes('aadhaar') || lbl.includes('aadhar') || lbl.includes('pan') || lbl.includes('signature') || lbl.includes('sign')) return false;
+        return lbl.includes('passport') || lbl.includes('photo');
+      });
+    if (matched && !checkHidden(matched.id)) {
+      return getFieldValue(sub, matched.id);
+    }
+    return null;
+  };
   const [selectedSubmissionForDetails, setSelectedSubmissionForDetails] = useState<SubmittedFormData | null>(null);
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
   const [isCorrectionModalOpen, setIsCorrectionModalOpen] = useState(false);
@@ -557,7 +583,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
     let active = true;
     if (isBiodataModalOpen && selectedSubmissionForDetails) {
       const sub = selectedSubmissionForDetails;
-      const photoVal = getFieldValue(sub, '7fbd2b8f-62b5-402d-a1dd-262531fa00af');
+      const photoVal = getPhotoFieldValue(sub);
       let photoPath = typeof photoVal === 'object' && photoVal !== null && 'storagePath' in photoVal
         ? photoVal.storagePath
         : (typeof photoVal === 'string' ? photoVal : '');
@@ -676,8 +702,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
       const ifscCode = readPrintedField('86854000-7727-40bb-9932-09e28e443ad8');
       const branchName = readPrintedField('6fe166fc-29a3-41ea-a19f-a498b48089b9');
 
-      const photoHidden = isFieldHidden('7fbd2b8f-62b5-402d-a1dd-262531fa00af');
-      const photoVal = photoHidden ? null : getFieldValue(sub, '7fbd2b8f-62b5-402d-a1dd-262531fa00af');
+      const photoVal = getPhotoFieldValue(sub, isFieldHidden);
       let photoPath = typeof photoVal === 'object' && photoVal !== null && 'storagePath' in photoVal
         ? photoVal.storagePath
         : (typeof photoVal === 'string' ? photoVal : '');
@@ -1922,7 +1947,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                 <Shield size={14} className="mr-2" /> Showing Assigned Sites Only
               </div>
             )}
-            {!hasManagePerm && !effectiveIsSuperAdmin && (
+            {!canTakeDecision && !effectiveIsSuperAdmin && (
               <div className="bg-green-50 border border-green-200 text-green-700 px-3 py-1.5 rounded-md text-xs font-bold flex items-center">
                 <Info size={14} className="mr-2" /> READ-ONLY ACCESS
               </div>
@@ -2058,7 +2083,9 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
             </Button>
             {canReview(sub) && (
               <Button variant="primary" size="sm" onClick={() => openApprovalModal(sub)}>
-                {isFinalStep(sub) ? 'Final Approval' : 'Review / Approve'}
+                {!effectiveIsSuperAdmin && !hasPermission(Permission.SUBMISSIONS_APPROVE) && hasPermission(Permission.SUBMISSIONS_REJECT)
+                  ? 'Review / Reject'
+                  : (isFinalStep(sub) ? 'Final Approval' : 'Review / Approve')}
               </Button>
             )}
             {effectiveIsSuperAdmin && sub.status !== SubmissionStatus.PENDING_REVIEW && (
@@ -3377,8 +3404,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
             const ifscCode = readBiodataField('86854000-7727-40bb-9932-09e28e443ad8');
             const branchName = readBiodataField('6fe166fc-29a3-41ea-a19f-a498b48089b9');
 
-            const photoHidden = isFieldHidden('7fbd2b8f-62b5-402d-a1dd-262531fa00af');
-            const photoVal = photoHidden ? null : getFieldValue(sub, '7fbd2b8f-62b5-402d-a1dd-262531fa00af');
+            const photoVal = getPhotoFieldValue(sub, isFieldHidden);
             let photoPath = typeof photoVal === 'object' && photoVal !== null && 'storagePath' in photoVal
               ? photoVal.storagePath
               : (typeof photoVal === 'string' ? photoVal : '');
@@ -3741,16 +3767,33 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
             const fields: string[] = [];
             const matches = effectiveDup.matches && effectiveDup.matches.length > 0 ? effectiveDup.matches : [effectiveDup];
             const allFields = (selectedSubmissionForDetails.originalFormSections || []).flatMap(s => s.fields || []);
+            // P10-B3: Match canonical permanent field IDs first so label renames or similar names ("Previous Company", "Reference Phone") never mis-match
+            const CANONICAL_DUP_IDS = {
+              pan: 'da8edb18-4bed-41ca-8233-2280b97dac8d',
+              aadhaar: '18855ee9-0d66-41d6-988b-128b776a8c5b',
+              uan: 'f6665f3e-98f4-4d92-8b53-adcaa1993bbe',
+              phone: 'eb3617dc-9f1d-475d-a2db-005b6bc2500c'
+            };
             matches.forEach(m => {
               const matchedFieldLower = (m.matchedField || '').toLowerCase();
-              const found = allFields.find(f => {
-                const lbl = (f.label || '').toLowerCase();
-                if (matchedFieldLower.includes('pan') && lbl.includes('pan')) return true;
-                if (matchedFieldLower.includes('aadhaar') && (lbl.includes('aadhaar') || lbl.includes('aadhar'))) return true;
-                if (matchedFieldLower.includes('uan') && (lbl.includes('uan') || lbl.includes('epfo'))) return true;
-                if (matchedFieldLower.includes('phone') && (lbl.includes('phone') || lbl.includes('mobile'))) return true;
-                return false;
-              });
+              let found = undefined as (typeof allFields)[number] | undefined;
+              if (/\bpan\b/.test(matchedFieldLower)) {
+                found = allFields.find(f => f.id === CANONICAL_DUP_IDS.pan) ||
+                  allFields.find(f => /\bpan\b/.test((f.label || '').toLowerCase()) && f.type !== FieldType.FILE_UPLOAD);
+              } else if (/\b(aadhaar|aadhar)\b/.test(matchedFieldLower)) {
+                found = allFields.find(f => f.id === CANONICAL_DUP_IDS.aadhaar) ||
+                  allFields.find(f => /\b(aadhaar|aadhar)\b/.test((f.label || '').toLowerCase()) && f.type !== FieldType.FILE_UPLOAD);
+              } else if (/\b(uan|epfo)\b/.test(matchedFieldLower)) {
+                found = allFields.find(f => f.id === CANONICAL_DUP_IDS.uan) ||
+                  allFields.find(f => /\b(uan|epfo)\b/.test((f.label || '').toLowerCase()) && f.type !== FieldType.FILE_UPLOAD);
+              } else if (/\b(phone|mobile)\b/.test(matchedFieldLower)) {
+                found = allFields.find(f => f.id === CANONICAL_DUP_IDS.phone) ||
+                  allFields.find(f => {
+                    const lbl = (f.label || '').toLowerCase();
+                    if (/\b(reference|father|mother|spouse|emergency|alternate|guarantor)\b/.test(lbl)) return false;
+                    return /\b(phone|mobile)\b/.test(lbl);
+                  });
+              }
               if (found && !fields.includes(found.id)) {
                 fields.push(found.id);
               }

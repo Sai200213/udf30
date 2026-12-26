@@ -5104,13 +5104,16 @@ export const submitCorrectionResponse = async (
     requestId: string,
     updatedData: Record<string, any>,
     onProgress?: (fieldId: string, status: 'loading' | 'done' | 'error', percent?: number) => void,
-    sessionToken?: string | null
+    sessionToken?: string | null,
+    targetMeta?: { targetId?: string; targetType?: 'submission' | 'employee' }
 ): Promise<void> => {
     // Load challenge metadata via public-safe Cloud Function instead of direct correction_requests read (UDF-AUD-200)
     const challenge = await getCorrectionChallengeClient(requestId);
-    const req = challenge?.request as CorrectionRequest | undefined;
+    const req = (challenge?.request || (challenge?.success ? challenge : null)) as (CorrectionRequest | undefined);
     if (!req) throw new Error("Correction request not found");
     if (req.status !== 'pending') throw new Error("Correction link has already been used or has expired.");
+    const effectiveTargetId = targetMeta?.targetId || req.targetId;
+    const effectiveTargetType = targetMeta?.targetType || req.targetType || 'submission';
 
     const processedData = { ...updatedData };
     const getCleanFileName = (path: string): string => {
@@ -5138,12 +5141,12 @@ export const submitCorrectionResponse = async (
                 const { autoCompressFile } = await import('./storageService');
                 const fileToUpload = await autoCompressFile(value);
                 let storagePath = '';
-                if (req.targetType === 'employee') {
-                    storagePath = await uploadEmployeeDocument(req.targetId, fileToUpload, key, correctionAuth);
+                if (effectiveTargetType === 'employee') {
+                    storagePath = await uploadEmployeeDocument(effectiveTargetId, fileToUpload, key, correctionAuth);
                 } else {
                     storagePath = await uploadSubmissionDocument(key, fileToUpload, (percent) => {
                         onProgress?.(key, 'loading', Math.round(percent * 0.85));
-                    }, req.targetId, undefined, correctionAuth);
+                    }, effectiveTargetId, undefined, correctionAuth);
                 }
                 processedData[key] = {
                     storagePath,
@@ -5160,8 +5163,8 @@ export const submitCorrectionResponse = async (
                 try {
                     const cleanName = getCleanFileName(value);
                     let finalStoragePath = value;
-                    if (req.targetType === 'employee' && !value.startsWith(`employees/${req.targetId}/`)) {
-                        const destPath = `employees/${req.targetId}/joining/${cleanName}`;
+                    if (effectiveTargetType === 'employee' && !value.startsWith(`employees/${effectiveTargetId}/`)) {
+                        const destPath = `employees/${effectiveTargetId}/joining/${cleanName}`;
                         await moveStorageFiles(value, destPath);
                         finalStoragePath = destPath;
                     }
