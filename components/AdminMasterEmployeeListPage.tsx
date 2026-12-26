@@ -1220,7 +1220,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                           <span className="px-2 py-0.5 bg-gray-100 rounded text-[10px] font-mono font-bold text-gray-600 border border-gray-200">
                             {emp.employeeId}
                           </span>
-                          {(safeEmp as any).authProvider === 'google' || (safeEmp as any).uid ? (
+                          {(safeEmp as any).authProvider === 'google' || Boolean((safeEmp as any).linkedGoogleEmail) ? (
                             <span className="text-[10px] bg-green-100 text-green-700 px-1.5 py-0.5 rounded-full font-black uppercase inline-flex items-center border border-green-200">
                               <Globe size={9} className="mr-1" /> Google
                             </span>
@@ -1430,7 +1430,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                       {isVisible('employeeId') && <td className="px-6 py-4 whitespace-nowrap"><span className="px-2 py-1 bg-gray-100 rounded text-[10px] font-mono font-bold text-gray-600 border border-gray-200">{emp.employeeId}</span></td>}
                       {isVisible('auth') && (
                         <td className="px-6 py-4 whitespace-nowrap text-center">
-                          {(safeEmp as any).authProvider === 'google' || (safeEmp as any).uid ? (
+                          {(safeEmp as any).authProvider === 'google' || Boolean((safeEmp as any).linkedGoogleEmail) ? (
                             <div className="flex flex-col items-center">
                               <span className="text-[10px] bg-green-100 text-green-700 px-1.5 py-0.5 rounded-full font-black uppercase flex items-center shadow-sm border border-green-200">
                                 <Globe size={10} className="mr-1" /> Google

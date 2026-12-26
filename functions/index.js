@@ -7699,7 +7699,7 @@ exports.processRequestReviewServer = secureOnCall(async (request) => {
 // CLOUD-5: Atomic Employee Lifecycle State Machine
 // ─────────────────────────────────────────────────────────────────────────────
 
-exports.approveOnboardingServer = secureOnCall(async (request) => {
+exports.approveOnboardingServer = secureOnCall({ timeoutSeconds: 180, memory: '512MiB' }, async (request) => {
     if (!request.auth) {
         throw new functions.https.HttpsError('unauthenticated', 'You must be logged in to approve onboarding.');
     }
@@ -7956,6 +7956,9 @@ exports.approveOnboardingServer = secureOnCall(async (request) => {
         panNumber: subData.panNumber || null,
         uanNumber: subData.uanNumber || null,
         phoneNumber: subData.phoneNumber || null,
+        recruitedBy: subData.recruitedBy || null,
+        recruitedByName: subData.recruitedByName || null,
+        inviteId: subData.inviteId || null,
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
         lastUpdated: new Date().toISOString()
     };
@@ -8039,7 +8042,15 @@ exports.approveOnboardingServer = secureOnCall(async (request) => {
             });
         }
 
-        tx.set(empDocRef, newEmployee);
+        const resolvedInviteData = (freshInviteSnap && freshInviteSnap.exists) ? (freshInviteSnap.data() || {}) : null;
+        const empDocToWrite = (!newEmployee.recruitedBy && resolvedInviteData && resolvedInviteData.createdBy)
+            ? {
+                ...newEmployee,
+                recruitedBy: resolvedInviteData.createdBy || null,
+                recruitedByName: resolvedInviteData.createdByName || newEmployee.recruitedByName || null
+            }
+            : newEmployee;
+        tx.set(empDocRef, empDocToWrite);
         Object.entries(newEmployee.leaveBalance || {}).forEach(([balanceKey, quota]) => {
             appendLeaveLedgerEntry(tx, db, {
                 employeeId: cleanEmpId,
@@ -8062,7 +8073,7 @@ exports.approveOnboardingServer = secureOnCall(async (request) => {
             level: freshSubData.currentLevel || 1,
             status: 'Approved',
             actionBy: authz.name || token.name || 'Admin',
-            actionByRole: authz.roleId || token.roleId || 'Admin',
+            actionByRole: authz.roleName || authz.roleId || token.roleId || 'Admin',
             comments: comments || '',
             timestamp: new Date().toISOString()
         };
@@ -8123,6 +8134,13 @@ exports.approveOnboardingServer = secureOnCall(async (request) => {
         await srcFile.delete().catch((delErr) => {
             console.warn(`[approveOnboardingServer] Post-commit source delete warning for ${srcFile.name}:`, delErr.message);
         });
+    }
+
+    // P10B2-B2: Run post-approval Drive/Sheets sync server-side so HR approvers without SYSTEM_SYNC_DRIVE_SHEETS don't hit 403
+    try {
+        await syncRecordToDriveAndSheetsCore(submissionId, 'employee');
+    } catch (syncErr) {
+        console.warn(`[approveOnboardingServer] Post-approval Drive/Sheets sync warning for ${submissionId}:`, syncErr?.message || syncErr);
     }
 
     console.log(`[approveOnboardingServer] Successfully approved submission ${submissionId} as ${cleanEmpId}`);
@@ -9340,22 +9358,28 @@ async function syncRecordToDriveAndSheetsCore(recordId, explicitType) {
 
         // 5. Append row to Google Sheets via sheets.spreadsheets.values.append or Google Form (M-20: pass authoritative targetDocRef)
         let sheetsSyncStatus = 'pending';
+        const sheetsDiag = {};
         try {
-            sheetsSyncStatus = await appendSubmissionToSheetsServer(recordData, updatedFormData, folderUrl, targetDocRef);
+            sheetsSyncStatus = await appendSubmissionToSheetsServer(recordData, updatedFormData, folderUrl, targetDocRef, sheetsDiag);
             // MED-02: Do not overwrite an in-flight sync's status when a concurrent call returns 'already_synced'
             if (sheetsSyncStatus !== 'already_synced') {
                 const isSheetsSuccess = sheetsSyncStatus === 'sheets_appended' || sheetsSyncStatus === 'form_synced';
                 await targetDocRef.update({
                     googleFormSyncStatus: isSheetsSuccess ? 'synced' : 'failed',
                     googleFormSyncedAt: new Date().toISOString(),
-                    googleSheetsSyncStatus: sheetsSyncStatus
+                    googleSheetsSyncStatus: sheetsSyncStatus,
+                    googleSheetsSyncError: isSheetsSuccess
+                        ? admin.firestore.FieldValue.delete()
+                        : (sheetsDiag.error || admin.firestore.FieldValue.delete())
                 });
             }
         } catch (sheetErr) {
             console.warn(`[CLOUD-7] Sheets sync warning for ${recordId}:`, sheetErr.message);
+            sheetsDiag.error = String(sheetErr?.message || sheetErr).slice(0, 200);
             await targetDocRef.update({
                 googleFormSyncStatus: 'failed',
-                googleSheetsSyncStatus: 'error'
+                googleSheetsSyncStatus: 'error',
+                googleSheetsSyncError: sheetsDiag.error
             }).catch(() => { });
         }
 
@@ -9366,7 +9390,8 @@ async function syncRecordToDriveAndSheetsCore(recordId, explicitType) {
             totalCount: totalExpected,
             folderUrl,
             driveUrls: uploadedDriveUrls,
-            sheetsStatus: sheetsSyncStatus
+            sheetsStatus: sheetsSyncStatus,
+            ...(sheetsDiag.error ? { sheetsError: sheetsDiag.error } : {})
         };
     } catch (syncErr) {
         console.error(`[CLOUD-7] Drive and Sheets sync failed for ${recordId}:`, syncErr);
@@ -9382,7 +9407,7 @@ async function syncRecordToDriveAndSheetsCore(recordId, explicitType) {
  * Appends candidate onboarding data to Google Sheets via sheets.spreadsheets.values.append()
  * Falls back to server-side Google Form submission if no spreadsheet ID is configured.
  */
-async function appendSubmissionToSheetsServer(recordData, formData, driveFolderUrl, targetDocRef = null) {
+async function appendSubmissionToSheetsServer(recordData, formData, driveFolderUrl, targetDocRef = null, diagOut = null) {
     const db = admin.firestore();
 
     // 0. M-20: Atomic transactional idempotency lock on authoritative targetDocRef (no collection guessing)
@@ -9584,15 +9609,27 @@ async function appendSubmissionToSheetsServer(recordData, formData, driveFolderU
             }),
             signal: AbortSignal.timeout(15000)
         });
+        const rawText = await res.text().catch(() => '');
         if (!res.ok) {
-            const errBody = await res.text().catch(() => '');
-            throw new Error(`Apps Script form sync HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+            throw new Error(`Apps Script form sync HTTP ${res.status}: ${rawText.slice(0, 200)}`);
         }
-        const formRes = await res.json();
+        let formRes;
+        try {
+            formRes = JSON.parse(rawText);
+        } catch (parseErr) {
+            throw new Error(`Apps Script non-JSON response (${res.status}): ${rawText.slice(0, 200)}`);
+        }
         console.log(`[CLOUD-7] Server-side Form Sync Response:`, formRes);
-        return formRes.success ? 'form_synced' : 'form_sync_failed';
+        if (!formRes.success) {
+            const failMsg = String(formRes?.error || formRes?.message || 'Apps Script returned success=false').slice(0, 200);
+            if (diagOut) diagOut.error = failMsg;
+            return 'form_sync_failed';
+        }
+        return 'form_synced';
     } catch (formErr) {
-        console.warn(`[CLOUD-7] Server-side Form sync HTTP error:`, formErr.message);
+        const errMsg = String(formErr?.message || formErr).slice(0, 200);
+        if (diagOut) diagOut.error = errMsg;
+        console.warn(`[CLOUD-7] Server-side Form sync HTTP error:`, errMsg);
         return 'form_sync_error';
     }
 }
@@ -9682,15 +9719,19 @@ exports.syncSubmissionToSheetsServer = secureOnCall({ timeoutSeconds: 120 }, asy
         const formData = data.formData || data.data || {};
         const folderUrl = data.driveFolderUrl || '';
 
-        const status = await appendSubmissionToSheetsServer(data, formData, folderUrl);
+        const sheetsDiag = {};
+        const status = await appendSubmissionToSheetsServer(data, formData, folderUrl, null, sheetsDiag);
         const isSheetsSuccess = status === 'sheets_appended' || status === 'form_synced' || status === 'already_synced';
         await subSnap.ref.update({
             googleFormSyncStatus: isSheetsSuccess ? 'synced' : 'failed',
             googleFormSyncedAt: new Date().toISOString(),
-            googleSheetsSyncStatus: status
+            googleSheetsSyncStatus: status,
+            googleSheetsSyncError: isSheetsSuccess
+                ? admin.firestore.FieldValue.delete()
+                : (sheetsDiag.error || admin.firestore.FieldValue.delete())
         });
 
-        return { success: isSheetsSuccess, status };
+        return { success: isSheetsSuccess, status, ...(sheetsDiag.error ? { sheetsError: sheetsDiag.error } : {}) };
     } catch (err) {
         console.error(`[syncSubmissionToSheetsServer] Error syncing ${submissionId}:`, err);
         if (err instanceof functions.https.HttpsError) throw err;

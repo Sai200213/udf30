@@ -136,6 +136,7 @@ const EmployeeDashboardPage: React.FC<EmployeeDashboardPageProps> = (props) => {
           '/employee/updates': AppView.EMPLOYEE_ACCOUNT_UPDATES,
           '/employee/resignation': AppView.EMPLOYEE_RESIGNATION,
           '/employee/resignations': AppView.EMPLOYEE_RESIGNATION,
+          '/employee/disciplinary': AppView.EMPLOYEE_DISCIPLINARY,
           '/employee/profile': AppView.EMPLOYEE_PROFILE,
           '/employee/dashboard': AppView.EMPLOYEE_DASHBOARD,
         };

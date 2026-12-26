@@ -17,6 +17,16 @@ interface NotificationContextType {
 
 const NotificationContext = createContext<NotificationContextType | undefined>(undefined);
 
+// P10B2-B1: Normalize AppView enum values to relative URL paths accepted by sendNotificationServer
+const APP_VIEW_TO_LINK: Partial<Record<AppView, string>> = {
+    [AppView.ADMIN_PORTAL_SUBMISSION_REVIEW]: '/admin/submissions',
+    [AppView.ADMIN_PORTAL_LEAVE_MANAGEMENT]: '/admin/leaves',
+    [AppView.ADMIN_PORTAL_RESIGNATION_MANAGEMENT]: '/admin/resignations',
+    [AppView.ADMIN_PORTAL_ACCOUNT_UPDATE_MANAGEMENT]: '/admin/updates',
+    [AppView.EMPLOYEE_DISCIPLINARY]: '/employee/disciplinary',
+    [AppView.EMPLOYEE_DASHBOARD]: '/employee/dashboard',
+};
+
 export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     const [notifications, setNotifications] = useState<Notification[]>([]);
     const { user } = useAuth();
@@ -157,6 +167,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
         link?: AppView
     ) => {
         const notifId = uuidv4();
+        const resolvedLink = link ? (APP_VIEW_TO_LINK[link] || link) : null;
         const newNotif: Notification = {
             id: notifId,
             targetUserId,
@@ -164,7 +175,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
             message,
             read: false,
             timestamp: new Date().toISOString(),
-            link: (link || null) as any
+            link: resolvedLink as any
         };
 
         // Instant local update (only if target matches the active user session)
@@ -187,7 +198,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
                 targetUserId,
                 message,
                 type,
-                link: (link || null) as any
+                link: resolvedLink as any
             });
         } catch (serverErr) {
             console.warn("Failed to persist notification via Cloud Function:", serverErr);

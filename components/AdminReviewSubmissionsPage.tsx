@@ -1191,13 +1191,27 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
 
   const prevFingerprintRef = React.useRef(submittedFormsFingerprint);
   const prevSubmittedFormsLenRef = React.useRef(submittedForms?.length ?? 0);
+  const prevSubmittedIdsRef = React.useRef<Set<string>>(new Set((submittedForms || []).map(s => s.id)));
 
   React.useEffect(() => {
-    const currentLen = submittedForms?.length ?? 0;
+    const liveList = submittedForms || [];
+    const currentLen = liveList.length;
+    const liveIds = new Set(liveList.map(s => s.id));
     if (prevSubmittedFormsLenRef.current !== currentLen) {
       const wasInitialLoad = prevSubmittedFormsLenRef.current === 0;
+      const removedIds = new Set<string>();
+      if (!wasInitialLoad) {
+        prevSubmittedIdsRef.current.forEach(prevId => {
+          if (!liveIds.has(prevId)) removedIds.add(prevId);
+        });
+      }
       prevSubmittedFormsLenRef.current = currentLen;
+      prevSubmittedIdsRef.current = liveIds;
       prevFingerprintRef.current = submittedFormsFingerprint;
+      // P10B2-B7: Remove deleted rows immediately on every tab (Pending, Approved, Rejected, All) without affecting cancelled deletes or deep pagination
+      if (removedIds.size > 0) {
+        setPaginatedData(prev => prev.filter(item => !removedIds.has(item.id)));
+      }
       // L-34: Avoid redundant reset on initial hydration or wiping deep pagination (page 2+)
       if (!wasInitialLoad && paginatedData.length <= 25 && filterStatus === SubmissionStatus.PENDING_REVIEW) {
         loadMoreData(true);
@@ -1206,13 +1220,22 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
     }
 
     if (prevFingerprintRef.current !== submittedFormsFingerprint) {
+      const removedIds = new Set<string>();
+      if (prevSubmittedFormsLenRef.current > 0) {
+        prevSubmittedIdsRef.current.forEach(prevId => {
+          if (!liveIds.has(prevId)) removedIds.add(prevId);
+        });
+      }
+      prevSubmittedIdsRef.current = liveIds;
       prevFingerprintRef.current = submittedFormsFingerprint;
       // In-place real-time update of paginatedData records with latest data from submittedForms
-      if (submittedForms && submittedForms.length > 0) {
-        setPaginatedData(prev => prev.map(pItem => {
-          const live = submittedForms.find(s => s.id === pItem.id);
-          return live ? { ...pItem, ...live } : pItem;
-        }));
+      if (liveList.length > 0 || removedIds.size > 0) {
+        setPaginatedData(prev => prev
+          .filter(pItem => !removedIds.has(pItem.id))
+          .map(pItem => {
+            const live = liveList.find(s => s.id === pItem.id);
+            return live ? { ...pItem, ...live } : pItem;
+          }));
       }
     }
   }, [submittedFormsFingerprint, submittedForms]);
@@ -2356,7 +2379,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                       >
                         <div className="flex justify-between items-center flex-wrap gap-1">
                           <div className="flex items-center gap-1.5">
-                            <span className="font-semibold text-slate-800">{h.actionByRole} ({h.actionBy})</span>
+                            <span className="font-semibold text-slate-800">{allRoles?.find(r => r.id === h.actionByRole)?.name || h.actionByRole} ({h.actionBy})</span>
                             {isRevert ? (
                               <span className="text-[10px] font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded border border-amber-200">
                                 ↺ Reverted

@@ -235,6 +235,8 @@ service cloud.firestore {
                     ));
       allow list: if (isAdmin() && (
         hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') ||
+        (resource.data.currentSiteId in request.auth.token.get('sitesManaged', [])) ||
+        (resource.data.siteId in request.auth.token.get('sitesManaged', [])) ||
         canStaffViewSite(resource.data.get('currentSiteId', resource.data.get('siteId', ''))) ||
         resource.data.get('assignedSiteIds', []).hasAny(request.auth.token.get('sitesManaged', []))
       )) || (isAuthenticated() && (

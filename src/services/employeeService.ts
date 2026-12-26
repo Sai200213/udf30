@@ -1903,7 +1903,7 @@ export const updateSubmissionStatus = async (
     // Add to approval history
     const historyEntry = {
         level: newLevel ? (newLevel - 1) : (currentData.currentLevel || 1), // Use newLevel if provided, else current level
-        status: status,
+        status: newLevel ? 'Approved' : status,
         actionBy: actorName || 'Admin',
         actionByRole: actorRole || 'Admin',
         comments: adminComments || '',
@@ -2232,13 +2232,8 @@ export const updateSubmissionStatus = async (
                 } catch { }
             }
 
-            // Sync Google Drive AFTER employees/{submissionId} and storage migration have committed (UDF-AUD-468)
-            try {
-                await approveEmployeeFolder(oldFolderName, newFolderName, submissionId);
-                log.log(`[DRIVE_SYNC] Folder approved: "${oldFolderName}" → "${newFolderName}" (Pending → Active)`);
-            } catch (driveErr: any) {
-                console.warn(`[DRIVE_SYNC_WARN] Post-approval Drive sync warning for "${newFolderName}":`, driveErr);
-            }
+            // P10B2-B2: Post-approval Google Drive & Sheets sync runs server-side inside approveOnboardingServer
+            // so HR approvers without SYSTEM_SYNC_DRIVE_SHEETS do not hit HTTP 403.
         } else {
             // Non-approval status updates
             await updateDoc(submissionRef, updates);
