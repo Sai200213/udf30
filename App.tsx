@@ -861,10 +861,11 @@ const App: React.FC = () => {
       if (firebaseUser) {
         // STRICT SCOPE: Only check Admin and Staff collections
         const admin = await getAdminProfile(firebaseUser);
-        const staff = await getStaffProfile(firebaseUser);
+        const staff = admin ? null : await getStaffProfile(firebaseUser);
         const user = admin || staff;
 
         if (user) {
+          clearPrivateConfigCaches();
           localStorage.setItem('portalType', 'management');
           setAuthUser(user);
           logSystemAction('LOGIN', 'AUTH', `User logged in: ${user.name}`, { id: user.id || 'unknown', name: user.name || 'Unknown' });
@@ -894,7 +895,7 @@ const App: React.FC = () => {
       }
     } catch (error: any) {
       log.error("Login failed", error);
-      const msg = error.code === 'auth/username-unavailable' ? 'Username not found or account is disabled.' :
+      const msg = error.code === 'auth/username-unavailable' ? 'Invalid username or password.' :
         error.code === 'auth/username-lookup-failed' ? 'Unable to verify username right now. Try logging in with your email address.' :
           error.code === 'auth/user-disabled' ? 'Your account has been disabled. Please contact your administrator.' :
             error.code === 'auth/invalid-email' ? 'Please use a valid email address.' :
@@ -923,10 +924,11 @@ const App: React.FC = () => {
       if (firebaseUser) {
         // STRICT SCOPE: Only check Admin and Staff collections
         const admin = await getAdminProfile(firebaseUser);
-        const staff = await getStaffProfile(firebaseUser);
+        const staff = admin ? null : await getStaffProfile(firebaseUser);
         const user = admin || staff;
 
         if (user) {
+          clearPrivateConfigCaches();
           localStorage.setItem('portalType', 'management');
           setAuthUser(user); // Sync Context immediately
           logSystemAction('LOGIN', 'AUTH', `User logged in via Google: ${user.name}`, { id: user.id || 'unknown', name: user.name || 'Unknown' });

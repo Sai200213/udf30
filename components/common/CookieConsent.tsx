@@ -42,7 +42,7 @@ const CookieConsent: React.FC = () => {
     if (!isVisible) return null;
 
     return (
-        <div className="fixed bottom-6 right-6 left-6 md:left-auto md:max-w-md bg-slate-900/95 backdrop-blur-md text-white rounded-3xl border border-slate-800 shadow-2xl p-6 z-50 flex flex-col gap-4 animate-in slide-in-from-bottom-10 duration-500 font-sans">
+        <div className="fixed bottom-0 left-0 right-0 rounded-t-2xl p-3.5 sm:bottom-6 sm:right-6 sm:left-auto sm:max-w-md sm:rounded-3xl sm:p-6 bg-slate-900/95 backdrop-blur-md text-white border border-slate-800 shadow-2xl z-50 flex flex-col gap-2.5 sm:gap-4 animate-in slide-in-from-bottom-10 duration-500 font-sans">
             <div className="flex items-start justify-between">
                 <div className="flex items-center space-x-3">
                     <div className="p-2 bg-blue-500/10 rounded-xl border border-blue-500/20 text-blue-400">
@@ -59,7 +59,7 @@ const CookieConsent: React.FC = () => {
             </div>
             
             <p className="text-xs text-slate-300 leading-relaxed">
-                This portal uses cookies to enhance security, analyze site traffic, and support monetization. By clicking <strong className="text-white">"Accept All"</strong>, you consent to our use of these technologies. You can read details in our{' '}
+                This portal uses cookies to enhance security and analyze site traffic. By clicking <strong className="text-white">"Accept All"</strong>, you consent to our use of these technologies. You can read details in our{' '}
                 <span 
                     onClick={() => {
                         navigate('/privacy-policy');

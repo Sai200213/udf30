@@ -186,7 +186,7 @@ export const getEmployeeProfile = async (firebaseUser: FirebaseUser): Promise<Us
  * STRICT SCOPE: Search 'staff_accounts' AND 'staff' (due to legacy naming split).
  */
 export const getStaffProfile = async (firebaseUser: FirebaseUser): Promise<User | null> => {
-    const collNames = ['staff_accounts', 'staff'];
+    const collNames = ['staff_accounts'];
     
     try {
         for (const collName of collNames) {
@@ -382,7 +382,7 @@ export const loginUser = async (userInput: string, password: string): Promise<Us
                 const authErr: any = new Error(
                     lookupFailed
                         ? 'Unable to verify username right now. Try logging in with your email address.'
-                        : 'Username not found or account is disabled.'
+                        : 'Invalid username or password.'
                 );
                 authErr.code = lookupFailed ? 'auth/username-lookup-failed' : 'auth/username-unavailable';
                 throw authErr;

@@ -99,11 +99,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     if (isSubscribed) setUser(null);
                 }
             } else {
-                // Clear stale session artifacts only when transitioning out of an authenticated session (UDF-AUD-310)
+                // Always clear stale private config & signed-URL caches when unauthenticated (B2: covers fresh reload after revocation)
+                clearPrivateConfigCaches();
+                clearSignedUrlCache();
                 if (hadAuthenticatedUserRef.current) {
                     hadAuthenticatedUserRef.current = false;
-                    clearPrivateConfigCaches();
-                    clearSignedUrlCache();
                     try {
                         sessionStorage.removeItem('activeTimelineEmployeeId');
                         sessionStorage.clear();
@@ -135,10 +135,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         let isSigningOut = false;
 
         const forceSignOut = async (reason: string) => {
-            // H-20: Re-entrancy guard + purge private session/local keys before single redirect
-            if (isSigningOut || cancelled) return;
+            // H-20 & B4: Re-entrancy + session-lock guard (suppresses redirect during intentional forced password-change handoff)
+            if (isSigningOut || cancelled || sessionLockRef.current) return;
             isSigningOut = true;
             log.warn(`AuthContext: ${reason}. Terminating session immediately.`);
+            const currentPath = `${window.location.pathname || ''}${window.location.search || ''}`;
+            const shouldPreserveRedirect =
+                Boolean(currentPath) &&
+                currentPath.startsWith('/') &&
+                !currentPath.startsWith('//') &&
+                currentPath !== '/' &&
+                currentPath !== '/login' &&
+                !currentPath.startsWith('/?redirect=') &&
+                !currentPath.startsWith('/login?redirect=');
+            const targetLoginUrl = shouldPreserveRedirect
+                ? `${loginRedirectPath}?redirect=${encodeURIComponent(currentPath)}`
+                : loginRedirectPath;
             clearPrivateConfigCaches();
             clearSignedUrlCache();
             try {
@@ -156,7 +168,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 await auth.signOut();
             } catch (_) {}
             setUser(null);
-            window.location.href = loginRedirectPath;
+            window.location.href = targetLoginUrl;
         };
 
         const listenForClaimUpdates = async () => {

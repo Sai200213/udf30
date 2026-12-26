@@ -8086,7 +8086,7 @@ exports.approveOnboardingServer = secureOnCall(async (request) => {
             targetModule: 'ONBOARDING',
             targetId: submissionId,
             actorId: uid,
-            actorName: token.name || 'Admin',
+            actorName: authz.name || token.name || 'Admin',
             details: `Final approval for ${employeeName} (${submissionId}). Assigned Employee ID: ${cleanEmpId}`,
             timestamp: admin.firestore.FieldValue.serverTimestamp()
         });
@@ -8244,7 +8244,7 @@ exports.relieveEmployeeServer = secureOnCall(async (request) => {
             targetModule: 'EMPLOYEES',
             targetId: resolvedEmpId,
             actorId: uid,
-            actorName: token.name || 'Admin',
+            actorName: authz.name || token.name || 'Admin',
             details: `Relieved employee ${empData.applicantName || resolvedEmpId} (${resolvedEmpId}) on ${relievingDate}. Reason: ${cleanReason}`,
             timestamp: admin.firestore.FieldValue.serverTimestamp()
         });
@@ -10852,7 +10852,7 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
         itemType,
         actorId: request.auth.uid,
         actorEmail: token.email || 'Admin',
-        actorName: token.name || token.email || 'Admin',
+        actorName: authz.name || token.name || token.email || 'Admin',
         details: `Restored ${itemType} "${originalId}" from Recycle Bin.`,
         timestamp: admin.firestore.FieldValue.serverTimestamp()
     }).catch(() => { });

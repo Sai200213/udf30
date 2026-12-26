@@ -3,11 +3,17 @@ import path from 'path';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
-import { APP_VERSION, APP_BUILD_DATE } from './src/constants/version';
+import { APP_VERSION } from './src/constants/version';
+
+const _buildNow = new Date();
+const AUTO_BUILD_DATE = `${_buildNow.getFullYear()}.${String(_buildNow.getMonth() + 1).padStart(2, '0')}.${String(_buildNow.getDate()).padStart(2, '0')}`;
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
   return {
+    define: {
+      __APP_BUILD_DATE__: JSON.stringify(AUTO_BUILD_DATE),
+    },
     server: {
       port: 3000,
       strictPort: true,
@@ -58,7 +64,7 @@ export default defineConfig(({ mode }) => {
           const versionPath = path.resolve(__dirname, outDir, 'version.json');
           const versionData = {
             version: APP_VERSION,
-            buildDate: APP_BUILD_DATE,
+            buildDate: AUTO_BUILD_DATE,
             buildTime: Date.now()
           };
           try {

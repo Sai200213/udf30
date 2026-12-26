@@ -376,17 +376,13 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
       permissions: [],
       isDisabled: false,
     };
-    const prevRoles = roles;
     const updated = [...roles, newRole];
     setIsMutatingRole(true);
     try {
       await updateRoles(updated);
-      setRoles(updated);
       setNewRoleName('');
       onNotify(`Role "${trimmedName}" created successfully.`, 'success');
-      if (logAction) logAction('CREATE', 'ROLES', `Created new role: ${trimmedName}`);
     } catch (err: any) {
-      setRoles(prevRoles);
       console.error("Failed to save new role to Firestore:", err);
       onNotify("Failed to save new role to server.", 'error');
     } finally {
@@ -441,18 +437,14 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
       onNotify('The Super Admin role cannot be edited.', 'error');
       return;
     }
-    const prevRoles = roles;
     const updated = roles.map(r => r.id === editingRole.id ? editingRole : r);
     setIsMutatingRole(true);
     try {
       await updateRoles(updated);
-      setRoles(updated);
       setIsEditModalOpen(false);
       setEditingRole(null);
       onNotify("Role default permissions updated and saved to server.", 'success');
-      if (logAction) logAction('UPDATE', 'ROLES', `Updated default permissions for role: ${editingRole.name}`);
     } catch (err: any) {
-      setRoles(prevRoles);
       console.error("Failed to update role in Firestore:", err);
       onNotify("Failed to save role updates to server: " + (err.message || 'Unknown error'), 'error');
     } finally {
@@ -482,11 +474,8 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
     setIsMutatingRole(true);
     try {
       await updateRoles(updated);
-      setRoles(updated);
       onNotify(`Role "${targetRole?.name}" has been ${newState ? 'suspended' : 'activated'}.`, 'info');
-      if (logAction) logAction('STATUS_CHANGE', 'ROLES', `${newState ? 'Suspended' : 'Activated'} role: ${targetRole?.name}`);
     } catch (err: any) {
-      setRoles(prevRoles);
       onNotify("Failed to update role status on server.", 'error');
     } finally {
       setIsMutatingRole(false);
@@ -517,19 +506,14 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
       onNotify('Only Super Admins can delete roles.', 'error');
       return;
     }
-    const roleName = roles.find(r => r.id === roleToDelete)?.name || 'Unknown';
-    const prevRoles = roles;
     const updated = roles.filter(r => r.id !== roleToDelete);
     setIsMutatingRole(true);
     try {
       await updateRoles(updated);
-      setRoles(updated);
       setIsConfirmModalOpen(false);
       setRoleToDelete(null);
       onNotify("Role deleted successfully.", 'success');
-      if (logAction) logAction('DELETE', 'ROLES', `Deleted role: ${roleName}`);
     } catch (err: any) {
-      setRoles(prevRoles);
       onNotify("Failed to delete role on server.", 'error');
     } finally {
       setIsMutatingRole(false);
@@ -1186,7 +1170,7 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
                   }} 
                   className="w-full sm:w-auto border border-red-300 text-red-700 hover:bg-red-50"
                 >
-                  Reset to Default
+                  Reset to Default (Unsaved)
                 </Button>
               </div>
             </>

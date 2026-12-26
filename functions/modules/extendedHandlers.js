@@ -223,7 +223,7 @@ exports.deleteSiteServer = secureOnCall({ timeoutSeconds: 60 }, async (request) 
             targetName: resolvedSiteName,
             actorId: request.auth.uid,
             actorEmail: token.email || 'Admin',
-            actorName: token.name || token.email || 'Admin',
+            actorName: authz.name || token.name || token.email || 'Admin',
             details: `Deleted site "${resolvedSiteName}" and archived ${linkedVacancies.length} linked vacancy(ies) to Recycle Bin.`,
             timestamp: admin.firestore.FieldValue.serverTimestamp()
         });
@@ -568,7 +568,7 @@ exports.promoteEmployeeServer = secureOnCall({ timeoutSeconds: 60 }, async (requ
         targetName: applicantName,
         actorId: uid,
         actorEmail: token.email || 'Admin',
-        actorName: token.name || token.email || 'Admin',
+        actorName: authz.name || token.name || token.email || 'Admin',
         details: `Promoted ${applicantName} (${employeeId}) from "${currentDesignation}" to "${newDesignation.trim()}" (Ref: ${cleanRefNo}).`,
         timestamp: admin.firestore.FieldValue.serverTimestamp()
     });
@@ -1018,7 +1018,7 @@ exports.bulkImportEmployeesServer = secureOnCall({ timeoutSeconds: 300, memory: 
         targetModule: 'EMPLOYEES',
         actorId: request.auth.uid,
         actorEmail: token.email || 'Admin',
-        actorName: token.name || token.email || 'Admin',
+        actorName: authz.name || token.name || token.email || 'Admin',
         details: `Bulk imported ${successfulImports} employee(s) with ${failedImports} error(s).`,
         timestamp: admin.firestore.FieldValue.serverTimestamp()
     }).catch(() => { });

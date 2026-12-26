@@ -1525,7 +1525,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
           <div className="space-y-4">
             <div className="flex items-center space-x-3 p-4 bg-red-50 text-red-700 rounded-lg">
               <AlertTriangle className="flex-shrink-0" />
-              <p className="text-sm font-medium">Are you sure you want to permanently delete <strong>{siteToDelete.name}</strong>? This action cannot be undone.</p>
+              <p className="text-sm font-medium">Are you sure you want to move <strong>{siteToDelete.name}</strong> to the Recycle Bin? You can restore it later from Recycle Bin &amp; Undo.</p>
             </div>
 
             {/* Designations and Form Builder mapping delink notice */}

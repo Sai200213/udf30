@@ -26,6 +26,7 @@ interface AdminStaffManagementPageProps {
   setSites?: React.Dispatch<React.SetStateAction<Site[]>>;
   loggedInUserId: string;
   isSuperAdmin?: boolean;
+  allowedSiteIds?: string[];
   onNotify: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
   logAction?: (actionType: any, targetModule: any, details: string) => void;
   formSections: FormSection[];
@@ -39,6 +40,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
   setSites, 
   loggedInUserId, 
   isSuperAdmin: isSuperAdminProp,
+  allowedSiteIds,
   onNotify, 
   logAction, 
   formSections 
@@ -51,6 +53,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
     loggedInUserId === 'super-admin' ||
     currentStaffUser?.roleId === 'role-super-admin'
   );
+  const [resetPwdError, setResetPwdError] = useState('');
   // Modal State for Creating New Staff
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [username, setUsername] = useState('');
@@ -135,6 +138,15 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
   const getStaffAssignedSites = (staff: StaffUser): Site[] => {
     const assignedIds = getStaffAssignedSiteIds(staff);
     return (sites || []).filter(s => assignedIds.includes(s.id) && s.status === 'Active' && !(s as any).deletedAt);
+  };
+
+  // P8: Align delegated MANAGE_STAFF row action visibility with server-side scope checks
+  const canManageStaffRow = (staff: StaffUser): boolean => {
+    if (canSuperAdmin) return true;
+    if (staff.roleId === 'role-super-admin' || hasGlobalSiteScope(staff.roleId)) return false;
+    if (!Array.isArray(allowedSiteIds)) return true; // Caller has global site scope
+    const targetSites = getStaffAssignedSiteIds(staff);
+    return targetSites.length > 0 && targetSites.every(id => allowedSiteIds.includes(id));
   };
 
   // Top Operational Metrics
@@ -302,7 +314,6 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
         );
 
         onNotify(`Account created for ${name}. They can login with email: ${email}`, 'success');
-        if (logAction) logAction('CREATE', 'STAFF', `Created staff account for ${name} (${username}) with ${createSelectedSites.length} assigned site(s)`);
 
         setUsername('');
         setEmail('');
@@ -389,7 +400,6 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
           allowedPrefillFieldIds: allowedPrefill
         } : s));
         onNotify("Staff account and site assignments updated.", 'success');
-        if (logAction) logAction('UPDATE', 'STAFF', `Updated details and sites for staff: ${trimmedName}`);
         setIsEditModalOpen(false);
         setEditingStaff(null);
       } catch (err: any) {
@@ -452,7 +462,6 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
         ? (siteAction === 'clear-sites' ? 'Disabled & unassigned all sites' : 'Disabled staff account')
         : (siteAction === 'clear-sites' ? 'Re-enabled (Fresh Rehire) with old sites cleared' : 'Re-enabled staff account');
       onNotify(`${staff.name}: ${actionLabel}.`, 'info');
-      if (logAction) logAction('STATUS_CHANGE', 'STAFF', `${actionLabel}: ${staff.name}`);
       setStatusActionStaff(null);
       setResetOverridesOnRehire(false);
     } catch (err: any) {
@@ -494,17 +503,21 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
     }
     if (!editingStaff || !newPasswordForReset) return;
     if (!isStrongStaffPassword(newPasswordForReset)) {
-      onNotify("Password must be at least 8 characters and include uppercase, lowercase, and a number or symbol", "error");
+      const msg = "Password must be at least 8 characters and include uppercase, lowercase, and a number or symbol.";
+      setResetPwdError(msg);
+      onNotify(msg, "error");
       return;
     }
+    setResetPwdError('');
     setIsLoading(true);
     try {
       await resetStaffUserPassword(editingStaff.id, newPasswordForReset);
       onNotify("Password reset successfully", "success");
-      if (logAction) logAction('PASSWORD_RESET', 'STAFF', `Directly reset password for staff: ${editingStaff.name}`);
       setNewPasswordForReset('');
     } catch (err: any) {
-      onNotify(err.message || "Failed to reset password", "error");
+      const msg = err.message || "Failed to reset password";
+      setResetPwdError(msg);
+      onNotify(msg, "error");
     } finally {
       setIsLoading(false);
     }
@@ -622,9 +635,6 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
 
       const modeLabel = transferMode === 'REPLACE' ? 'reassigned exclusively' : 'shared as co-supervisor';
       onNotify(`Successfully transferred ${sourceSiteIds.length} site(s) from ${transferSourceStaff.name} to ${targetStaff.name} (${modeLabel}).`, 'success');
-      if (logAction) {
-        logAction('UPDATE', 'STAFF', `Transferred ${sourceSiteIds.length} sites from ${transferSourceStaff.name} to ${targetStaff.name} [Mode: ${transferMode}]`);
-      }
 
       setIsTransferModalOpen(false);
       setTransferSourceStaff(null);
@@ -783,10 +793,6 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
 
       const deletedStaffCopy = staffObj ? { ...staffObj } : null;
       setStaffUsers(prev => prev.filter(s => s.id !== staffToDelete));
-
-      if (logAction) {
-        logAction('DELETE', 'STAFF', permanentAuthPurge ? `Permanently deleted staff user & Auth: ${staffName}` : `Moved staff account to Recycle Bin: ${staffName}`);
-      }
 
       if (permanentAuthPurge) {
         onNotify(`Staff account "${staffName}" deleted and email released from Authentication.`, 'success');
@@ -1019,13 +1025,15 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
                     <span className="text-[11px] text-gray-600">{isGlobal ? '• All Sites' : assignedSites.length === 0 ? '• No Sites' : `• ${assignedSites.length} site${assignedSites.length === 1 ? '' : 's'}`}</span>
                   </div>
                   <div className="flex flex-wrap items-center justify-end gap-1 pt-2 border-t border-gray-100">
-                    <button type="button" onClick={() => initiateTransfer(staff)} disabled={isGlobal || assignedSites.length === 0 || staff.isDisabled} className="p-1.5 rounded text-indigo-600 disabled:text-gray-300" title="Transfer Sites"><ArrowLeftRight size={16} /></button>
-                    {(canSuperAdmin || staff.roleId !== 'role-super-admin') && (
-                      <button type="button" onClick={() => handleEditStaff(staff)} className="p-1.5 rounded text-blue-600" title="Edit Staff"><Edit3 size={16} /></button>
+                    {canManageStaffRow(staff) && (
+                      <>
+                        <button type="button" onClick={() => initiateTransfer(staff)} disabled={isGlobal || assignedSites.length === 0 || staff.isDisabled} className="p-1.5 rounded text-indigo-600 disabled:text-gray-300" title="Transfer Sites"><ArrowLeftRight size={16} /></button>
+                        <button type="button" onClick={() => handleEditStaff(staff)} className="p-1.5 rounded text-blue-600" title="Edit Staff"><Edit3 size={16} /></button>
+                      </>
                     )}
-                    <button type="button" onClick={() => handleResendActivation(staff.email)} className="p-1.5 rounded text-indigo-500" title="Resend Activation"><Mail size={16} /></button>
                     {canSuperAdmin && (
                       <>
+                        <button type="button" onClick={() => handleResendActivation(staff.email)} className="p-1.5 rounded text-indigo-500" title="Resend Activation"><Mail size={16} /></button>
                         <button type="button" onClick={() => toggleStaffStatus(staff.id)} className={`p-1.5 rounded ${staff.isDisabled ? 'text-emerald-600' : 'text-amber-600'}`} title={staff.isDisabled ? 'Enable' : 'Disable'}>
                           {staff.isDisabled ? <UserCheck size={16} /> : <UserX size={16} />}
                         </button>
@@ -1155,51 +1163,53 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
 
                       {/* Actions */}
                       <td className="px-5 py-3.5 whitespace-nowrap text-right space-x-1">
-                        {/* 1-Click Handover Tool */}
-                        <button
-                          type="button"
-                          onClick={() => initiateTransfer(staff)}
-                          disabled={isGlobal || assignedSites.length === 0 || staff.isDisabled}
-                          className={`p-1.5 rounded transition-colors ${
-                            isGlobal || assignedSites.length === 0 || staff.isDisabled
-                              ? 'text-gray-300 cursor-not-allowed'
-                              : 'text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50'
-                          }`}
-                          title={
-                            isGlobal
-                              ? "Global scope roles cannot transfer individual sites"
-                              : assignedSites.length === 0
-                              ? "No sites assigned to transfer"
-                              : "Transfer / Handover Sites"
-                          }
-                        >
-                          <ArrowLeftRight size={16} />
-                        </button>
+                        {canManageStaffRow(staff) && (
+                          <>
+                            {/* 1-Click Handover Tool */}
+                            <button
+                              type="button"
+                              onClick={() => initiateTransfer(staff)}
+                              disabled={isGlobal || assignedSites.length === 0 || staff.isDisabled}
+                              className={`p-1.5 rounded transition-colors ${
+                                isGlobal || assignedSites.length === 0 || staff.isDisabled
+                                  ? 'text-gray-300 cursor-not-allowed'
+                                  : 'text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50'
+                              }`}
+                              title={
+                                isGlobal
+                                  ? "Global scope roles cannot transfer individual sites"
+                                  : assignedSites.length === 0
+                                  ? "No sites assigned to transfer"
+                                  : "Transfer / Handover Sites"
+                              }
+                            >
+                              <ArrowLeftRight size={16} />
+                            </button>
 
-                        {/* Edit Staff */}
-                        {(canSuperAdmin || staff.roleId !== 'role-super-admin') && (
-                          <button
-                            type="button"
-                            onClick={() => handleEditStaff(staff)}
-                            className="p-1.5 rounded text-blue-600 hover:text-blue-800 hover:bg-blue-50 transition-colors"
-                            title="Edit Staff & Sites"
-                          >
-                            <Edit3 size={16} />
-                          </button>
+                            {/* Edit Staff */}
+                            <button
+                              type="button"
+                              onClick={() => handleEditStaff(staff)}
+                              className="p-1.5 rounded text-blue-600 hover:text-blue-800 hover:bg-blue-50 transition-colors"
+                              title="Edit Staff & Sites"
+                            >
+                              <Edit3 size={16} />
+                            </button>
+                          </>
                         )}
-
-                        {/* Resend Activation */}
-                        <button
-                          type="button"
-                          onClick={() => handleResendActivation(staff.email)}
-                          className="p-1.5 rounded text-indigo-500 hover:text-indigo-700 hover:bg-indigo-50 transition-colors"
-                          title="Resend Activation / Reset Email"
-                        >
-                          <Mail size={16} />
-                        </button>
 
                         {canSuperAdmin && (
                           <>
+                            {/* Resend Activation */}
+                            <button
+                              type="button"
+                              onClick={() => handleResendActivation(staff.email)}
+                              className="p-1.5 rounded text-indigo-500 hover:text-indigo-700 hover:bg-indigo-50 transition-colors"
+                              title="Resend Activation / Reset Email"
+                            >
+                              <Mail size={16} />
+                            </button>
+
                             {/* Toggle Status */}
                             <button
                               type="button"
@@ -1543,7 +1553,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
                       type="password"
                       showPasswordToggle
                       value={newPasswordForReset}
-                      onChange={e => setNewPasswordForReset(e.target.value)}
+                      onChange={e => { setNewPasswordForReset(e.target.value); if (resetPwdError) setResetPwdError(''); }}
                       placeholder="Enter new password"
                     />
                   </div>
@@ -1557,6 +1567,9 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
                     Reset Password
                   </Button>
                 </div>
+                {resetPwdError && (
+                  <p className="text-[11px] font-medium text-red-600">{resetPwdError}</p>
+                )}
               </div>
             )}
 

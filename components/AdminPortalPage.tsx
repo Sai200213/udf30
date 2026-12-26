@@ -383,6 +383,7 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
 
     setForcePwdSubmitting(true);
     lockSession();
+    let passwordUpdatedServerSide = false;
     try {
       if (hasPasswordProvider) {
         const credential = EmailAuthProvider.credential(loginEmail, forcePwdCurrent);
@@ -393,7 +394,13 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
 
       await fbUser.getIdToken(true);
       await completeOwnStaffPasswordChange(forcePwdNew);
-      await signInWithEmailAndPassword(auth, loginEmail, forcePwdNew);
+      passwordUpdatedServerSide = true;
+
+      // B4: Sign out cleanly and wait past Firebase Auth's 1s tokensValidAfterTime boundary before re-signing in
+      await auth.signOut();
+      await new Promise(resolve => setTimeout(resolve, 1100));
+      const reSignedIn = await signInWithEmailAndPassword(auth, loginEmail, forcePwdNew);
+      await reSignedIn.user.getIdToken(true);
 
       if (authUser) {
         setAuthContextUser({ ...authUser, mustChangePassword: false });
@@ -404,7 +411,9 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
       addToast('Password updated successfully. You now have full access.', 'success');
     } catch (err: any) {
       const code = err?.code || '';
-      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+      if (passwordUpdatedServerSide) {
+        setForcePwdError('Your password was updated, but automatic sign-in failed. Please refresh and sign in with your new password.');
+      } else if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
         setForcePwdError('Current temporary password is incorrect.');
       } else if (code === 'auth/too-many-requests') {
         setForcePwdError('Too many failed attempts. Please wait a moment and try again.');
@@ -477,6 +486,18 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
     return permissions.some(p => p && hasPermission(p));
   };
 
+  // B3: Single source of truth for both sidebar visibility and route guards
+  const canAccessAdminView = (view: AppView): boolean => {
+    switch (view) {
+      case AppView.ADMIN_PORTAL_INVITES:
+        return canSeeModule(Permission.INVITES_MANAGE, Permission.INVITES_VIEW, Permission.INVITES_VIEW_ALL, Permission.INVITES_CREATE);
+      case AppView.ADMIN_PORTAL_PORTAL_MODULES:
+        return hasPermission(Permission.MANAGE_SYSTEM);
+      default:
+        return true;
+    }
+  };
+
   const navStructure: NavItem[] = useMemo(() => [
     { id: AppView.ADMIN_DASHBOARD, view: AppView.ADMIN_DASHBOARD, label: 'Dashboard', icon: <LayoutDashboard size={20} />, visible: true },
     { id: AppView.ADMIN_PORTAL_PROFILE, view: AppView.ADMIN_PORTAL_PROFILE, label: 'My Profile', icon: <UserCircle size={20} />, visible: true },
@@ -511,7 +532,7 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
       visible: true,
       children: [
         { id: AppView.ADMIN_VACANCY_MANAGER, view: AppView.ADMIN_VACANCY_MANAGER, label: 'Vacancies & Sites', icon: <MapPin size={18} />, visible: canSeeModule(Permission.VACANCIES_MANAGE, Permission.VACANCIES_VIEW) || hasPermission(Permission.VACANCIES_POST) },
-        { id: AppView.ADMIN_PORTAL_INVITES, view: AppView.ADMIN_PORTAL_INVITES, label: 'Recruitment & Invites', icon: <Link2 size={18} />, visible: canSeeModule(Permission.INVITES_VIEW, Permission.INVITES_CREATE) },
+        { id: AppView.ADMIN_PORTAL_INVITES, view: AppView.ADMIN_PORTAL_INVITES, label: 'Recruitment & Invites', icon: <Link2 size={18} />, visible: canAccessAdminView(AppView.ADMIN_PORTAL_INVITES) },
       ]
     },
 
@@ -536,7 +557,7 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
       visible: true,
       children: [
         { id: AppView.ADMIN_PORTAL_FORM_BUILDER, view: AppView.ADMIN_PORTAL_FORM_BUILDER, label: 'Form Builder', icon: <FormInput size={18} />, visible: hasPermission(Permission.MANAGE_FORMS) },
-        { id: AppView.ADMIN_PORTAL_PORTAL_MODULES, view: AppView.ADMIN_PORTAL_PORTAL_MODULES, label: 'Portal Modules', icon: <Layout size={18} />, visible: hasPermission(Permission.MANAGE_SYSTEM) },
+        { id: AppView.ADMIN_PORTAL_PORTAL_MODULES, view: AppView.ADMIN_PORTAL_PORTAL_MODULES, label: 'Portal Modules', icon: <Layout size={18} />, visible: canAccessAdminView(AppView.ADMIN_PORTAL_PORTAL_MODULES) },
         { id: AppView.ADMIN_PORTAL_WEBSITE_MANAGER, view: AppView.ADMIN_PORTAL_WEBSITE_MANAGER, label: 'Website Manager', icon: <Globe size={18} />, visible: hasPermission(Permission.MANAGE_SYSTEM) },
         { id: AppView.ADMIN_PORTAL_CLIENT_ID_LIBRARY, view: AppView.ADMIN_PORTAL_CLIENT_ID_LIBRARY, label: 'Client ID Library', icon: <ShieldHalf size={18} />, visible: hasPermission(Permission.MANAGE_WORKFLOWS) || hasPermission(Permission.MANAGE_SYSTEM) || hasPermission(Permission.EMPLOYEES_MANAGE_CLIENT_IDS) },
         { id: AppView.ADMIN_PORTAL_WORKFLOW_CONFIG, view: AppView.ADMIN_PORTAL_WORKFLOW_CONFIG, label: 'Approval Workflows', icon: <GitBranch size={18} />, visible: hasPermission(Permission.MANAGE_WORKFLOWS) },
@@ -832,13 +853,13 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
         />;
       case AppView.ADMIN_PORTAL_STAFF_MANAGEMENT:
         if (!hasPermission(Permission.MANAGE_STAFF)) return accessDenied;
-        return <AdminStaffManagementPage staffUsers={staffUsers} setStaffUsers={setStaffUsers} roles={roles} sites={sites} setSites={setSites} loggedInUserId={authUser?.id || ''} isSuperAdmin={isSuperAdmin} onNotify={addToast} logAction={logAction} formSections={sections} />;
+        return <AdminStaffManagementPage staffUsers={staffUsers} setStaffUsers={setStaffUsers} roles={roles} sites={sites} setSites={setSites} loggedInUserId={authUser?.id || ''} isSuperAdmin={isSuperAdmin} allowedSiteIds={allowedSiteIds} onNotify={addToast} logAction={logAction} formSections={sections} />;
       case AppView.ADMIN_PORTAL_ROLE_MANAGEMENT:
         if (!hasPermission(Permission.MANAGE_ROLES)) return accessDenied;
         return <AdminRoleManagementPage roles={roles} setRoles={setRoles} staffUsers={staffUsers} setStaffUsers={setStaffUsers} onNotify={addToast} formSections={sections} logAction={logAction} isSuperAdmin={isSuperAdmin} />;
 
       case AppView.ADMIN_PORTAL_PORTAL_MODULES:
-        if (!hasPermission(Permission.MANAGE_WORKFLOWS) && !hasPermission(Permission.MANAGE_SYSTEM)) return accessDenied;
+        if (!canAccessAdminView(AppView.ADMIN_PORTAL_PORTAL_MODULES)) return accessDenied;
         return <AdminWorkflowConfigPage
           workflowConfigs={workflowConfigs}
           setWorkflowConfigs={setWorkflowConfigs}
@@ -876,7 +897,7 @@ const AdminPortalPage: React.FC<AdminPortalPageProps> = (props) => {
         return <AdminVacancyManager userRole={userRole} isSuperAdmin={isSuperAdmin} navigateTo={navigateTo} />;
 
       case AppView.ADMIN_PORTAL_INVITES:
-        if (!canSeeModule(Permission.INVITES_MANAGE, Permission.INVITES_VIEW, Permission.INVITES_VIEW_ALL, Permission.INVITES_CREATE)) return accessDenied;
+        if (!canAccessAdminView(AppView.ADMIN_PORTAL_INVITES)) return accessDenied;
         return (
           <AdminInvitesPage
             authUser={authUser}
