@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { Notification, UserType } from '../../types';
-import { AppView } from '../../App';
+import type { AppView } from '../../App';
 import { db, functions, auth } from '../firebase/config';
 import { httpsCallable } from 'firebase/functions';
 import { collection, doc, query, where, orderBy, limit, onSnapshot, setDoc, updateDoc, writeBatch, serverTimestamp, arrayUnion } from 'firebase/firestore';
@@ -18,13 +18,14 @@ interface NotificationContextType {
 const NotificationContext = createContext<NotificationContextType | undefined>(undefined);
 
 // P10B2-B1: Normalize AppView enum values to relative URL paths accepted by sendNotificationServer
-const APP_VIEW_TO_LINK: Partial<Record<AppView, string>> = {
-    [AppView.ADMIN_PORTAL_SUBMISSION_REVIEW]: '/admin/submissions',
-    [AppView.ADMIN_PORTAL_LEAVE_MANAGEMENT]: '/admin/leaves',
-    [AppView.ADMIN_PORTAL_RESIGNATION_MANAGEMENT]: '/admin/resignations',
-    [AppView.ADMIN_PORTAL_ACCOUNT_UPDATE_MANAGEMENT]: '/admin/updates',
-    [AppView.EMPLOYEE_DISCIPLINARY]: '/employee/disciplinary',
-    [AppView.EMPLOYEE_DASHBOARD]: '/employee/dashboard',
+// Use plain string keys to avoid a top-level circular runtime import with App.tsx (AppView enum is TDZ at boot).
+const APP_VIEW_TO_LINK: Record<string, string> = {
+    ADMIN_PORTAL_SUBMISSION_REVIEW: '/admin/submissions',
+    ADMIN_PORTAL_LEAVE_MANAGEMENT: '/admin/leaves',
+    ADMIN_PORTAL_RESIGNATION_MANAGEMENT: '/admin/resignations',
+    ADMIN_PORTAL_ACCOUNT_UPDATE_MANAGEMENT: '/admin/updates',
+    EMPLOYEE_DISCIPLINARY: '/employee/disciplinary',
+    EMPLOYEE_DASHBOARD: '/employee/dashboard',
 };
 
 export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
