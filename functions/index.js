@@ -9607,7 +9607,7 @@ async function appendSubmissionToSheetsServer(recordData, formData, driveFolderU
                 email: email || null,
                 token: APPS_SCRIPT_SERVER_SECRET
             }),
-            signal: AbortSignal.timeout(15000)
+            signal: AbortSignal.timeout(45000)
         });
         const rawText = await res.text().catch(() => '');
         if (!res.ok) {
