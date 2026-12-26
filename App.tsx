@@ -849,6 +849,11 @@ const App: React.FC = () => {
 
     const normalizedUser = adminUsername.trim().toLowerCase();
     const normalizedPass = adminPassword.trim();
+    // P7-8-M3: Capture ?redirect= BEFORE any auth await so AuthContext's <Navigate> can't consume window.location.search first
+    const initialRedirectParam = new URLSearchParams(window.location.search).get('redirect');
+    const initialSafeRedirect = (initialRedirectParam && /^\/(?!\/|\\)/.test(initialRedirectParam) && !initialRedirectParam.includes('://') && !/[\r\n]/.test(initialRedirectParam) && initialRedirectParam !== '/')
+      ? initialRedirectParam
+      : null;
 
     // SECURITY: No backdoor credentials. All login must go through Firebase Auth.
 
@@ -866,19 +871,14 @@ const App: React.FC = () => {
         const user = admin || staff;
 
         if (user) {
-          // P7-8-M3: Capture safe internal ?redirect= BEFORE setAuthUser triggers route redirects
-          const redirectParam = new URLSearchParams(window.location.search).get('redirect');
-          const safeRedirect = (redirectParam && /^\/(?!\/|\\)/.test(redirectParam) && !redirectParam.includes('://') && !/[\r\n]/.test(redirectParam) && redirectParam !== '/')
-            ? redirectParam
-            : null;
           clearPrivateConfigCaches();
           localStorage.setItem('portalType', 'management');
           setAuthUser(user);
           logSystemAction('LOGIN', 'AUTH', `User logged in: ${user.name}`, { id: user.id || 'unknown', name: user.name || 'Unknown' });
 
-          if (safeRedirect) {
-            navigate(safeRedirect, { replace: true });
-          } else {
+          if (initialSafeRedirect) {
+            navigate(initialSafeRedirect, { replace: true });
+          } else if (window.location.pathname === '/' || window.location.pathname === '/login' || window.location.pathname === '/admin/login') {
             navigateTo(AppView.ADMIN_DASHBOARD); // Strictly management dashboard
           }
 
@@ -926,6 +926,11 @@ const App: React.FC = () => {
     log.log("App.tsx: handleGoogleLogin triggered");
     setAdminLoginError('');
     setIsLoading(true);
+    // P7-8-M3: Capture ?redirect= BEFORE any auth await so AuthContext's <Navigate> can't consume window.location.search first
+    const initialRedirectParam = new URLSearchParams(window.location.search).get('redirect');
+    const initialSafeRedirect = (initialRedirectParam && /^\/(?!\/|\\)/.test(initialRedirectParam) && !initialRedirectParam.includes('://') && !/[\r\n]/.test(initialRedirectParam) && initialRedirectParam !== '/')
+      ? initialRedirectParam
+      : null;
     try {
       const { loginWithGoogle, getAdminProfile, getStaffProfile, logoutUser } = await import('./src/services/authService');
       const firebaseUser = await loginWithGoogle();
@@ -938,19 +943,14 @@ const App: React.FC = () => {
         const user = admin || staff;
 
         if (user) {
-          // P7-8-M3: Capture safe internal ?redirect= BEFORE setAuthUser triggers route redirects
-          const redirectParam = new URLSearchParams(window.location.search).get('redirect');
-          const safeRedirect = (redirectParam && /^\/(?!\/|\\)/.test(redirectParam) && !redirectParam.includes('://') && !/[\r\n]/.test(redirectParam) && redirectParam !== '/')
-            ? redirectParam
-            : null;
           clearPrivateConfigCaches();
           localStorage.setItem('portalType', 'management');
           setAuthUser(user); // Sync Context immediately
           logSystemAction('LOGIN', 'AUTH', `User logged in via Google: ${user.name}`, { id: user.id || 'unknown', name: user.name || 'Unknown' });
           log.log("App.tsx: Navigating to dashboard...");
-          if (safeRedirect) {
-            navigate(safeRedirect, { replace: true });
-          } else {
+          if (initialSafeRedirect) {
+            navigate(initialSafeRedirect, { replace: true });
+          } else if (window.location.pathname === '/' || window.location.pathname === '/login' || window.location.pathname === '/admin/login') {
             navigateTo(AppView.ADMIN_DASHBOARD);
           }
         } else {

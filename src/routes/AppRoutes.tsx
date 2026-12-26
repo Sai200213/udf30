@@ -152,9 +152,7 @@ const AppRoutes: React.FC<AppRoutesProps> = (props) => {
             if (refParam) {
                 sessionStorage.setItem('referralInviteId', refParam);
                 localStorage.setItem('referralInviteId', refParam);
-                import('../services/employeeService').then(srv => {
-                    srv.incrementReferralClicks(refParam).catch(() => { });
-                });
+                // P7-8-B4: Click counting is handled once inside EmployeeFormPage after invite validation
             }
         } catch (e) { }
     }, []);
