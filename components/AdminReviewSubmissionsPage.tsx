@@ -3022,6 +3022,12 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
               <div className="text-right">
                 <p className="text-xs text-blue-600 font-bold uppercase tracking-widest">Current Workflow Step</p>
                 {(() => {
+                  if (selectedSubmissionForDetails.status === SubmissionStatus.APPROVED) {
+                    return <p className="text-sm font-medium text-green-700">Completed</p>;
+                  }
+                  if (selectedSubmissionForDetails.status === SubmissionStatus.REJECTED) {
+                    return <p className="text-sm font-medium text-red-700">Closed (Rejected)</p>;
+                  }
                   const siteName = String(selectedSubmissionForDetails.data?.['52ae217b-2602-4337-a1cd-a1f9bd36a4b0'] || '');
                   const site = sites?.find(s => s.name === siteName || s.id === siteName);
                   const effectiveLevel = getEffectiveApprovalLevel(selectedSubmissionForDetails.currentLevel, site, config, staffUsers, allRoles);
@@ -3111,6 +3117,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                           setDetailsModalNotice({ type: 'success', message: "Google Form synced successfully!" });
                           setSelectedSubmissionForDetails(prev => prev ? { ...prev, googleFormSyncStatus: 'synced' as any } : null);
                         } else {
+                          setSelectedSubmissionForDetails(prev => prev ? { ...prev, googleFormSyncStatus: 'failed' as any } : null);
                           setDetailsModalNotice({ type: 'error', message: `Sync failed: ${res.error}` });
                         }
                       } catch (e: any) {
@@ -3500,6 +3507,7 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
                               setDetailsModalNotice({ type: 'success', message: "Google Form synced successfully!" });
                               setSelectedSubmissionForDetails(prev => prev ? { ...prev, googleFormSyncStatus: 'synced' as any } : null);
                             } else {
+                              setSelectedSubmissionForDetails(prev => prev ? { ...prev, googleFormSyncStatus: 'failed' as any } : null);
                               setDetailsModalNotice({ type: 'error', message: `Sync failed: ${res.error}` });
                             }
                           } catch (e: any) {

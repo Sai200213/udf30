@@ -1194,8 +1194,13 @@ export const syncSubmissionToGoogleForm = async (submissionId: string): Promise<
     // CLOUD-7: Execute server-side googleapis Sheets / Form sync via Cloud Function
     try {
         log.log(`[FORM_SYNC] Calling syncSubmissionToSheetsServer for ${submissionId}...`);
-        const syncFormFn = httpsCallable<{ submissionId: string }, { success: boolean; status?: string }>(functions, 'syncSubmissionToSheetsServer');
+        const syncFormFn = httpsCallable<{ submissionId: string }, { success: boolean; status?: string; sheetsError?: string }>(functions, 'syncSubmissionToSheetsServer');
         const res = await syncFormFn({ submissionId });
+        if (!res.data?.success) {
+            const errMsg = res.data?.sheetsError || res.data?.status || 'Server sync failed';
+            log.warn(`[FORM_SYNC] Server-side sync returned failure:`, res.data);
+            return { success: false, error: errMsg };
+        }
         log.log(`[FORM_SYNC] ✅ Server-side sync completed:`, res.data);
         return { success: true };
     } catch (serverErr: any) {

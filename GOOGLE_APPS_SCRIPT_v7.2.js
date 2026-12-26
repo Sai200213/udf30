@@ -455,29 +455,30 @@ function submitToForm(fields, email) {
                 .replace(/[\s\-_&()]+/g, '') // Remove spaces, dashes, underscores, ampersands, parentheses, etc.
                 .replace(/and/g, '');        // Remove the word 'and' for 'and' vs '&' mismatch
   }
+
+  // Pre-index items in a single pass to avoid O(fields * items) FormApp getTitle() RPC calls
+  var exactItemMap = Object.create(null);
+  var normItemMap = Object.create(null);
+  for (var idx = 0; idx < items.length; idx++) {
+    var formItem = items[idx];
+    var rawTitle = formItem.getTitle();
+    var exactKey = String(rawTitle || '').trim().toLowerCase();
+    if (exactKey && !exactItemMap[exactKey]) {
+      exactItemMap[exactKey] = formItem;
+    }
+    var normKey = normalizeTitle(rawTitle);
+    if (normKey && !normItemMap[normKey]) {
+      normItemMap[normKey] = formItem;
+    }
+  }
   
   fields.forEach(function(field) {
     if (field.value === undefined || field.value === null || String(field.value).trim() === "") {
       return;
     }
     
-    var item = items.find(function(i) {
-      var itemTitle = i.getTitle();
-      
-      // 1. Strict exact match (case-insensitive & trimmed)
-      if (itemTitle.trim().toLowerCase() === field.title.trim().toLowerCase()) {
-        return true;
-      }
-      
-      // 2. Normalized exact match (ignores spaces, casing, punctuation, and/&)
-      var itemTitleNorm = normalizeTitle(itemTitle);
-      var fieldTitleNorm = normalizeTitle(field.title);
-      if (itemTitleNorm === fieldTitleNorm) {
-        return true;
-      }
-      
-      return false;
-    });
+    var fieldExactKey = String(field.title || '').trim().toLowerCase();
+    var item = exactItemMap[fieldExactKey] || normItemMap[normalizeTitle(field.title)];
     
     if (!item) {
       Logger.log("⚠️ Could not match field: " + field.title);

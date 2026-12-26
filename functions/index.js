@@ -7959,6 +7959,7 @@ exports.approveOnboardingServer = secureOnCall({ timeoutSeconds: 180, memory: '5
         recruitedBy: subData.recruitedBy || null,
         recruitedByName: subData.recruitedByName || null,
         inviteId: subData.inviteId || null,
+        googleFormSyncStatus: subData.googleFormSyncStatus || null,
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
         lastUpdated: new Date().toISOString()
     };
