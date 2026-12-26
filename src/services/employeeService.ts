@@ -122,7 +122,38 @@ export const resolveEmployeeDoc = async (idOrEmployeeId: string): Promise<{ ref:
 
 // --- Draft Submissions ---
 
-export const subscribeToDrafts = (onUpdate: (drafts: DraftSubmission[]) => void, maxDrafts: number = 100) => {
+export const subscribeToDrafts = (onUpdate: (drafts: DraftSubmission[]) => void, maxDrafts: number = 100, siteIds?: string[]) => {
+    // P7-8-B1: Enforce site scoping for branch-scoped staff (sorted client-side to avoid requiring a composite index)
+    if (siteIds !== undefined) {
+        if (siteIds.length === 0) {
+            onUpdate([]);
+            return () => { };
+        }
+        const chunks = chunkArray(siteIds, 30);
+        const chunkResults = new Map<string, DraftSubmission[]>();
+        const unsubs: (() => void)[] = [];
+        chunks.forEach((chunk, idx) => {
+            const key = String(idx);
+            const q = query(collection(db, DRAFTS_COLLECTION), where('siteId', 'in', chunk), limit(maxDrafts));
+            const unsub = onSnapshot(q, (snapshot) => {
+                chunkResults.set(key, snapshot.docs.map(d => ({ id: d.id, ...d.data() }) as DraftSubmission));
+                const merged: DraftSubmission[] = [];
+                const seen = new Set<string>();
+                chunkResults.forEach(list => list.forEach(item => {
+                    if (!seen.has(item.id)) {
+                        seen.add(item.id);
+                        merged.push(item);
+                    }
+                }));
+                merged.sort((a, b) => String((b as any).lastUpdated || '').localeCompare(String((a as any).lastUpdated || '')));
+                onUpdate(merged.slice(0, maxDrafts));
+            }, (error) => {
+                console.warn('[subscribeToDrafts] Snapshot listener warning:', error?.message || error);
+            });
+            unsubs.push(unsub);
+        });
+        return () => { unsubs.forEach(u => u()); };
+    }
     const q = query(collection(db, DRAFTS_COLLECTION), orderBy('lastUpdated', 'desc'), limit(maxDrafts));
     return onSnapshot(q, (snapshot) => {
         const drafts = snapshot.docs.map(doc => ({
@@ -3764,6 +3795,11 @@ export const saveFormDraft = async (data: any, sectionIndex: number, draftId?: s
             ? (sessionStorage.getItem('referralInviteId') || localStorage.getItem('referralInviteId') || null)
             : null);
 
+    // P7-8-B1: Persist top-level siteId so branch-scoped Firestore rules & queries match drafts
+    const resolvedSiteId = (serializableData as any)?.siteId ||
+        (serializableData as any)?.['97240933-e9a0-4763-8886-698965d78c31'] ||
+        null;
+
     const draftPayload: any = {
         data: serializableData,
         sectionIndex,
@@ -3771,7 +3807,8 @@ export const saveFormDraft = async (data: any, sectionIndex: number, draftId?: s
         id,
         ownerUid: user.uid,
         ownerEmail: user.email || null,
-        isGoogleDraft: !user.isAnonymous
+        isGoogleDraft: !user.isAnonymous,
+        siteId: resolvedSiteId
     };
 
     if (referralInviteId) {

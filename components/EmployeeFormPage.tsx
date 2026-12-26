@@ -224,6 +224,9 @@ const isFormEmpty = (data: Record<string, any>, referralInvite?: ReferralInvite 
   return !userEntries.some(([, val]) => hasFilledValue(val));
 };
 
+// P7-8-B4: Module-level in-flight guard prevents duplicate referral click increments from overlapping mounts/effects
+const inFlightInviteClicks = new Set<string>();
+
 const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading, onBackToHome, onFormSubmit, onSaveDraft, onRetrieveDraft, onDiscardDraft, initialDraft }) => {
   const { user } = useAuth();
   const authUser = user;
@@ -268,7 +271,12 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
         }
         const isSingleUseConsumed = invite.isReusable === false && (invite.joined || 0) >= 1;
         const isCalendarExpired = invite.expiresAt ? new Date(invite.expiresAt).getTime() < Date.now() : false;
-        if (invite.status !== 'Active' || isCalendarExpired || isSingleUseConsumed) {
+        if (isSingleUseConsumed) {
+          setInviteError("This single-use referral invitation has already been used.");
+          clearOnboardingSession();
+          return;
+        }
+        if (invite.status !== 'Active' || isCalendarExpired) {
           setInviteError("This referral invitation has expired.");
           clearOnboardingSession();
           return;
@@ -1540,7 +1548,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
             return;
           }
           if (invite.isReusable === false && (invite.joined || 0) >= 1) {
-            setInviteError("This referral invitation has expired.");
+            setInviteError("This single-use referral invitation has already been used.");
             clearOnboardingSession();
             setIsInviteLoading(false);
             return;
@@ -1548,12 +1556,20 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
 
           setReferralInvite(invite);
 
-          // Track click (once per session)
-          const sessionClicked = sessionStorage.getItem(`ref_clicked_${refId}`);
-          if (!sessionClicked) {
-            const { incrementReferralClicks } = await import('../src/services/employeeService');
-            await incrementReferralClicks(refId);
-            sessionStorage.setItem(`ref_clicked_${refId}`, 'true');
+          // P7-8-B4: Track click synchronously BEFORE await so overlapping effects never double-count
+          const clickKey = `ref_clicked_${refId}`;
+          if (!sessionStorage.getItem(clickKey) && !inFlightInviteClicks.has(refId)) {
+            inFlightInviteClicks.add(refId);
+            sessionStorage.setItem(clickKey, 'true');
+            try {
+              const { incrementReferralClicks } = await import('../src/services/employeeService');
+              await incrementReferralClicks(refId);
+            } catch (clickErr) {
+              sessionStorage.removeItem(clickKey);
+              throw clickErr;
+            } finally {
+              inFlightInviteClicks.delete(refId);
+            }
           }
 
           // Prefill values
@@ -1643,6 +1659,8 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
               if (hasActiveOnboardingSession) {
                 if (!invite || invite.status === 'Revoked') {
                   setInviteError("This referral invitation is inactive.");
+                } else if (invite.isReusable === false && (invite.joined || 0) >= 1) {
+                  setInviteError("This single-use referral invitation has already been used.");
                 } else {
                   setInviteError("This referral invitation has expired.");
                 }
@@ -2792,6 +2810,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
   if (inviteError) {
     const isNetwork = inviteError.toLowerCase().includes('network') || inviteError.toLowerCase().includes('connection');
     const isInactive = inviteError.toLowerCase().includes('inactive');
+    const isUsed = inviteError.toLowerCase().includes('already been used');
     return (
       <div className="min-h-screen-safe bg-gray-50 flex items-center justify-center p-4">
         <div className="max-w-md w-full bg-white rounded-2xl shadow-xl p-8 text-center animate-in zoom-in duration-300">
@@ -2799,7 +2818,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
             <XCircle size={48} className="text-amber-500" />
           </div>
           <h2 className="text-3xl font-bold text-gray-900 mb-2">
-            {isNetwork ? "Connection Issue" : (isInactive ? "Invitation Inactive" : "Invitation Expired")}
+            {isNetwork ? "Connection Issue" : (isInactive ? "Invitation Inactive" : (isUsed ? "Invitation Already Used" : "Invitation Expired"))}
           </h2>
           <p className="text-gray-600 mb-6">{inviteError}</p>
           <div className="flex flex-col gap-2.5">

@@ -337,7 +337,7 @@ service cloud.firestore {
     match /draft_submissions/{id} {
       // SEC-05 / #553: Admin access requires submission permissions + site scope; public lookups route via getDraftSubmissionSecure
       allow get: if isSuperAdmin() ||
-        ((canAdminManageEmployees() || hasPermission('DELETE_SUBMISSION') || hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL')) &&
+        ((canAdminManageEmployees() || hasPermission('SUBMISSIONS_VIEW_DRAFTS') || hasPermission('DELETE_SUBMISSION') || hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL')) &&
          (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))))) ||
         (isAuthenticated() && (
           resource.data.get('ownerUid', '') == request.auth.uid || 
@@ -347,7 +347,7 @@ service cloud.firestore {
         ));
       // Listing or browsing drafts is strictly restricted to authorized submission staff (scoped) or the draft owner
       allow list: if isSuperAdmin() ||
-        ((canAdminManageEmployees() || hasPermission('DELETE_SUBMISSION') || hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL')) &&
+        ((canAdminManageEmployees() || hasPermission('SUBMISSIONS_VIEW_DRAFTS') || hasPermission('DELETE_SUBMISSION') || hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL')) &&
          (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', ''))))) ||
         (isAuthenticated() && (
           resource.data.ownerUid == request.auth.uid || 

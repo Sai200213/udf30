@@ -10502,13 +10502,30 @@ exports.getPublicReferralInviteServer = secureOnCall({ timeoutSeconds: 30 }, asy
         return { invite: null };
     }
     const d = snap.data() || {};
+    const isReusable = d.isReusable !== undefined ? Boolean(d.isReusable) : true;
+    const joined = Number(d.joined || 0);
+    const isExpired = Boolean(d.expiresAt && new Date(d.expiresAt).getTime() < Date.now());
+    const isUsed = !isReusable && joined >= 1;
+    const isUsable = d.status === 'Active' && !isExpired && !isUsed;
+    // P7-8-B5: Never expose PII/prefill metadata for revoked, expired, or consumed single-use invites
+    if (!isUsable) {
+        return {
+            invite: {
+                id: snap.id,
+                status: d.status || null,
+                expiresAt: d.expiresAt || null,
+                isReusable,
+                joined
+            }
+        };
+    }
     return {
         invite: {
             id: snap.id,
             status: d.status || null,
             expiresAt: d.expiresAt || null,
-            isReusable: d.isReusable !== undefined ? Boolean(d.isReusable) : true,
-            joined: Number(d.joined || 0),
+            isReusable,
+            joined,
             siteId: d.siteId || '',
             siteName: d.siteName || '',
             designation: d.designation || '',

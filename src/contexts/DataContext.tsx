@@ -301,10 +301,11 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             }, hasResigGlobal ? undefined : staffAssignedSiteIds);
             dynamicUnsubsRef.current.push(unsub);
         } else if (moduleId === 'DRAFTS') {
+            const hasDraftsGlobal = isSuperAdmin || hasPermission(Permission.SUBMISSIONS_VIEW_SCOPE_ALL);
             const unsub = subscribeToDrafts((drafts) => {
                 log.log(`[DataContext] Received ${drafts.length} drafts (on-demand)`);
                 setDrafts(drafts);
-            });
+            }, 100, hasDraftsGlobal ? undefined : staffAssignedSiteIds);
             dynamicUnsubsRef.current.push(unsub);
         }
     }, [user, isSuperAdmin, hasPermission, staffAssignedSiteIds]);

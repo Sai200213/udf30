@@ -337,6 +337,7 @@ const App: React.FC = () => {
     leavePolicy,
     portalConfig,
     allowedSiteIds,
+    staffAssignedSiteIds,
     isRolesLoaded,
     isSitesLoaded,
     isStaffLoaded,
@@ -865,12 +866,21 @@ const App: React.FC = () => {
         const user = admin || staff;
 
         if (user) {
+          // P7-8-M3: Capture safe internal ?redirect= BEFORE setAuthUser triggers route redirects
+          const redirectParam = new URLSearchParams(window.location.search).get('redirect');
+          const safeRedirect = (redirectParam && /^\/(?!\/|\\)/.test(redirectParam) && !redirectParam.includes('://') && !/[\r\n]/.test(redirectParam) && redirectParam !== '/')
+            ? redirectParam
+            : null;
           clearPrivateConfigCaches();
           localStorage.setItem('portalType', 'management');
           setAuthUser(user);
           logSystemAction('LOGIN', 'AUTH', `User logged in: ${user.name}`, { id: user.id || 'unknown', name: user.name || 'Unknown' });
 
-          navigateTo(AppView.ADMIN_DASHBOARD); // Strictly management dashboard
+          if (safeRedirect) {
+            navigate(safeRedirect, { replace: true });
+          } else {
+            navigateTo(AppView.ADMIN_DASHBOARD); // Strictly management dashboard
+          }
 
           setAdminUsername('');
           setAdminPassword('');
@@ -928,12 +938,21 @@ const App: React.FC = () => {
         const user = admin || staff;
 
         if (user) {
+          // P7-8-M3: Capture safe internal ?redirect= BEFORE setAuthUser triggers route redirects
+          const redirectParam = new URLSearchParams(window.location.search).get('redirect');
+          const safeRedirect = (redirectParam && /^\/(?!\/|\\)/.test(redirectParam) && !redirectParam.includes('://') && !/[\r\n]/.test(redirectParam) && redirectParam !== '/')
+            ? redirectParam
+            : null;
           clearPrivateConfigCaches();
           localStorage.setItem('portalType', 'management');
           setAuthUser(user); // Sync Context immediately
           logSystemAction('LOGIN', 'AUTH', `User logged in via Google: ${user.name}`, { id: user.id || 'unknown', name: user.name || 'Unknown' });
           log.log("App.tsx: Navigating to dashboard...");
-          navigateTo(AppView.ADMIN_DASHBOARD);
+          if (safeRedirect) {
+            navigate(safeRedirect, { replace: true });
+          } else {
+            navigateTo(AppView.ADMIN_DASHBOARD);
+          }
         } else {
           // STRICT ISOLATION: Check if they are an Employee trying to access Admin
           const { getEmployeeProfile } = await import('./src/services/authService');
@@ -1223,7 +1242,26 @@ const App: React.FC = () => {
   const subscribedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const currentKey = authUser ? `${authUser.type}:${authUser.id}` : null;
+    const adminRole = authUser?.type === UserType.ADMIN
+      ? roles.find(r => r.id === (authUser as any).roleId)
+      : undefined;
+    const subOverride = authUser?.type === UserType.ADMIN
+      ? (authUser as any).permissionOverrides?.[Permission.SUBMISSIONS_VIEW_SCOPE_ALL]
+      : undefined;
+    const hasSubScopeAll = Boolean(
+      authUser?.type === UserType.ADMIN && (
+        isSuperAdmin ||
+        (adminRole?.isDisabled !== true && (
+          subOverride !== undefined
+            ? Boolean(subOverride)
+            : Boolean(adminRole?.permissions?.includes(Permission.SUBMISSIONS_VIEW_SCOPE_ALL))
+        ))
+      )
+    );
+    const scopeKey = authUser?.type === UserType.ADMIN
+      ? (hasSubScopeAll ? 'ALL' : staffAssignedSiteIds.join(','))
+      : '';
+    const currentKey = authUser ? `${authUser.type}:${authUser.id}:${scopeKey}` : null;
     if (!authUser || (subscribedKeyRef.current && subscribedKeyRef.current !== currentKey)) {
       hasSubmissionsSubscribedRef.current = false;
       subscribedKeyRef.current = null;
@@ -1241,6 +1279,7 @@ const App: React.FC = () => {
 
       if (shouldSubscribe && !hasSubmissionsSubscribedRef.current) {
         hasSubmissionsSubscribedRef.current = true;
+        // P7-8-B1 / B2: Scope submissions listener strictly to SUBMISSIONS_VIEW_SCOPE_ALL or staffAssignedSiteIds
         submissionsUnsubRef.current = subscribeToSubmissions((data) => {
           const mapped = data.map(d => ({
             ...d,
@@ -1248,13 +1287,13 @@ const App: React.FC = () => {
             submissionDate: typeof d.timestamp === 'object' ? new Date().toISOString() : d.timestamp,
           } as unknown as SubmittedFormData));
           setSubmittedForms(mapped);
-        });
+        }, undefined, hasSubScopeAll ? undefined : staffAssignedSiteIds);
       }
     } else if (authUser.type !== UserType.EMPLOYEE) {
       // Employee submissions are subscribed once inside DataContext to avoid duplicate listeners (UDF-AUD-61)
       setSubmittedForms([]);
     }
-  }, [authUser, setSubmittedForms, currentView]);
+  }, [authUser, setSubmittedForms, currentView, isSuperAdmin, roles, staffAssignedSiteIds]);
 
   useEffect(() => {
     return () => {

@@ -16,7 +16,28 @@ type VacancyTab = 'active' | 'all_sites';
 type SiteStatusFilter = 'Active' | 'Inactive' | 'All';
 
 const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isSuperAdmin = false }) => {
-    const { sites, allowedSiteIds, user, sections, portalConfig } = useData();
+    const { sites, allowedSiteIds, user, sections, portalConfig, staffUsers } = useData();
+
+    // P7-8-M1: Fall back to active assigned staff phone number when site.contactNumber is empty (kept private inside admin & copied onto public vacancies on save)
+    const getEffectiveContact = useCallback((site?: Site): { phone: string; fromStaffName?: string } => {
+        if (!site) return { phone: '' };
+        const explicit = (site.contactNumber || '').trim();
+        if (explicit) return { phone: explicit };
+        const activeStaff = (staffUsers || []).filter(s => !s.isDisabled && (s.phoneNumber || '').trim());
+        if (site.supervisorId) {
+            const direct = activeStaff.find(s => s.id === site.supervisorId);
+            if (direct) return { phone: direct.phoneNumber!.trim(), fromStaffName: direct.name };
+        }
+        if (site.supervisorIds?.length) {
+            for (const id of site.supervisorIds) {
+                const sup = activeStaff.find(u => u.id === id);
+                if (sup) return { phone: sup.phoneNumber!.trim(), fromStaffName: sup.name };
+            }
+        }
+        const byManaged = activeStaff.find(s => s.sitesManaged?.includes(site.id));
+        if (byManaged) return { phone: byManaged.phoneNumber!.trim(), fromStaffName: byManaged.name };
+        return { phone: '' };
+    }, [staffUsers]);
     const [activeTab, setActiveTab] = useState<VacancyTab>('active');
     const [selectedSiteId, setSelectedSiteId] = useState<string | null>(null);
     const [siteVacancies, setSiteVacancies] = useState<Vacancy[]>([]);
@@ -269,7 +290,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                 // Inherit authoritative contact & location info managed in Site Management
                 location: site.address || site.location || '',
                 googleMapsLink: site.googleMapsLink || '',
-                contactNumber: site.contactNumber || ''
+                contactNumber: getEffectiveContact(site).phone || ''
             } as any;
 
             const adminUid = (user as any)?.uid || user?.id || 'admin';
@@ -391,7 +412,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                             <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
                                 <span className="font-semibold text-slate-800">{chosenSite.name}</span>
                                 <span className="flex items-center gap-1">
-                                    <Phone size={12} /> {chosenSite.contactNumber || 'No contact set in Site Management'}
+                                    <Phone size={12} /> {(() => { const c = getEffectiveContact(chosenSite); return c.phone ? (c.fromStaffName ? `${c.phone} (from ${c.fromStaffName})` : c.phone) : 'No contact set in Site Management'; })()}
                                 </span>
                                 <span className="flex items-center gap-1">
                                     <MapPin size={12} /> {chosenSite.googleMapsLink ? 'Map link linked' : 'No map link set'}
@@ -714,7 +735,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                                                 </span>
                                             </div>
                                             <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-gray-100">
-                                                <span className="text-gray-500">{site.contactNumber || '—'} {site.googleMapsLink ? '• Map linked' : ''}</span>
+                                                <span className="text-gray-500">{getEffectiveContact(site).phone || '—'} {site.googleMapsLink ? '• Map linked' : ''}</span>
                                                 <div className="flex items-center gap-2">
                                                     {totalOpenings > 0 ? (
                                                         <span className="inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold bg-green-100 text-green-800">{totalOpenings} Open</span>
@@ -766,7 +787,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                                                     </td>
                                                     <td className="px-4 py-3.5 text-xs text-gray-500 whitespace-nowrap">
                                                         <div className="flex flex-col gap-0.5">
-                                                            <span>{site.contactNumber || '—'}</span>
+                                                            <span>{getEffectiveContact(site).phone || '—'}</span>
                                                             {site.googleMapsLink ? (
                                                                 <span className="text-blue-600 font-medium">Map linked</span>
                                                             ) : (
@@ -862,7 +883,7 @@ const AdminVacancyManager: React.FC<AdminVacancyManagerProps> = ({ userRole, isS
                         <label className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Public Hiring Contact</label>
                         <p className="text-gray-800 text-sm flex items-center">
                             <Phone size={14} className="mr-2 text-gray-400" />
-                            {activeSite?.contactNumber || 'No contact set'}
+                            {(() => { const c = getEffectiveContact(activeSite); return c.phone ? (c.fromStaffName ? `${c.phone} (from ${c.fromStaffName})` : c.phone) : 'No contact set'; })()}
                         </p>
                     </div>
                 </div>
