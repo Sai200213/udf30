@@ -10189,6 +10189,13 @@ exports.permanentDeleteEmployeeServer = secureOnCall({ timeoutSeconds: 300, memo
             for (const id of idList) {
                 const qSnap = await db.collection(target.name).where(target.field, '==', id).get();
                 if (!qSnap.empty) {
+                    const refs = qSnap.docs.map(docSnap => docSnap.ref);
+                    totalDeleted += await commitDeletesInChunks(refs, `${target.name}.${target.field}`);
+                }
+            }
+        }
+    }
+
     // 2. Delete Primary Records & any legacy universal recycle_bin copies (UDF-AUD-38)
     const primaryRefs = [];
     for (const id of idList) {
