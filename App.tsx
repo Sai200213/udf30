@@ -2686,10 +2686,17 @@ const App: React.FC = () => {
     onLoginSuccess: async (emp: any) => {
       // Capture ?redirect= BEFORE setAuthUser triggers AppRoutes <Navigate> and replaces window.location.search
       const redirectParam = new URLSearchParams(window.location.search).get('redirect');
-      // Strictly prevent Open Redirect: must start with single '/', never '//' or '/\\', no protocol/scheme or CRLF
-      const safeRedirect = (redirectParam && /^\/(?!\/|\\)/.test(redirectParam) && !redirectParam.includes('://') && !/[\r\n]/.test(redirectParam))
-        ? redirectParam
-        : '/dashboard';
+      // Strictly prevent Open Redirect & CRLF injection (raw or percent-encoded)
+      let safeRedirect = '/dashboard';
+      if (redirectParam && !/[\r\n\x00-\x1f\x7f\\]/.test(redirectParam) && !/%(0[0-9a-f]|1[0-9a-f]|7f|5c)/i.test(redirectParam)) {
+        try {
+          const decodedRedirect = decodeURIComponent(redirectParam);
+          if (!/[\r\n\x00-\x1f\x7f\\]/.test(decodedRedirect) && redirectParam.startsWith('/') && !redirectParam.startsWith('//') && !decodedRedirect.startsWith('//') && !redirectParam.includes('://') && !decodedRedirect.includes('://')) {
+            const parsed = new URL(redirectParam, window.location.origin);
+            if (parsed.origin === window.location.origin) safeRedirect = redirectParam;
+          }
+        } catch {}
+      }
       const name = emp.applicantName || emp.name || getApplicantName(emp.data, emp.originalFormSections) || emp.employeeId;
       const employeeUser = {
         type: UserType.EMPLOYEE,

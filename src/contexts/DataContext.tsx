@@ -411,29 +411,31 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return staffAssignedSiteIds;
     }, [user, isSuperAdmin, userRoleObj, hasPermission, staffAssignedSiteIds]);
 
+    const isEmployeeSession = (user as any)?.type === UserType.EMPLOYEE;
+
     const scopedLeaveRequests = useMemo(() => {
-        if (isSuperAdmin || hasPermission(Permission.LEAVES_VIEW_SCOPE_ALL)) return leaveRequests;
+        if (isEmployeeSession || isSuperAdmin || hasPermission(Permission.LEAVES_VIEW_SCOPE_ALL)) return leaveRequests;
         if (staffAssignedSiteIds.length === 0) return [];
         return leaveRequests.filter(r => staffAssignedSiteIds.includes(r.siteId || ''));
-    }, [leaveRequests, staffAssignedSiteIds, isSuperAdmin, hasPermission]);
+    }, [leaveRequests, staffAssignedSiteIds, isEmployeeSession, isSuperAdmin, hasPermission]);
 
     const scopedAccountUpdateRequests = useMemo(() => {
-        if (isSuperAdmin || hasPermission(Permission.ACCOUNT_UPDATES_VIEW_SCOPE_ALL)) return accountUpdateRequests;
+        if (isEmployeeSession || isSuperAdmin || hasPermission(Permission.ACCOUNT_UPDATES_VIEW_SCOPE_ALL)) return accountUpdateRequests;
         if (staffAssignedSiteIds.length === 0) return [];
         return accountUpdateRequests.filter(r => staffAssignedSiteIds.includes(r.siteId || ''));
-    }, [accountUpdateRequests, staffAssignedSiteIds, isSuperAdmin, hasPermission]);
+    }, [accountUpdateRequests, staffAssignedSiteIds, isEmployeeSession, isSuperAdmin, hasPermission]);
 
     const scopedResignationRequests = useMemo(() => {
-        if (isSuperAdmin || hasPermission(Permission.RESIGNATIONS_VIEW_SCOPE_ALL)) return resignationRequests;
+        if (isEmployeeSession || isSuperAdmin || hasPermission(Permission.RESIGNATIONS_VIEW_SCOPE_ALL)) return resignationRequests;
         if (staffAssignedSiteIds.length === 0) return [];
         return resignationRequests.filter(r => staffAssignedSiteIds.includes(r.siteId || ''));
-    }, [resignationRequests, staffAssignedSiteIds, isSuperAdmin, hasPermission]);
+    }, [resignationRequests, staffAssignedSiteIds, isEmployeeSession, isSuperAdmin, hasPermission]);
 
     const scopedDisciplinaryActions = useMemo(() => {
-        if (isSuperAdmin || hasPermission(Permission.DISCIPLINE_VIEW_SCOPE_ALL)) return disciplinaryActions;
+        if (isEmployeeSession || isSuperAdmin || hasPermission(Permission.DISCIPLINE_VIEW_SCOPE_ALL)) return disciplinaryActions;
         if (staffAssignedSiteIds.length === 0) return [];
         return disciplinaryActions.filter(r => staffAssignedSiteIds.includes(r.siteId || ''));
-    }, [disciplinaryActions, staffAssignedSiteIds, isSuperAdmin, hasPermission]);
+    }, [disciplinaryActions, staffAssignedSiteIds, isEmployeeSession, isSuperAdmin, hasPermission]);
 
     const scopedDrafts = useMemo(() => {
         if (isSuperAdmin || hasPermission(Permission.SUBMISSIONS_VIEW_SCOPE_ALL)) return drafts;

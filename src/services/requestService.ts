@@ -277,7 +277,6 @@ const subscribeToMyCollection = <T extends { id: string }>(
     ids.forEach(id => listeners.push({ field: 'employeeId', value: id }));
     if (extraField) {
         if (currentUid) listeners.push({ field: extraField, value: currentUid });
-        ids.forEach(id => listeners.push({ field: extraField, value: id }));
     }
     if (listeners.length === 0) {
         callback([]);
