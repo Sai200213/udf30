@@ -115,7 +115,7 @@ interface AppRoutesProps {
     handleLogout: () => void;
 
     // Landing
-    handleRetrieveDraft: (id: string, silent?: boolean) => Promise<boolean>;
+    handleRetrieveDraft: (id: string, silent?: boolean, verification?: { verificationPhoneLast4?: string; verificationDob?: string }) => Promise<boolean | { requiresVerification: true; maskedPhone?: string | null; hasPhone?: boolean; hasDob?: boolean }>;
     handleDiscardDraft: (id: string) => Promise<boolean>;
     setActiveDraft: (draft: { id: string; data: any; sectionIndex: number } | null) => void;
 

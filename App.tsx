@@ -1941,7 +1941,25 @@ const App: React.FC = () => {
       const { id, name, context } = deletionSummary;
       const targetId = context?.employeeId || context?.docId || id;
 
-      await permanentDeleteEmployee(targetId, name, deep);
+      try {
+        await permanentDeleteEmployee(targetId, name, deep);
+      } catch (delErr: any) {
+        const needsReauth =
+          delErr?.code === 'functions/failed-precondition' ||
+          /recent re-authentication/i.test(delErr?.message || '');
+        if (!deep && needsReauth) {
+          const { auth } = await import('./src/firebase/config');
+          const hasGoogleProvider = Boolean(auth.currentUser?.providerData?.some(p => p.providerId === 'google.com'));
+          if (!hasGoogleProvider) {
+            throw new Error('Recent sign-in (within 5 minutes) is required to permanently delete an active employee. Please sign out, sign back in, and try again.');
+          }
+          const authorized = await requireGoogleReauth();
+          if (!authorized) return;
+          await permanentDeleteEmployee(targetId, name, deep);
+        } else {
+          throw delErr;
+        }
+      }
 
       const idsToRemove = new Set(context?.allIds || [id]);
       if (context?.submissionId) idsToRemove.add(context.submissionId);
@@ -2144,9 +2162,16 @@ const App: React.FC = () => {
     try {
       const targetId = existingDraftId || activeDraft?.id;
       const invId = (data as any)?.__referralInviteId || activeDraft?.inviteId || (typeof window !== 'undefined' ? (sessionStorage.getItem('referralInviteId') || localStorage.getItem('referralInviteId') || null) : null);
-      const draftPayload = (invId && data && !data.__referralInviteId)
-        ? { ...data, __referralInviteId: invId }
-        : data;
+      const rawSite = (data as any)?.siteId || (data as any)?.['52ae217b-2602-4337-a1cd-a1f9bd36a4b0'] || null;
+      const matchedSite = rawSite
+        ? (sites || []).find(s => s.id === rawSite || s.name?.trim().toLowerCase() === String(rawSite).trim().toLowerCase())
+        : null;
+      const canonicalSiteId = matchedSite ? matchedSite.id : (rawSite || null);
+      const draftPayload = data ? {
+        ...data,
+        ...(invId && !data.__referralInviteId ? { __referralInviteId: invId } : {}),
+        ...(canonicalSiteId ? { siteId: canonicalSiteId } : {})
+      } : data;
       const draftId = await saveFormDraft(draftPayload, sectionIndex, targetId);
       // Do not call setActiveDraft here — echoing the saved snapshot back down triggers
       // an initialDraft update in EmployeeFormPage that can overwrite live user input or jump tabs.
@@ -2159,11 +2184,23 @@ const App: React.FC = () => {
       alert(`Save Draft Failed: ${err.message}`);
       throw err;
     }
-  }, [activeDraft, checkWritesBlock]);
+  }, [activeDraft, checkWritesBlock, sites]);
 
-  const handleRetrieveDraft = useCallback(async (draftId: string, silent: boolean = true) => {
+  const handleRetrieveDraft = useCallback(async (
+    draftId: string,
+    silent: boolean = true,
+    verification?: { verificationPhoneLast4?: string; verificationDob?: string }
+  ): Promise<boolean | { requiresVerification: true; maskedPhone?: string | null; hasPhone?: boolean; hasDob?: boolean }> => {
     try {
-      const draft = await getFormDraft(draftId);
+      const draft = await getFormDraft(draftId, verification);
+      if (draft && (draft as any).requiresVerification) {
+        return {
+          requiresVerification: true,
+          maskedPhone: (draft as any).maskedPhone || null,
+          hasPhone: Boolean((draft as any).hasPhone),
+          hasDob: Boolean((draft as any).hasDob)
+        };
+      }
       if (draft) {
         const invId = draft.inviteId || (draft.data as any)?.__referralInviteId || null;
         if (invId && typeof window !== 'undefined') {
@@ -2188,7 +2225,7 @@ const App: React.FC = () => {
       if (!silent) {
         alert(`Retrieve Failed: ${err.message}`);
       }
-      return false;
+      throw err;
     }
   }, [navigateTo]);
 

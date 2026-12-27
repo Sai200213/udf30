@@ -166,7 +166,10 @@ export const subscribeToDrafts = (onUpdate: (drafts: DraftSubmission[]) => void,
     });
 };
 
-export const getFormDraft = async (draftId: string) => {
+export const getFormDraft = async (
+    draftId: string,
+    verification?: { verificationPhoneLast4?: string; verificationDob?: string }
+) => {
     const cleanId = (draftId || '').trim();
     if (!cleanId) return null;
 
@@ -179,14 +182,39 @@ export const getFormDraft = async (draftId: string) => {
 
     // SEC-05: Rate-limited Cloud Function retrieval with 24-hour IP ban on brute force guessing
     try {
-        const getDraftFn = httpsCallable<{ draftId: string }, { id: string; data: any }>(functions, 'getDraftSubmissionSecure');
-        const res = await getDraftFn({ draftId: cleanId });
+        const getDraftFn = httpsCallable<
+            { draftId: string; verificationPhoneLast4?: string; verificationDob?: string },
+            { id?: string; data?: any; requiresVerification?: boolean; maskedPhone?: string | null; hasPhone?: boolean; hasDob?: boolean }
+        >(functions, 'getDraftSubmissionSecure');
+        const res = await getDraftFn({
+            draftId: cleanId,
+            ...(verification?.verificationPhoneLast4 ? { verificationPhoneLast4: verification.verificationPhoneLast4 } : {}),
+            ...(verification?.verificationDob ? { verificationDob: verification.verificationDob } : {})
+        });
+        if (res.data?.requiresVerification) {
+            return {
+                requiresVerification: true as const,
+                maskedPhone: res.data.maskedPhone || null,
+                hasPhone: Boolean(res.data.hasPhone),
+                hasDob: Boolean(res.data.hasDob)
+            };
+        }
         if (res.data && res.data.data) {
             return { id: res.data.id, ...res.data.data };
         }
     } catch (fnErr: any) {
-        if (fnErr?.message?.includes('blocked for') || fnErr?.code === 'resource-exhausted') {
+        if (
+            fnErr?.message?.includes('blocked for') ||
+            fnErr?.code === 'resource-exhausted' ||
+            fnErr?.code === 'functions/resource-exhausted'
+        ) {
             throw new Error(fnErr.message || 'Access blocked for 24 hours due to too many failed attempts.');
+        }
+        if (
+            fnErr?.code === 'permission-denied' ||
+            fnErr?.code === 'functions/permission-denied'
+        ) {
+            throw new Error(fnErr.message || 'Verification failed or this draft belongs to another account.');
         }
         console.warn('[getFormDraft] Secure function lookup fallback:', fnErr?.message);
     }
@@ -1008,22 +1036,10 @@ export const submitEmployeeForm = async (
         const referralInviteId = (formData as any)?.__referralInviteId ||
             (formData as any)?.referralInviteId ||
             (typeof window !== 'undefined' ? (sessionStorage.getItem('referralInviteId') || localStorage.getItem('referralInviteId') || null) : null);
-        let recruitedBy = null;
-        let recruitedByName = null;
-
-        if (referralInviteId) {
-            try {
-                const inviteRef = doc(db, 'referral_invites', referralInviteId);
-                const inviteSnap = await getDoc(inviteRef);
-                if (inviteSnap.exists()) {
-                    const inviteData = inviteSnap.data();
-                    recruitedBy = inviteData.createdBy || null;
-                    recruitedByName = inviteData.createdByName || null;
-                }
-            } catch (e) {
-                console.error("Error fetching referral details for submission:", e);
-            }
-        }
+        // Server-side onSubmissionCreated & approveOnboardingServer backfill recruitedBy/recruitedByName from referral_invites
+        // (applicants cannot read referral_invites directly under firestore.rules).
+        const recruitedBy = null;
+        const recruitedByName = null;
 
         // 0.6 DUPLICATE APPLICANT & EX-EMPLOYEE REHIRE CHECK
         const aadhaarNumber = getApplicantAadhaar(formData, originalFormSections);
@@ -3795,21 +3811,40 @@ export const saveFormDraft = async (data: any, sectionIndex: number, draftId?: s
             ? (sessionStorage.getItem('referralInviteId') || localStorage.getItem('referralInviteId') || null)
             : null);
 
-    // P7-8-B1: Persist top-level siteId so branch-scoped Firestore rules & queries match drafts
+    // P7-8-B1: Persist top-level siteId using canonical Unit/Facility field UUID (52ae217b-...)
     const resolvedSiteId = (serializableData as any)?.siteId ||
-        (serializableData as any)?.['97240933-e9a0-4763-8886-698965d78c31'] ||
+        (serializableData as any)?.['52ae217b-2602-4337-a1cd-a1f9bd36a4b0'] ||
         null;
+
+    // Preserve immutable ownerUid/ownerEmail/isGoogleDraft when auto-saving a cross-device resumed Guest draft
+    // (firestore.rules rejects updates that change ownerUid on existing drafts).
+    let preserveExistingOwner = false;
+    if (draftId) {
+        try {
+            const existingSnap = await getDoc(draftRef);
+            if (existingSnap.exists()) {
+                const existing = existingSnap.data() || {};
+                if (existing.isGoogleDraft === false && existing.ownerUid && existing.ownerUid !== user.uid) {
+                    preserveExistingOwner = true;
+                }
+            }
+        } catch {
+            // Fall through and let Firestore enforce rules if unreadable
+        }
+    }
 
     const draftPayload: any = {
         data: serializableData,
         sectionIndex,
         lastUpdated: new Date().toISOString(),
         id,
-        ownerUid: user.uid,
-        ownerEmail: user.email || null,
-        isGoogleDraft: !user.isAnonymous,
         siteId: resolvedSiteId
     };
+    if (!preserveExistingOwner) {
+        draftPayload.ownerUid = user.uid;
+        draftPayload.ownerEmail = user.email || null;
+        draftPayload.isGoogleDraft = !user.isAnonymous;
+    }
 
     if (referralInviteId) {
         draftPayload.inviteId = referralInviteId;
@@ -4067,32 +4102,30 @@ export const getSiteHeadcounts = async (sites: Site[], _formSections?: FormSecti
     if (!sites || sites.length === 0) return {};
 
     const counts: Record<string, number> = {};
+    const siteIds = Array.from(new Set(sites.map(s => s?.id).filter(Boolean)));
+    if (siteIds.length === 0) return counts;
 
-    const promises = sites.map(async (site) => {
-        try {
-            // Strictly query by site.id (prevents cross-site name collisions & Firestore rules 403 on site-scoped staff)
-            const qById = query(
-                collection(db, EMPLOYEES_COLLECTION),
-                where("isActive", "==", true),
-                where("currentSiteId", "==", site.id)
-            );
-            const snapById = await getCountFromServer(qById);
-            const count = snapById.data().count;
-
+    try {
+        const fn = httpsCallable<{ siteIds: string[] }, { counts?: Record<string, number> }>(functions, 'getSiteHeadcountsServer');
+        const res = await fn({ siteIds });
+        const serverCounts = res.data?.counts || {};
+        for (const site of sites) {
+            const count = Number(serverCounts[site.id] ?? 0);
             counts[site.id] = count;
             if (counts[site.name] === undefined) {
                 counts[site.name] = count;
             }
-        } catch (err) {
-            log.log("[getSiteHeadcounts] Headcount query failed/restricted for site:", site.id, err);
+        }
+    } catch (err) {
+        console.warn("[getSiteHeadcounts] Server headcount lookup failed:", err);
+        for (const site of sites) {
             counts[site.id] = 0;
             if (counts[site.name] === undefined) {
                 counts[site.name] = 0;
             }
         }
-    });
+    }
 
-    await Promise.all(promises);
     return counts;
 };
 

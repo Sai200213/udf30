@@ -107,7 +107,7 @@ interface EmployeeFormPageProps {
   onBackToHome: () => void;
   onFormSubmit: (formData: Record<string, any>, formSections: FormSection[], linkedUid?: string, onProgress?: (fieldId: string, status: 'loading' | 'done' | 'error', percent?: number) => void, legacyImportId?: string) => Promise<{ success: boolean; id?: string; error?: string }>;
   onSaveDraft: (data: any, sectionIndex: number, draftId?: string) => Promise<string>;
-  onRetrieveDraft: (draftId: string) => Promise<boolean>;
+  onRetrieveDraft: (draftId: string, silent?: boolean, verification?: { verificationPhoneLast4?: string; verificationDob?: string }) => Promise<boolean | { requiresVerification: true; maskedPhone?: string | null; hasPhone?: boolean; hasDob?: boolean }>;
   onDiscardDraft?: (draftId: string) => Promise<boolean>;
   initialDraft?: { id: string; data: any; sectionIndex: number; inviteId?: string | null } | null;
 }
@@ -339,6 +339,9 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
   // Retrieve Draft State
   const [showRetrieveModal, setShowRetrieveModal] = useState(false);
   const [retrieveCode, setRetrieveCode] = useState('');
+  const [verifyChallenge, setVerifyChallenge] = useState<{ maskedPhone?: string | null; hasPhone?: boolean; hasDob?: boolean } | null>(null);
+  const [verifyPhoneLast4, setVerifyPhoneLast4] = useState('');
+  const [verifyDob, setVerifyDob] = useState('');
   const [isRetrieving, setIsRetrieving] = useState(false);
   const [retrieveError, setRetrieveError] = useState<string | null>(null);
   const retrieveInputRef = useRef<HTMLInputElement>(null);
@@ -1394,7 +1397,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
         if (claimData.submissionId) {
           onRetrieveDraft(claimData.submissionId)
             .then((success) => {
-              if (success) setHasSelectedAuth(true);
+              if (success === true) setHasSelectedAuth(true);
             })
             .catch((err) => {
               console.error("Failed to retrieve legacy draft:", err);
@@ -2546,10 +2549,31 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
     setRetrieveError(null);
 
     try {
-      const success = await onRetrieveDraft(code);
-      if (success) {
+      const verification = verifyChallenge
+        ? {
+            ...(verifyPhoneLast4.replace(/\D/g, '').length === 4 ? { verificationPhoneLast4: verifyPhoneLast4.replace(/\D/g, '').slice(-4) } : {}),
+            ...(verifyDob ? { verificationDob: verifyDob } : {})
+          }
+        : undefined;
+      if (verifyChallenge && !verification?.verificationPhoneLast4 && !verification?.verificationDob) {
+        setRetrieveError('Please enter the last 4 digits of your phone number or your Date of Birth.');
+        setIsRetrieving(false);
+        return;
+      }
+      const result = await onRetrieveDraft(code, true, verification);
+      if (result && typeof result === 'object' && result.requiresVerification) {
+        setVerifyChallenge({
+          maskedPhone: result.maskedPhone || null,
+          hasPhone: Boolean(result.hasPhone),
+          hasDob: Boolean(result.hasDob)
+        });
+        setRetrieveError(null);
+      } else if (result === true) {
         setShowRetrieveModal(false);
         setRetrieveCode('');
+        setVerifyChallenge(null);
+        setVerifyPhoneLast4('');
+        setVerifyDob('');
       } else {
         setRetrieveError('No draft found with this code. Please check and try again.');
       }
@@ -2568,9 +2592,13 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
           <div className="w-14 h-14 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto mb-4">
             <Download size={28} />
           </div>
-          <h3 className="text-lg font-bold text-gray-900 text-center mb-1">Retrieve Saved Draft</h3>
+          <h3 className="text-lg font-bold text-gray-900 text-center mb-1">
+            {verifyChallenge ? 'Verify Your Draft' : 'Retrieve Saved Draft'}
+          </h3>
           <p className="text-sm text-gray-500 text-center mb-5">
-            Enter the recovery code you received when saving your progress.
+            {verifyChallenge
+              ? 'Because you are resuming on a different device/browser, confirm either the last 4 digits of your phone number or your Date of Birth.'
+              : 'Enter the recovery code you received when saving your progress.'}
           </p>
 
           {retrieveError && (
@@ -2585,13 +2613,58 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
               ref={retrieveInputRef}
               type="text"
               value={retrieveCode}
-              onChange={(e) => setRetrieveCode(e.target.value.toUpperCase())}
+              onChange={(e) => {
+                setRetrieveCode(e.target.value.toUpperCase());
+                setVerifyChallenge(null);
+                setVerifyPhoneLast4('');
+                setVerifyDob('');
+                setRetrieveError(null);
+              }}
               onKeyDown={(e) => e.key === 'Enter' && handleRetrieveDraft()}
               placeholder="e.g. UDF-202609-XXXX"
               className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl text-lg font-mono tracking-widest text-center focus:outline-none focus:border-green-500 focus:ring-3 focus:ring-green-100 transition-all font-mono uppercase"
               autoComplete="off"
             />
           </div>
+
+          {verifyChallenge && (
+            <div className="mb-5 space-y-3">
+              {verifyChallenge.hasPhone && (
+                <div>
+                  <label className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-1 block">
+                    Phone Last 4 Digits {verifyChallenge.maskedPhone ? `(${verifyChallenge.maskedPhone.replace(/\d{4}$/, '••••')})` : ''}
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={4}
+                    value={verifyPhoneLast4}
+                    onChange={(e) => setVerifyPhoneLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    onKeyDown={(e) => e.key === 'Enter' && handleRetrieveDraft()}
+                    placeholder="e.g. 9956"
+                    className="w-full px-4 py-2.5 border-2 border-gray-200 rounded-xl text-base font-mono tracking-widest text-center focus:outline-none focus:border-green-500"
+                    autoComplete="off"
+                  />
+                </div>
+              )}
+              {verifyChallenge.hasPhone && verifyChallenge.hasDob && (
+                <p className="text-[11px] text-center text-gray-400 font-semibold uppercase">OR</p>
+              )}
+              {verifyChallenge.hasDob && (
+                <div>
+                  <label className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-1 block">
+                    Date of Birth
+                  </label>
+                  <input
+                    type="date"
+                    value={verifyDob}
+                    onChange={(e) => setVerifyDob(e.target.value)}
+                    className="w-full px-4 py-2.5 border-2 border-gray-200 rounded-xl text-sm focus:outline-none focus:border-green-500"
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex gap-3">
             <Button
@@ -2603,6 +2676,8 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
             >
               {isRetrieving ? (
                 <><Loader2 size={16} className="animate-spin mr-2" /> Loading...</>
+              ) : verifyChallenge ? (
+                'Verify & Load Draft'
               ) : (
                 '📥 Load Draft'
               )}
@@ -2610,7 +2685,13 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => setShowRetrieveModal(false)}
+              onClick={() => {
+                setShowRetrieveModal(false);
+                setVerifyChallenge(null);
+                setVerifyPhoneLast4('');
+                setVerifyDob('');
+                setRetrieveError(null);
+              }}
               className="px-6 text-gray-500 hover:text-gray-700 border-gray-200 rounded-xl"
             >
               Cancel

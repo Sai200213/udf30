@@ -7043,6 +7043,20 @@ exports.onSubmissionCreated = onDocumentCreated({
             timestamp: admin.firestore.FieldValue.serverTimestamp()
         });
 
+        // 5b. Server-side recruiter attribution backfill (applicants cannot read referral_invites directly)
+        if (data.inviteId && (!data.recruitedBy || !data.recruitedByName)) {
+            try {
+                const invSnap = await db.collection('referral_invites').doc(data.inviteId).get();
+                if (invSnap.exists) {
+                    const invData = invSnap.data() || {};
+                    if (!data.recruitedBy && invData.createdBy) updates.recruitedBy = invData.createdBy;
+                    if (!data.recruitedByName && invData.createdByName) updates.recruitedByName = invData.createdByName;
+                }
+            } catch (invErr) {
+                console.warn(`[TRIGGER: onSubmissionCreated] Invite recruiter backfill warning for ${submissionId}:`, invErr.message);
+            }
+        }
+
         if (Object.keys(updates).length > 0) {
             await snap.ref.update(updates);
         }
@@ -8009,7 +8023,8 @@ exports.approveOnboardingServer = secureOnCall({ timeoutSeconds: 180, memory: '5
     const prevDoc = (subData.duplicateCheck?.matchType === 'EX_EMPLOYEE_REHIRE' && subData.duplicateCheck.matchedId)
         ? await resolveEmployeeDocAdmin(db, subData.duplicateCheck.matchedId)
         : null;
-    const inviteRef = (subData.inviteId && !subData.referralJoinedRecorded)
+    const needsRecruiterBackfill = !customRecruiter && (!subData.recruitedBy || !subData.recruitedByName);
+    const inviteRef = (subData.inviteId && (!subData.referralJoinedRecorded || needsRecruiterBackfill))
         ? db.collection('referral_invites').doc(subData.inviteId)
         : null;
 
@@ -8096,12 +8111,20 @@ exports.approveOnboardingServer = secureOnCall({ timeoutSeconds: 180, memory: '5
             subUpdates.pendingProfileNote = profileCompletionData.pendingProfileNote || '';
             subUpdates.needsProfileCompletion = profileCompletionData.profileCompletionStatus === 'INCOMPLETE';
         }
+        if (resolvedInviteData) {
+            if (!customRecruiter && !freshSubData.recruitedBy && resolvedInviteData.createdBy) {
+                subUpdates.recruitedBy = resolvedInviteData.createdBy;
+            }
+            if (!customRecruiter && !freshSubData.recruitedByName && resolvedInviteData.createdByName) {
+                subUpdates.recruitedByName = resolvedInviteData.createdByName;
+            }
+        }
         tx.update(subRef, subUpdates);
 
         if (prevDoc && prevDoc.exists) {
             tx.update(prevDoc.ref, { rehiredAs: cleanEmpId });
         }
-        if (inviteRef && freshInviteSnap && freshInviteSnap.exists) {
+        if (inviteRef && !freshSubData.referralJoinedRecorded && freshInviteSnap && freshInviteSnap.exists) {
             tx.update(inviteRef, { joined: admin.firestore.FieldValue.increment(1) });
         }
 
@@ -9769,7 +9792,7 @@ exports.getDraftSubmissionSecure = secureOnCall(async (request) => {
         }
     }
 
-    const { draftId } = request.data || {};
+    const { draftId, verificationPhoneLast4, verificationDob } = request.data || {};
     if (!draftId || typeof draftId !== 'string') {
         throw new functions.https.HttpsError('invalid-argument', 'draftId is required.');
     }
@@ -9817,11 +9840,6 @@ exports.getDraftSubmissionSecure = secureOnCall(async (request) => {
         throw new functions.https.HttpsError('not-found', `Draft not found. (Attempt ${outcome.count} of 5)`);
     }
 
-    // Success - clear any previous failed attempt counter
-    if (blockSnap.exists && blockSnap.data().failedAttempts > 0) {
-        await blockRef.delete().catch(() => { });
-    }
-
     const draftData = docSnap.data() || {};
     let isStaff = false;
     const isAnonCaller = request.auth.token?.firebase?.sign_in_provider === 'anonymous' || request.auth.token?.provider_id === 'anonymous';
@@ -9842,6 +9860,90 @@ exports.getDraftSubmissionSecure = secureOnCall(async (request) => {
             throw new functions.https.HttpsError('permission-denied', 'This Google draft belongs to a different account.');
         }
     }
+
+    // Cross-device Manual/Guest verification: ONLY required when not Google-linked, not staff,
+    // not already owner/activeSessionUid, AND the draft already has a Phone number or DOB saved.
+    const isCrossDeviceGuest = !draftData.isGoogleDraft
+        && !isStaff
+        && draftData.ownerUid !== request.auth.uid
+        && draftData.activeSessionUid !== request.auth.uid;
+
+    if (isCrossDeviceGuest) {
+        const inner = (draftData.data && typeof draftData.data === 'object') ? draftData.data : {};
+        const rawPhone = String(
+            inner['eb3617dc-9f1d-475d-a2db-005b6bc2500c'] || inner.phone || inner.phoneNumber || inner.contactNumber || ''
+        ).replace(/\D/g, '');
+        const storedLast4 = rawPhone.length >= 4 ? rawPhone.slice(-4) : '';
+
+        const normalizeDobVal = (raw) => {
+            const s = String(raw || '').trim();
+            if (!s) return '';
+            if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+            const dmy = s.match(/^(\d{2})[\/\-](\d{2})[\/\-](\d{4})$/);
+            if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+            return '';
+        };
+        const storedDob = normalizeDobVal(
+            inner['6e570a01-14e0-4e18-b112-97ddc51d0778'] || inner.dob || inner.dateOfBirth || ''
+        );
+
+        if (storedLast4 || storedDob) {
+            const cleanInputLast4 = String(verificationPhoneLast4 || '').replace(/\D/g, '').slice(-4);
+            const cleanInputDob = normalizeDobVal(verificationDob);
+
+            if (!cleanInputLast4 && !cleanInputDob) {
+                return {
+                    requiresVerification: true,
+                    maskedPhone: storedLast4 ? '••••••••••' : null,
+                    hasPhone: Boolean(storedLast4),
+                    hasDob: Boolean(storedDob)
+                };
+            }
+
+            const phoneMatched = Boolean(storedLast4 && cleanInputLast4 && cleanInputLast4 === storedLast4);
+            const dobMatched = Boolean(storedDob && cleanInputDob && cleanInputDob === storedDob);
+            if (!phoneMatched && !dobMatched) {
+                const outcome = await db.runTransaction(async (tx) => {
+                    const freshBlock = await tx.get(blockRef);
+                    const prev = freshBlock.exists ? Number(freshBlock.data().failedAttempts || 0) : 0;
+                    const next = prev + 1;
+                    if (next >= 5) {
+                        tx.set(blockRef, {
+                            clientIp,
+                            failedAttempts: next,
+                            blockedUntil: now + ONE_DAY_MS,
+                            lastAttemptAt: admin.firestore.FieldValue.serverTimestamp(),
+                            reason: 'Brute-force draft verification'
+                        });
+                        return { banned: true, count: next };
+                    }
+                    tx.set(blockRef, {
+                        clientIp,
+                        failedAttempts: next,
+                        lastAttemptAt: admin.firestore.FieldValue.serverTimestamp()
+                    }, { merge: true });
+                    return { banned: false, count: next };
+                });
+
+                if (outcome.banned) {
+                    throw new functions.https.HttpsError(
+                        'resource-exhausted',
+                        'Too many invalid attempts. Your IP address has been blocked for 24 hours.'
+                    );
+                }
+                throw new functions.https.HttpsError(
+                    'permission-denied',
+                    `Verification details did not match this draft. (Attempt ${outcome.count} of 5)`
+                );
+            }
+        }
+    }
+
+    // Success - clear any previous failed attempt counter after verification passes
+    if (blockSnap.exists && blockSnap.data().failedAttempts > 0) {
+        await blockRef.delete().catch(() => { });
+    }
+
     if (!draftData.isGoogleDraft && !isStaff && draftData.activeSessionUid !== request.auth.uid) {
         await docSnap.ref.set({
             activeSessionUid: request.auth.uid,
@@ -10937,6 +11039,45 @@ exports.restoreRecycleBinServer = secureOnCall({ timeoutSeconds: 60 }, async (re
         originalId,
         message: `Successfully restored ${itemType} "${originalId}".`
     };
+});
+
+/**
+ * Server-scoped active guard headcounts per site for AdminStaffProfilePage (avoids client
+ * getCountFromServer static rule-planner rejections and stale JWT sitesManaged claims).
+ */
+exports.getSiteHeadcountsServer = secureOnCall(async (request) => {
+    if (!request.auth) {
+        throw new functions.https.HttpsError('unauthenticated', 'Must be authenticated to view site headcounts.');
+    }
+    const db = admin.firestore();
+    const authz = await resolveStaffAuthz(db, request.auth.uid, request.auth.token || {}, { includeSupervisorSites: true });
+    if (!authz.isSuperAdmin && !authz.isActiveStaff) {
+        throw new functions.https.HttpsError('permission-denied', 'Active staff access required.');
+    }
+
+    const rawSiteIds = Array.isArray(request.data?.siteIds) ? request.data.siteIds : [];
+    const cleanIds = Array.from(new Set(rawSiteIds.filter(id => typeof id === 'string' && id.trim().length > 0).map(id => id.trim()))).slice(0, 50);
+    if (cleanIds.length === 0) {
+        return { counts: {} };
+    }
+
+    const hasGlobalScope = authz.isSuperAdmin
+        || authz.permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL')
+        || authz.permissions.includes('MANAGE_ALL_SITES');
+    const managedSet = new Set(authz.sitesManaged || []);
+    const allowedIds = hasGlobalScope ? cleanIds : cleanIds.filter(id => managedSet.has(id));
+
+    const counts = {};
+    await Promise.all(allowedIds.map(async (siteId) => {
+        const snap = await db.collection('employees')
+            .where('isActive', '==', true)
+            .where('currentSiteId', '==', siteId)
+            .count()
+            .get();
+        counts[siteId] = Number(snap.data().count || 0);
+    }));
+
+    return { counts };
 });
 
 Object.assign(exports, require('./modules/extendedHandlers')({
