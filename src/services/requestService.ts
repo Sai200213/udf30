@@ -1,5 +1,5 @@
 import log from "@/src/utils/logger";
-import { db, functions } from '../firebase/config';
+import { db, auth, functions } from '../firebase/config';
 import { collection, doc, onSnapshot, setDoc, query, where, getDocs, limit, orderBy, startAfter, QueryConstraint, QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { LeaveRequest, AccountUpdateRequest, ResignationRequest, DisciplinaryAction, RequestStatus } from '../../types';
@@ -263,14 +263,51 @@ const buildEmployeeIdQuery = (collPath: string, employeeId: string | string[], m
     return query(collection(db, collPath), where("employeeId", "in", ids.slice(0, 30)), limit(maxItems));
 };
 
-export const subscribeToMyLeaveRequests = (employeeId: string | string[], callback: (reqs: LeaveRequest[]) => void) => {
-    const q = buildEmployeeIdQuery(LEAVE_REQ_COL, employeeId);
-    return onSnapshot(q, (snap) => {
-        const reqs = snap.docs.map(d => ({ ...d.data(), id: d.id } as LeaveRequest));
-        callback(reqs);
-    }, (error) => {
-        log.error("Error subscribing to my leave requests:", error);
+const subscribeToMyCollection = <T extends { id: string }>(
+    collPath: string,
+    employeeId: string | string[],
+    callback: (items: T[]) => void,
+    options: { extraField?: string; logLabel?: string; maxItems?: number } = {}
+) => {
+    const { extraField, logLabel = collPath, maxItems = 100 } = options;
+    const ids = Array.from(new Set((Array.isArray(employeeId) ? employeeId : [employeeId]).filter(Boolean)));
+    const currentUid = auth.currentUser?.uid || '';
+    const listeners: Array<{ field: string; value: string }> = [];
+    if (currentUid) listeners.push({ field: 'uid', value: currentUid });
+    ids.forEach(id => listeners.push({ field: 'employeeId', value: id }));
+    if (extraField) {
+        if (currentUid) listeners.push({ field: extraField, value: currentUid });
+        ids.forEach(id => listeners.push({ field: extraField, value: id }));
+    }
+    if (listeners.length === 0) {
+        callback([]);
+        return () => {};
+    }
+    const perQuery = new Map<number, T[]>();
+    const emitMerged = () => {
+        const merged = new Map<string, T>();
+        perQuery.forEach(list => list.forEach(item => merged.set(item.id, item)));
+        callback(Array.from(merged.values()));
+    };
+    const unsubs = listeners.map((l, idx) => {
+        const q = query(collection(db, collPath), where(l.field, '==', l.value), limit(maxItems));
+        return onSnapshot(q, (snap) => {
+            perQuery.set(idx, snap.docs.map(d => ({ ...d.data(), id: d.id } as T)));
+            emitMerged();
+        }, (error: any) => {
+            // Secondary claim/ID queries can legally be rejected when only uid or portalId claim matches.
+            if (error?.code !== 'permission-denied') {
+                log.error(`Error subscribing to my ${logLabel} (${l.field}):`, error);
+            }
+            perQuery.set(idx, []);
+            emitMerged();
+        });
     });
+    return () => unsubs.forEach(u => u());
+};
+
+export const subscribeToMyLeaveRequests = (employeeId: string | string[], callback: (reqs: LeaveRequest[]) => void) => {
+    return subscribeToMyCollection<LeaveRequest>(LEAVE_REQ_COL, employeeId, callback, { logLabel: 'leave requests' });
 };
 
 export const submitLeaveRequest = async (request: LeaveRequest) => {
@@ -279,7 +316,9 @@ export const submitLeaveRequest = async (request: LeaveRequest) => {
         request as unknown as Record<string, any>,
         `employees/${folderId}/requests/leave/${request.id}`
     );
-    await setDoc(doc(db, LEAVE_REQ_COL, request.id), safe);
+    const uid = auth.currentUser?.uid;
+    const payload = uid ? { ...safe, uid } : safe;
+    await setDoc(doc(db, LEAVE_REQ_COL, request.id), payload);
     await logSystemAction('CREATE', 'LEAVES', `Submitted leave request for ${request.employeeName} (${request.employeeId}) [${request.leaveType}: ${request.startDate} to ${request.endDate}]`);
 };
 
@@ -330,13 +369,7 @@ export const subscribeToAccountUpdates = (callback: (reqs: AccountUpdateRequest[
 };
 
 export const subscribeToMyAccountUpdates = (employeeId: string | string[], callback: (reqs: AccountUpdateRequest[]) => void) => {
-    const q = buildEmployeeIdQuery(ACCOUNT_UPD_COL, employeeId);
-    return onSnapshot(q, (snap) => {
-        const reqs = snap.docs.map(d => ({ ...d.data(), id: d.id } as AccountUpdateRequest));
-        callback(reqs);
-    }, (error) => {
-        log.error("Error subscribing to my account updates:", error);
-    });
+    return subscribeToMyCollection<AccountUpdateRequest>(ACCOUNT_UPD_COL, employeeId, callback, { logLabel: 'account updates' });
 };
 
 export const submitAccountUpdateRequest = async (request: AccountUpdateRequest) => {
@@ -345,7 +378,9 @@ export const submitAccountUpdateRequest = async (request: AccountUpdateRequest) 
         request as unknown as Record<string, any>,
         `employees/${folderId}/requests/account_updates/${request.id}`
     );
-    await setDoc(doc(db, ACCOUNT_UPD_COL, request.id), safe);
+    const uid = auth.currentUser?.uid;
+    const payload = uid ? { ...safe, uid } : safe;
+    await setDoc(doc(db, ACCOUNT_UPD_COL, request.id), payload);
     await logSystemAction('CREATE', 'EMPLOYEES', `Submitted profile update request for ${request.employeeName} (${request.employeeId}): ${request.fieldLabel}`);
 };
 
@@ -371,13 +406,7 @@ export const subscribeToResignationRequests = (callback: (reqs: ResignationReque
 };
 
 export const subscribeToMyResignations = (employeeId: string | string[], callback: (reqs: ResignationRequest[]) => void) => {
-    const q = buildEmployeeIdQuery(RESIGNATION_COL, employeeId);
-    return onSnapshot(q, (snap) => {
-        const reqs = snap.docs.map(d => ({ ...d.data(), id: d.id } as ResignationRequest));
-        callback(reqs);
-    }, (error) => {
-        log.error("Error subscribing to my resignation requests:", error);
-    });
+    return subscribeToMyCollection<ResignationRequest>(RESIGNATION_COL, employeeId, callback, { logLabel: 'resignation requests' });
 };
 
 export const submitResignationRequest = async (request: ResignationRequest) => {
@@ -386,7 +415,9 @@ export const submitResignationRequest = async (request: ResignationRequest) => {
         request as unknown as Record<string, any>,
         `employees/${folderId}/requests/resignations/${request.id}`
     );
-    await setDoc(doc(db, RESIGNATION_COL, request.id), safe);
+    const uid = auth.currentUser?.uid;
+    const payload = uid ? { ...safe, uid } : safe;
+    await setDoc(doc(db, RESIGNATION_COL, request.id), payload);
     await logSystemAction('CREATE', 'EMPLOYEES', `Submitted resignation request for ${request.employeeName} (${request.employeeId}), relieving date: ${request.relievingDate}`);
 };
 
@@ -516,13 +547,7 @@ export const subscribeToDisciplinaryActions = (callback: (actions: DisciplinaryA
 };
 
 export const subscribeToMyDisciplinaryActions = (employeeId: string | string[], callback: (actions: DisciplinaryAction[]) => void) => {
-    const q = buildEmployeeIdQuery(DISCIPLINARY_COL, employeeId);
-    return onSnapshot(q, (snap) => {
-        const actions = snap.docs.map(d => ({ ...d.data(), id: d.id } as DisciplinaryAction));
-        callback(actions);
-    }, (error) => {
-        log.error("Error subscribing to my disciplinary actions:", error);
-    });
+    return subscribeToMyCollection<DisciplinaryAction>(DISCIPLINARY_COL, employeeId, callback, { extraField: 'portalId', logLabel: 'disciplinary actions' });
 };
 
 export const addDisciplinaryAction = async (action: DisciplinaryAction): Promise<DisciplinaryAction> => {

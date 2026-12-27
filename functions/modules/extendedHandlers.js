@@ -489,7 +489,14 @@ exports.promoteEmployeeServer = secureOnCall({ timeoutSeconds: 60 }, async (requ
         }
     }
 
-    const currentDesignation = empData.designation || empData.profileData?.designation || 'Staff';
+    const resolveDesignationFromFormData = (data) => {
+        const direct = data.designation || data.profileData?.designation || data.data?.designation || '';
+        if (typeof direct === 'string' && direct.trim()) return direct.trim();
+        const uuidKey = 'db307195-cf54-4a6e-9056-f3974b050c4d';
+        const fromUuid = data.data?.[uuidKey] || data.profileData?.[uuidKey] || data.formData?.[uuidKey] || data[uuidKey] || '';
+        return (typeof fromUuid === 'string' && fromUuid.trim()) ? fromUuid.trim() : 'Staff';
+    };
+    const currentDesignation = resolveDesignationFromFormData(empData);
     const applicantName = empData.applicantName || empData.employeeName || 'Employee';
     const cleanEffectiveDate = effectiveDate || new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
     const year = new Date().getFullYear();
@@ -509,6 +516,7 @@ exports.promoteEmployeeServer = secureOnCall({ timeoutSeconds: 60 }, async (requ
         promotedBy: authz.name || authz.email || token.email || 'Admin'
     };
 
+    const DESIG_UUID = 'db307195-cf54-4a6e-9056-f3974b050c4d';
     const updates = {
         designation: newDesignation.trim(),
         'profileData.designation': newDesignation.trim(),
@@ -516,6 +524,16 @@ exports.promoteEmployeeServer = secureOnCall({ timeoutSeconds: 60 }, async (requ
         lastPromotionDate: cleanEffectiveDate,
         lastUpdated: new Date().toISOString()
     };
+    if (empData.data && typeof empData.data === 'object') {
+        updates[`data.${DESIG_UUID}`] = newDesignation.trim();
+        updates['data.designation'] = newDesignation.trim();
+    }
+    if (empData.profileData && typeof empData.profileData === 'object') {
+        updates[`profileData.${DESIG_UUID}`] = newDesignation.trim();
+    }
+    if (empData.formData && typeof empData.formData === 'object') {
+        updates[`formData.${DESIG_UUID}`] = newDesignation.trim();
+    }
 
     if (Array.isArray(empData.activeAssignments) && empData.activeAssignments.length > 0) {
         updates.activeAssignments = empData.activeAssignments.map(a => {

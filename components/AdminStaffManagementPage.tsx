@@ -779,16 +779,23 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
       }
 
       // 3. Handle Firebase Authentication user status or permanent purge (#565 / CRIT-03: 100% server-side)
-      if (permanentAuthPurge) {
-        await deleteStaffUser(staffToDelete);
-      } else {
-        const softDelRes = await setStaffUserStatus(staffToDelete, true, {
-          removeProfileDocs: true,
-          cleanSiteLinks: mode === 'clean-links' && deleteLinks.sites.length > 0
-        });
-        if (Array.isArray(softDelRes?.updatedSites) && setSites) {
-          setSites(softDelRes.updatedSites);
+      try {
+        if (permanentAuthPurge) {
+          await deleteStaffUser(staffToDelete);
+        } else {
+          const softDelRes = await setStaffUserStatus(staffToDelete, true, {
+            removeProfileDocs: true,
+            cleanSiteLinks: mode === 'clean-links' && deleteLinks.sites.length > 0
+          });
+          if (Array.isArray(softDelRes?.updatedSites) && setSites) {
+            setSites(softDelRes.updatedSites);
+          }
         }
+      } catch (step3Err) {
+        if (binId) {
+          try { await rollbackRecycleBinArchive(binId); } catch {}
+        }
+        throw step3Err;
       }
 
       const deletedStaffCopy = staffObj ? { ...staffObj } : null;

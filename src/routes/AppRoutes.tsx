@@ -98,14 +98,33 @@ const StaticFileViewer: React.FC<{ content: string }> = ({ content }) => {
     );
 };
 
-// Helper to prevent Open Redirect attacks via ?redirect= parameter
+// Helper to prevent Open Redirect and CRLF injection attacks via ?redirect= parameter
 const getSafeRedirectUrl = (raw: string | null, fallback: string = '/dashboard'): string => {
     if (!raw) return fallback;
-    // Strictly require a relative local path: starts with single '/', no protocol-relative '//', no backslashes, no scheme
-    if (raw.startsWith('/') && !raw.startsWith('//') && !raw.startsWith('/\\') && !raw.includes('://')) {
-        return raw;
+    if (/[\r\n\x00-\x1f\x7f\\]/.test(raw) || /%(0[0-9a-f]|1[0-9a-f]|7f|5c)/i.test(raw)) {
+        return fallback;
     }
-    return fallback;
+    let decoded = raw;
+    try {
+        decoded = decodeURIComponent(raw);
+    } catch {
+        return fallback;
+    }
+    if (/[\r\n\x00-\x1f\x7f\\]/.test(decoded)) {
+        return fallback;
+    }
+    if (!raw.startsWith('/') || raw.startsWith('//') || decoded.startsWith('//') || raw.includes('://') || decoded.includes('://')) {
+        return fallback;
+    }
+    try {
+        const parsed = new URL(raw, window.location.origin);
+        if (parsed.origin !== window.location.origin) {
+            return fallback;
+        }
+    } catch {
+        return fallback;
+    }
+    return raw;
 };
 
 interface AppRoutesProps {

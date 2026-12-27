@@ -57,9 +57,13 @@ export const logSystemAction = async (
     try {
         const currentUser = auth.currentUser;
         // Safeguard: audit_logs is strictly reserved for authenticated staff/admin actions.
-        // Public/guest candidate actions are tracked directly in their respective collections
-        // (e.g. onboarding_submissions) to prevent unauthorized writes and audit log flooding.
+        // Public/guest candidate and employee actions are tracked directly in their respective
+        // collections or server-side triggers to prevent unauthorized writes and 403 console noise.
         if (!currentUser || currentUser.isAnonymous || actorOverride?.id === 'guest') {
+            return;
+        }
+        const tokenRes = await currentUser.getIdTokenResult();
+        if (tokenRes.claims?.isAdmin !== true && tokenRes.claims?.isSuperAdmin !== true) {
             return;
         }
 

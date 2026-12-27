@@ -22,6 +22,7 @@ import RequestCorrectionModal from './common/RequestCorrectionModal';
 import { printPromotionLetter } from '../src/utils/promotionLetterGenerator';
 import { User as SystemUser } from '../types';
 import { useData } from '../src/contexts/DataContext';
+import { isSensitiveField } from '../src/utils/sensitiveFields';
 
 interface AdminMasterEmployeeListPageProps {
   submittedForms?: SubmittedFormData[]; // Decoupled: Master List loads independently from employees collection
@@ -497,19 +498,21 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
   // Company-wide stats state via server count aggregation
   const [companyStats, setCompanyStats] = useState({ total: 0, googleAuth: 0, manualAuth: 0, pending: 0 });
 
-  React.useEffect(() => {
+  const refreshCompanyStats = useCallback(() => {
     if (!hasViewScopeAll && (!effectiveAllowedSiteIds || effectiveAllowedSiteIds.length === 0)) {
       setCompanyStats({ total: 0, googleAuth: 0, manualAuth: 0, pending: 0 });
       return;
     }
-    let cancelled = false;
     getEmployeeStatsCounts(hasViewScopeAll ? undefined : effectiveAllowedSiteIds).then(counts => {
-      if (!cancelled) setCompanyStats(counts);
+      setCompanyStats(counts);
     }).catch(err => {
-      if (!cancelled) console.warn('Failed to fetch employee stats counts:', err);
+      console.warn('Failed to fetch employee stats counts:', err);
     });
-    return () => { cancelled = true; };
   }, [hasViewScopeAll, effectiveAllowedSiteIds]);
+
+  React.useEffect(() => {
+    refreshCompanyStats();
+  }, [refreshCompanyStats]);
 
   const currentRequestId = useRef(0);
   // Fetch Data Function
@@ -778,10 +781,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
   const [isBulkProcessing, setIsBulkProcessing] = useState(false);
   const canViewSensitive = effectiveIsSuperAdmin || hasPermission(Permission.VIEW_SENSITIVE_INFO) || hasPermission(Permission.EMPLOYEES_VIEW_SENSITIVE_INFO);
 
-  const isSensitiveField = (label: string) => {
-    const sensitiveKeywords = ['mobile', 'phone', 'email', 'bank', 'account', 'aadhaar', 'pan', 'ifsc', 'salary', 'ctc', 'amount'];
-    return sensitiveKeywords.some(k => label.toLowerCase().includes(k));
-  };
+  // Shared whole-word sensitive field matcher imported from src/utils/sensitiveFields.ts
 
 
   const formatValue = (val: any, fieldLabel?: string) => {
@@ -1966,6 +1966,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                           pendingProfileNote: '',
                                           profileStatus: 'approved'
                                         } as any : null);
+                                        refreshCompanyStats();
                                         alert("Profile marked as Complete successfully!");
                                       } catch (err: any) {
                                         alert(`Failed: ${err.message}`);
@@ -2431,6 +2432,8 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                 try {
                                   await adminUnlinkGoogleAccount(managementTarget.employeeId!);
                                   setPaginatedData(prev => prev.map(e => e.id === managementTarget.id ? { ...e, authProvider: 'manual', uid: null, linkedUid: 'none', linkedGoogleEmail: null } as any : e));
+                                  setManagementTarget(prev => prev ? { ...prev, authProvider: 'manual', uid: null, linkedUid: 'none', linkedGoogleEmail: null } as any : null);
+                                  refreshCompanyStats();
                                 } catch (e: any) {
                                   alert("Failed to disconnect Google account: " + e.message);
                                 } finally {
@@ -2466,7 +2469,10 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                               const { adminLinkGoogleEmail } = await import('../src/services/employeeService');
                               await adminLinkGoogleEmail(managementTarget.employeeId!, manualGoogleEmail.trim());
                               alert("Google email linked successfully.");
-                              setPaginatedData(prev => prev.map(e => e.id === managementTarget.id ? { ...e, linkedGoogleEmail: manualGoogleEmail.trim().toLowerCase(), linkedUid: 'none', authProvider: 'google' } as any : e));
+                              const linkedEmailLower = manualGoogleEmail.trim().toLowerCase();
+                              setPaginatedData(prev => prev.map(e => e.id === managementTarget.id ? { ...e, linkedGoogleEmail: linkedEmailLower, linkedUid: 'none', authProvider: 'google' } as any : e));
+                              setManagementTarget(prev => prev ? { ...prev, linkedGoogleEmail: linkedEmailLower, linkedUid: 'none', authProvider: 'google' } as any : null);
+                              refreshCompanyStats();
                               setManualGoogleEmail('');
                             } catch (err: any) {
                               alert("Failed to link Google email: " + err.message);
@@ -2511,6 +2517,28 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                           }}
                         >
                           {isAuthUpdating ? <RefreshCw className="animate-spin mr-2" size={16} /> : <Shield size={16} className="mr-2" />} Reset Password & Require Change
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          className="w-full border-amber-200 text-amber-800 bg-amber-50 hover:bg-amber-100 font-bold"
+                          disabled={isAuthUpdating || !managementTarget.employeeId}
+                          onClick={async () => {
+                            if (!managementTarget.employeeId) return;
+                            if (!window.confirm(`Reset password for ${managementTarget.employeeId} to the system default password and require a change on next login?`)) return;
+                            setIsAuthUpdating(true);
+                            try {
+                              const generated = await adminResetToDefaultPassword(managementTarget.employeeId);
+                              setPaginatedData(prev => prev.map(e => e.id === managementTarget.id ? { ...e, isDefaultPassword: true } as any : e));
+                              setManagementTarget(prev => prev ? { ...prev, isDefaultPassword: true } as any : null);
+                              alert(`Default password reset successfully.\n\nTemporary Default Password: ${generated}\n\nThe employee will be forced to change it on next login.`);
+                            } catch (e: any) {
+                              alert("Failed to reset default password: " + e.message);
+                            } finally {
+                              setIsAuthUpdating(false);
+                            }
+                          }}
+                        >
+                          <RotateCcw className="mr-2" size={15} /> Reset to Default Password
                         </Button>
                       </div>
                     </div>

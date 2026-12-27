@@ -378,7 +378,7 @@ const BlogsPage: React.FC = () => {
                                     {/* Content Body */}
                                     <div 
                                         className="prose prose-slate prose-sm sm:prose-base max-w-none text-slate-700 leading-relaxed font-normal bg-white rounded-3xl border border-slate-200 p-6 sm:p-10 shadow-3xs"
-                                        dangerouslySetInnerHTML={{ __html: sanitizeHtml(selectedPost.content) }}
+                                        dangerouslySetInnerHTML={{ __html: sanitizeHtml(selectedPost.content).replace(/<h1(\b[^>]*)>/gi, '<h2$1>').replace(/<\/h1>/gi, '</h2>') }}
                                     />
                                 </>
                             )}

@@ -9,7 +9,9 @@ import Input from './common/Input';
 import { CheckCircle, XCircle, Eye, Clock, ListChecks, History, Info, Shield, Zap, Wallet, Settings, ToggleLeft, ToggleRight, Save, CalendarCheck, Plus, Trash2, RotateCcw, Loader2 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import PremiumSelect from './common/PremiumSelect';
-import { QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
+import { QueryDocumentSnapshot, DocumentData, collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
+import { httpsCallable } from 'firebase/functions';
+import { db, functions } from '../src/firebase/config';
 import { getEmployeeLookupMap, resolveEmployeeDoc } from '../src/services/employeeService';
 import { fetchLeaveRequestsPage } from '../src/services/requestService';
 import { getEffectiveApprovalLevel, isRoleAssignedToSite } from '../src/utils/workflowHelper';
@@ -38,13 +40,92 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
     onRevert, onDelete, allowedSiteIds
 }) => {
     const { staffUsers, roles } = useData();
-    const [activeTab, setActiveTab] = useState<'REQUESTS' | 'POLICY'>('REQUESTS');
+    const [activeTab, setActiveTab] = useState<'REQUESTS' | 'POLICY' | 'BALANCES'>('REQUESTS');
     const [selectedRequest, setSelectedRequest] = useState<LeaveRequest | null>(null);
     const [selectedEmpRecord, setSelectedEmpRecord] = useState<any>(null);
     const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
     const [adminComments, setAdminComments] = useState('');
     const [revertTargetLevel, setRevertTargetLevel] = useState(1);
     const [filterStatus, setFilterStatus] = useState<RequestStatus | 'ALL'>('ALL');
+    const [localStatusOverrides, setLocalStatusOverrides] = useState<Record<string, RequestStatus>>({});
+    const [balanceEmpId, setBalanceEmpId] = useState('');
+    const [balanceEmpDoc, setBalanceEmpDoc] = useState<any>(null);
+    const [balanceLeaveType, setBalanceLeaveType] = useState('Casual Leave');
+    const [balanceDelta, setBalanceDelta] = useState('1');
+    const [balanceReason, setBalanceReason] = useState('');
+    const [balanceLedger, setBalanceLedger] = useState<any[]>([]);
+    const [isLoadingBalance, setIsLoadingBalance] = useState(false);
+    const [isAdjustingBalance, setIsAdjustingBalance] = useState(false);
+    const [balanceStatusMsg, setBalanceStatusMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+
+    const loadEmployeeBalanceAndLedger = async (rawId: string) => {
+        const cleanId = rawId.trim().toUpperCase();
+        if (!cleanId) return;
+        setIsLoadingBalance(true);
+        setBalanceStatusMsg(null);
+        try {
+            const emp = await resolveEmployeeDoc(cleanId);
+            if (!emp?.data) {
+                setBalanceEmpDoc(null);
+                setBalanceLedger([]);
+                setBalanceStatusMsg({ text: `Employee "${cleanId}" not found.`, isError: true });
+                return;
+            }
+            const resolvedDocId = emp.ref?.id || emp.snap?.id || (emp.data as any).id || cleanId;
+            setBalanceEmpDoc({ id: resolvedDocId, ...(emp.data as any) });
+            const empKeys = Array.from(new Set([resolvedDocId, (emp.data as any).employeeId, (emp.data as any).portalId].filter(Boolean)));
+            const ledgerSnaps = await Promise.all(
+                empKeys.slice(0, 3).map(key =>
+                    getDocs(query(collection(db, 'leave_ledger'), where('employeeId', '==', key), orderBy('createdAt', 'desc'), limit(25)))
+                        .catch(() => getDocs(query(collection(db, 'leave_ledger'), where('employeeId', '==', key), limit(25))))
+                )
+            );
+            const merged = new Map<string, any>();
+            ledgerSnaps.forEach(s => s.docs.forEach(d => merged.set(d.id, { id: d.id, ...d.data() })));
+            const entries = Array.from(merged.values()).sort((a, b) => {
+                const ta = a.createdAt?.toMillis?.() || new Date(a.createdAt || a.timestamp || 0).getTime();
+                const tb = b.createdAt?.toMillis?.() || new Date(b.createdAt || b.timestamp || 0).getTime();
+                return tb - ta;
+            });
+            setBalanceLedger(entries);
+        } catch (err: any) {
+            setBalanceStatusMsg({ text: `Failed to load balance/ledger: ${err?.message || 'Unknown error'}`, isError: true });
+        } finally {
+            setIsLoadingBalance(false);
+        }
+    };
+
+    const handleAdjustLeaveBalance = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (isAdjustingBalance) return;
+        const targetId = (balanceEmpDoc?.employeeId || balanceEmpId).trim().toUpperCase();
+        const delta = Number(balanceDelta);
+        if (!targetId || !Number.isFinite(delta) || delta === 0) {
+            setBalanceStatusMsg({ text: 'Enter a valid Employee ID and non-zero adjustment days.', isError: true });
+            return;
+        }
+        setIsAdjustingBalance(true);
+        setBalanceStatusMsg(null);
+        try {
+            const fn = httpsCallable<
+                { employeeId: string; leaveType: string; deltaDays: number; reason?: string },
+                { success: boolean; newBalance: number }
+            >(functions, 'adjustLeaveBalanceServer');
+            const res = await fn({
+                employeeId: targetId,
+                leaveType: balanceLeaveType,
+                deltaDays: delta,
+                ...(balanceReason.trim() ? { reason: balanceReason.trim() } : {})
+            });
+            setBalanceStatusMsg({ text: `Updated ${balanceLeaveType} for ${targetId}. New balance: ${res.data.newBalance} days.` });
+            setBalanceReason('');
+            await loadEmployeeBalanceAndLedger(targetId);
+        } catch (err: any) {
+            setBalanceStatusMsg({ text: `Adjustment failed: ${err?.message || 'Unknown error'}`, isError: true });
+        } finally {
+            setIsAdjustingBalance(false);
+        }
+    };
 
     // BUG-A56-01 & Phase 4 (#3): Clear previous employee record immediately to prevent cross-employee balance flash
     useEffect(() => {
@@ -104,9 +185,9 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
     const canManagePolicy = isSuperAdmin || hasPermission(Permission.MANAGE_SYSTEM) || hasPermission(Permission.LEAVES_MANAGE_BALANCES);
 
     const canReview = (req: LeaveRequest) => {
+        if (req.status !== RequestStatus.PENDING) return false;
         if (isSuperAdmin) return true;
         if (!hasPermission(Permission.LEAVES_APPROVE) && !hasPermission(Permission.LEAVES_REJECT)) return false;
-        if (req.status !== RequestStatus.PENDING) return false;
 
         const site = sites.find(s => s.id === req.siteId);
         const effectiveLevel = getEffectiveApprovalLevel(req.currentLevel, site, config, staffUsers, roles);
@@ -219,8 +300,8 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
         historicalRequests.forEach(hr => {
             if (!existingIds.has(hr.id)) merged.push(hr);
         });
-        return merged;
-    }, [leaveRequests, historicalRequests]);
+        return merged.map(r => localStatusOverrides[r.id] ? { ...r, status: localStatusOverrides[r.id] } : r);
+    }, [leaveRequests, historicalRequests, localStatusOverrides]);
 
     const filteredRequests = useMemo(() => {
         return allRequests.filter(req => {
@@ -286,6 +367,9 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                         });
                     }} className={`flex items-center space-x-2 px-4 py-2 border-b-2 font-medium text-sm transition-colors ${activeTab === 'POLICY' ? 'border-purple-600 text-purple-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
                         <Settings size={18} /><span>Leave Policy</span>
+                    </button>
+                    <button onClick={() => setActiveTab('BALANCES')} className={`flex items-center space-x-2 px-4 py-2 border-b-2 font-medium text-sm transition-colors ${activeTab === 'BALANCES' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
+                        <Wallet size={18} /><span>Balances &amp; Ledger</span>
                     </button>
                 </div>
             )}
@@ -408,6 +492,91 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                         </div>
                     )}
                 </>
+            ) : activeTab === 'BALANCES' ? (
+                <div className="space-y-6">
+                    <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5 space-y-4">
+                        <h3 className="text-base font-bold text-gray-800 flex items-center gap-2"><Wallet size={18} className="text-emerald-600" /> Adjust Employee Leave Balance &amp; View Ledger</h3>
+                        <div className="flex flex-col sm:flex-row gap-3">
+                            <Input
+                                placeholder="Employee ID (e.g. HY140001)"
+                                value={balanceEmpId}
+                                onChange={e => setBalanceEmpId(e.target.value)}
+                                className="flex-1 font-mono uppercase"
+                            />
+                            <Button variant="primary" disabled={isLoadingBalance || !balanceEmpId.trim()} onClick={() => loadEmployeeBalanceAndLedger(balanceEmpId)}>
+                                {isLoadingBalance ? <Loader2 size={16} className="animate-spin mr-1.5" /> : <Eye size={16} className="mr-1.5" />} Load Balance &amp; Ledger
+                            </Button>
+                        </div>
+                        {balanceStatusMsg && (
+                            <p className={`text-xs font-semibold px-3 py-2 rounded-lg border ${balanceStatusMsg.isError ? 'bg-red-50 text-red-700 border-red-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>
+                                {balanceStatusMsg.text}
+                            </p>
+                        )}
+                        {balanceEmpDoc && (
+                            <div className="space-y-4 pt-2 border-t border-gray-100">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                        <p className="font-bold text-gray-900">{balanceEmpDoc.applicantName || balanceEmpDoc.employeeName || balanceEmpDoc.name || 'Employee'}</p>
+                                        <p className="text-xs font-mono text-gray-500">{balanceEmpDoc.employeeId || balanceEmpDoc.id}</p>
+                                    </div>
+                                    <div className="flex flex-wrap gap-2 text-xs">
+                                        {Object.entries(balanceEmpDoc.leaveBalance || { casual: 12, sick: 7, earned: 15 }).map(([k, v]) => (
+                                            <span key={k} className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 font-bold capitalize">
+                                                {k}: {String(v)}
+                                            </span>
+                                        ))}
+                                    </div>
+                                </div>
+                                <form onSubmit={handleAdjustLeaveBalance} className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200 items-end">
+                                    <div>
+                                        <label className="block text-[11px] font-bold text-gray-600 uppercase mb-1">Leave Type</label>
+                                        <select value={balanceLeaveType} onChange={e => setBalanceLeaveType(e.target.value)} className="w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-sm">
+                                            {(leavePolicy?.leaveTypes?.filter(lt => lt.isActive) || [{ label: 'Casual Leave' }, { label: 'Sick Leave' }, { label: 'Earned Leave' }]).map(lt => (
+                                                <option key={lt.label} value={lt.label}>{lt.label}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                    <Input label="Delta Days (+/-)" type="number" step="0.5" value={balanceDelta} onChange={e => setBalanceDelta(e.target.value)} required />
+                                    <Input label="Reason" placeholder="e.g. Manual credit / audit correction" value={balanceReason} onChange={e => setBalanceReason(e.target.value)} />
+                                    <Button type="submit" variant="primary" className="bg-emerald-600 hover:bg-emerald-700" disabled={isAdjustingBalance}>
+                                        {isAdjustingBalance ? 'Applying...' : 'Apply Adjustment'}
+                                    </Button>
+                                </form>
+                                <div>
+                                    <h4 className="text-xs font-bold uppercase text-gray-500 mb-2 flex items-center gap-1.5"><History size={14} /> Immutable Leave Ledger ({balanceLedger.length})</h4>
+                                    {balanceLedger.length === 0 ? (
+                                        <p className="text-xs text-gray-400 italic py-3">No ledger entries yet for this employee.</p>
+                                    ) : (
+                                        <div className="overflow-x-auto border border-gray-200 rounded-lg">
+                                            <table className="min-w-full divide-y divide-gray-200 text-xs">
+                                                <thead className="bg-gray-50">
+                                                    <tr>
+                                                        <th className="px-3 py-2 text-left font-bold text-gray-500">Type</th>
+                                                        <th className="px-3 py-2 text-left font-bold text-gray-500">Delta</th>
+                                                        <th className="px-3 py-2 text-left font-bold text-gray-500">New Bal</th>
+                                                        <th className="px-3 py-2 text-left font-bold text-gray-500">Reason</th>
+                                                        <th className="px-3 py-2 text-left font-bold text-gray-500">By</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-gray-100 bg-white">
+                                                    {balanceLedger.map((entry: any) => (
+                                                        <tr key={entry.id}>
+                                                            <td className="px-3 py-2 font-semibold">{entry.leaveType || entry.type || '-'}</td>
+                                                            <td className={`px-3 py-2 font-bold ${Number(entry.deltaDays ?? entry.delta ?? 0) >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>{Number(entry.deltaDays ?? entry.delta ?? 0) > 0 ? `+${entry.deltaDays ?? entry.delta}` : String(entry.deltaDays ?? entry.delta ?? 0)}</td>
+                                                            <td className="px-3 py-2 font-mono">{entry.newBalance ?? entry.balanceAfter ?? '-'}</td>
+                                                            <td className="px-3 py-2 text-gray-600">{entry.reason || entry.action || '-'}</td>
+                                                            <td className="px-3 py-2 text-gray-500">{entry.actorName || entry.adjustedBy || entry.createdBy || '-'}</td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                </div>
             ) : (
                 <div className="bg-white rounded-lg shadow border border-gray-200 p-6 max-w-4xl">
                     <div className="flex flex-wrap items-center justify-between gap-4 mb-6 border-b border-gray-100 pb-4">
@@ -626,6 +795,7 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                                                     try {
                                                         setIsProcessingAction(true);
                                                         await onAction(selectedRequest.id, RequestStatus.REJECTED, adminComments); 
+                                                        setLocalStatusOverrides(prev => ({ ...prev, [selectedRequest.id]: RequestStatus.REJECTED }));
                                                         closeDetailsModal(); 
                                                     } finally {
                                                         setIsProcessingAction(false);
@@ -650,6 +820,9 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                                                             try {
                                                                 setIsProcessingAction(true);
                                                                 await onAction(selectedRequest.id, RequestStatus.APPROVED, adminComments, false); 
+                                                                if (!hasMoreLevels) {
+                                                                    setLocalStatusOverrides(prev => ({ ...prev, [selectedRequest.id]: RequestStatus.APPROVED }));
+                                                                }
                                                                 closeDetailsModal(); 
                                                             } finally {
                                                                 setIsProcessingAction(false);
@@ -668,6 +841,7 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                                                                     try {
                                                                         setIsProcessingAction(true);
                                                                         await onAction(selectedRequest.id, RequestStatus.APPROVED, adminComments, true); 
+                                                                        setLocalStatusOverrides(prev => ({ ...prev, [selectedRequest.id]: RequestStatus.APPROVED }));
                                                                         closeDetailsModal(); 
                                                                     } finally {
                                                                         setIsProcessingAction(false);

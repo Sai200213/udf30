@@ -113,7 +113,7 @@ const EmployeeProfileView: React.FC<EmployeeProfileViewProps> = ({
               </div>
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-semibold text-gray-800 truncate">Document Attached</p>
-                <p className="text-[10px] text-gray-400 truncate font-mono">{field.id}</p>
+                <p className="text-[10px] text-gray-400 truncate">{field.label}</p>
               </div>
               <SecureDocumentLink 
                 path={valPath} 

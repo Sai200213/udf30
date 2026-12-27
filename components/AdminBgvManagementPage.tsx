@@ -159,13 +159,14 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
   // 1. Subscribe to real-time BGV records
   useEffect(() => {
     setLoading(true);
-    const effectiveSiteIds = hasScopeAll ? undefined : allowedSiteIds;
+    const effectiveSiteIds = isVendor || hasScopeAll ? undefined : allowedSiteIds;
+    const vendorUid = isVendor ? (authUser?.id || '') : undefined;
     const unsubscribe = subscribeToBgvRecords((data) => {
       setRecords(data);
       setLoading(false);
-    }, effectiveSiteIds);
+    }, effectiveSiteIds, vendorUid);
     return () => unsubscribe();
-  }, [hasScopeAll, allowedSiteIds]);
+  }, [isVendor, hasScopeAll, allowedSiteIds, authUser?.id]);
 
   // Sync state with portalConfig when opened
   useEffect(() => {
@@ -286,8 +287,8 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
   // H-22: Split branch/vendor-scoped records from search/status filters so KPI cards always show full scoped totals
   const scopedRecords = useMemo(() => {
     return records.filter(record => {
-      // Scope to allowed sites if supervisor and doesn't have BGV_VIEW_SCOPE_ALL
-      if (!hasScopeAll && allowedSiteIds !== undefined) {
+      // Scope to allowed sites if supervisor (non-vendor) and doesn't have BGV_VIEW_SCOPE_ALL
+      if (!isVendor && !hasScopeAll && allowedSiteIds !== undefined) {
         if (allowedSiteIds.length === 0 || !record.siteId || !allowedSiteIds.includes(record.siteId)) {
           return false;
         }
@@ -845,11 +846,13 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
             </div>
             <h3 className="text-base font-bold text-slate-800">No BGV records found</h3>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              {bgvMandatedSites.length === 0
-                ? "No sites are currently flagged with 'Mandate 3rd-Party BGV Clearance'. Enable this in Site Management first."
-                : records.length === 0
-                  ? "Click 'Sync Active Candidates' above to enroll active guards assigned to your client sites (Wipro, Capgemini, etc.)."
-                  : "No candidates match your current search and filter criteria."}
+              {isVendor && records.length === 0
+                ? "No BGV cases have been dispatched to your vendor account yet."
+                : bgvMandatedSites.length === 0
+                  ? "No sites are currently flagged with 'Mandate 3rd-Party BGV Clearance'. Enable this in Site Management first."
+                  : records.length === 0
+                    ? "Click 'Sync Active Candidates' above to enroll active guards assigned to your client sites (Wipro, Capgemini, etc.)."
+                    : "No candidates match your current search and filter criteria."}
             </p>
             {bgvMandatedSites.length > 0 && records.length === 0 && !isVendor && (
               <Button

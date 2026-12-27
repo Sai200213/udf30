@@ -35,8 +35,29 @@ const chunkSiteIds = (siteIds: string[], size = 30): string[][] => {
 /**
  * Subscribe in real time to all BGV records.
  * #497: Chunks allowedSiteIds in slices of 30 with consistent createdAt DESC ordering.
+ * When vendorUid is provided (BGV_VENDOR mode), subscribes strictly to cases dispatched to that vendor.
  */
-export const subscribeToBgvRecords = (callback: (records: BgvRecord[]) => void, allowedSiteIds?: string[]) => {
+export const subscribeToBgvRecords = (
+  callback: (records: BgvRecord[]) => void,
+  allowedSiteIds?: string[],
+  vendorUid?: string
+) => {
+  if (vendorUid) {
+    const q = query(
+      collection(db, BGV_COLLECTION),
+      where('vendorId', '==', vendorUid),
+      limit(500)
+    );
+    return onSnapshot(q, (snapshot) => {
+      const records = snapshot.docs
+        .map(docSnap => ({ id: docSnap.id, ...docSnap.data() } as BgvRecord))
+        .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      callback(records);
+    }, (err) => {
+      log.error('Failed to subscribe to vendor BGV records:', err);
+      callback([]);
+    });
+  }
   if (allowedSiteIds !== undefined && allowedSiteIds.length === 0) {
     callback([]);
     return () => {};
@@ -264,26 +285,64 @@ export const syncBgvCandidates = async (
     let fatherName = personal.fatherName || (emp as any).fatherName || flatAll.fatherName || '';
     const address = personal.permanentAddress || (emp as any).address || flatAll.permanentAddress || '';
 
-    // Photos and Aadhaar files
-    let photo = (emp as any).profilePhotoURL || (emp as any).photoUrl || personal.profilePhotoURL || '';
-    let aadhaarDoc = (emp as any).aadhaarDocPath || (emp as any).aadhaarUrl || personal.aadhaarDoc || '';
+    // Photos and Aadhaar files (require real storage path or URL, never raw 12-digit Aadhaar number)
+    const isFilePathOrUrl = (val: unknown): val is string => {
+      if (typeof val !== 'string') return false;
+      const trimmed = val.trim();
+      return trimmed.includes('/') || trimmed.startsWith('http://') || trimmed.startsWith('https://');
+    };
+    const extractFilePath = (val: unknown): string => {
+      if (typeof val === 'string') return isFilePathOrUrl(val) ? val.trim() : '';
+      if (val && typeof val === 'object') {
+        const candidate = (val as any).storagePath || (val as any).path || (val as any).url || (val as any).downloadUrl || '';
+        return isFilePathOrUrl(candidate) ? candidate.trim() : '';
+      }
+      return '';
+    };
+
+    let photo = extractFilePath((emp as any).profilePhotoURL || (emp as any).photoUrl || personal.profilePhotoURL || '');
+    let aadhaarDoc = extractFilePath((emp as any).aadhaarDocPath || (emp as any).aadhaarUrl || personal.aadhaarDoc || '');
+    let resolvedDesignation = '';
+
+    // Resolve Designation, Photo, and Aadhaar file from Form Builder definitions first
+    if (formSections && Array.isArray(formSections)) {
+      for (const sec of formSections) {
+        for (const field of (sec.fields || [])) {
+          const labelLower = String(field.label || '').toLowerCase();
+          const val = flatAll[field.id];
+          if (!val) continue;
+          if (!resolvedDesignation && labelLower === 'designation' && typeof val === 'string' && val.trim()) {
+            resolvedDesignation = val.trim();
+          }
+          const fTypeStr = String(field.type || '');
+          const isUploadField = fTypeStr === 'File Upload' || fTypeStr === 'file' || fTypeStr === 'FILE_UPLOAD';
+          if (isUploadField) {
+            const p = extractFilePath(val);
+            if (p) {
+              if (!photo && labelLower.includes('photo')) photo = p;
+              if (!aadhaarDoc && (labelLower.includes('aadhar') || labelLower.includes('aadhaar'))) aadhaarDoc = p;
+            }
+          }
+        }
+      }
+    }
 
     // Scan combined formData / data / profileData if still missing
     if (!photo || !aadhaarDoc) {
       const dataEntries = Object.entries(flatAll);
       for (const [key, val] of dataEntries) {
-        if (typeof val === 'string' && val.length > 5) {
+        const keyLower = key.toLowerCase();
+        if (typeof val === 'string' && isFilePathOrUrl(val)) {
           const valLower = val.toLowerCase();
-          const keyLower = key.toLowerCase();
           if (!photo && (keyLower.includes('photo') || valLower.includes('/photo') || valLower.includes('profilephoto'))) {
-            photo = val;
+            photo = val.trim();
           }
           if (!aadhaarDoc && (keyLower.includes('aadhaar') || keyLower.includes('aadhar') || valLower.includes('aadhaar') || valLower.includes('aadhar'))) {
-            aadhaarDoc = val;
+            aadhaarDoc = val.trim();
           }
         } else if (val && typeof val === 'object' && val !== null) {
-          const rawPath = (val as any).storagePath || (val as any).path || (val as any).url || (val as any).downloadUrl || '';
-          const keyLower = key.toLowerCase();
+          const rawPath = extractFilePath(val);
+          if (!rawPath) continue;
           const nameLower = String((val as any).name || '').toLowerCase();
           if (!photo && (keyLower.includes('photo') || nameLower.includes('photo'))) photo = rawPath;
           if (!aadhaarDoc && (keyLower.includes('aadhaar') || keyLower.includes('aadhar') || nameLower.includes('aadhaar') || nameLower.includes('aadhar'))) aadhaarDoc = rawPath;
@@ -310,17 +369,35 @@ export const syncBgvCandidates = async (
     }
     if (!aadhaarDoc) {
       for (const item of Object.values(customFields)) {
-        if (item.label.toLowerCase().includes('aadhar') || item.label.toLowerCase().includes('aadhaar')) {
-          const val = item.value;
-          if (typeof val === 'object' && val !== null) {
-            aadhaarDoc = (val as any).storagePath || (val as any).path || (val as any).url || (val as any).downloadUrl || '';
-          } else if (typeof val === 'string' && val.length > 5) {
-            aadhaarDoc = val;
+        if (item.isFile && (item.label.toLowerCase().includes('aadhar') || item.label.toLowerCase().includes('aadhaar'))) {
+          const extracted = extractFilePath(item.value);
+          if (extracted) {
+            aadhaarDoc = extracted;
+            break;
           }
-          if (aadhaarDoc) break;
         }
       }
     }
+    if (!photo) {
+      for (const item of Object.values(customFields)) {
+        if (item.isFile && item.label.toLowerCase().includes('photo')) {
+          const extracted = extractFilePath(item.value);
+          if (extracted) {
+            photo = extracted;
+            break;
+          }
+        }
+      }
+    }
+    if (!resolvedDesignation) {
+      for (const item of Object.values(customFields)) {
+        if (item.label.toLowerCase() === 'designation' && typeof item.value === 'string' && item.value.trim()) {
+          resolvedDesignation = item.value.trim();
+          break;
+        }
+      }
+    }
+    const finalDesignation = resolvedDesignation || (emp as any).designation || 'Security Guard';
 
     // Find matching BGV-mandated site — never fall back to an unrelated bgvSites[0] (UDF-AUD-163)
     const matchedSite = bgvSites.find(s => 
@@ -340,7 +417,7 @@ export const syncBgvCandidates = async (
         employeeName: fullName,
         siteId: matchedSite.id,
         siteName: matchedSite.name,
-        designation: (emp as any).designation || 'Security Guard',
+        designation: finalDesignation,
         phoneNumber: phone,
         aadhaarNumber: aadhaar,
         dob: dob,
@@ -382,11 +459,11 @@ export const syncBgvCandidates = async (
           }
           if (fullName && existing.employeeName !== fullName) updates.employeeName = fullName;
           if (badgeId && existing.employeeId !== badgeId) updates.employeeId = badgeId;
-          if ((emp as any).designation && existing.designation !== (emp as any).designation) updates.designation = (emp as any).designation;
+          if (finalDesignation && existing.designation !== finalDesignation) updates.designation = finalDesignation;
           if (phone && existing.phoneNumber !== phone) updates.phoneNumber = phone;
           if (!existing.dob && dob) updates.dob = dob;
           if (!existing.fatherName && fatherName) updates.fatherName = fatherName;
-          if (!existing.aadhaarDocPath && aadhaarDoc) updates.aadhaarDocPath = aadhaarDoc;
+          if ((!existing.aadhaarDocPath || !isFilePathOrUrl(existing.aadhaarDocPath)) && aadhaarDoc) updates.aadhaarDocPath = aadhaarDoc;
           if (!existing.photoUrl && photo) updates.photoUrl = photo;
           
           await updateDoc(doc(db, BGV_COLLECTION, existing.id), updates);

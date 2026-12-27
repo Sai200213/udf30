@@ -9275,16 +9275,20 @@ async function syncRecordToDriveAndSheetsCore(recordId, explicitType) {
         }
 
         // 3. Stream each file to Google Drive
+        let skipNativeStream = false;
         for (const item of storagePaths) {
             try {
                 const fileName = item.path.split('/').pop() || 'document.pdf';
                 let driveRes = null;
 
-                if (driveClient && joiningDocsFolderId) {
+                if (driveClient && joiningDocsFolderId && !skipNativeStream) {
                     try {
                         driveRes = await streamStorageFileToDriveServer(driveClient, item.path, joiningDocsFolderId, fileName);
                         console.log(`[CLOUD-7] ✅ Streamed ${fileName} natively via googleapis to Drive (${driveRes.url})`);
                     } catch (streamErr) {
+                        if (/storage quota/i.test(streamErr.message || '')) {
+                            skipNativeStream = true;
+                        }
                         console.warn(`[CLOUD-7] Direct stream error for ${fileName}, attempting server fallback:`, streamErr.message);
                     }
                 }
@@ -10185,13 +10189,6 @@ exports.permanentDeleteEmployeeServer = secureOnCall({ timeoutSeconds: 300, memo
             for (const id of idList) {
                 const qSnap = await db.collection(target.name).where(target.field, '==', id).get();
                 if (!qSnap.empty) {
-                    const refs = qSnap.docs.map(docSnap => docSnap.ref);
-                    totalDeleted += await commitDeletesInChunks(refs, `${target.name}.${target.field}`);
-                }
-            }
-        }
-    }
-
     // 2. Delete Primary Records & any legacy universal recycle_bin copies (UDF-AUD-38)
     const primaryRefs = [];
     for (const id of idList) {
@@ -10630,7 +10627,8 @@ exports.rollbackRecycleBinArchiveServer = secureOnCall({ timeoutSeconds: 30 }, a
             (normalizedType === 'SITE' && perms.includes('SITES_DELETE')) ||
             (normalizedType === 'INVITE' && (perms.includes('INVITES_DELETE') || perms.includes('INVITES_MANAGE'))) ||
             (normalizedType === 'SUBMISSION' && perms.includes('DELETE_SUBMISSION')) ||
-            (normalizedType === 'EMPLOYEE' && perms.includes('DELETE_EMPLOYEE'));
+            (normalizedType === 'EMPLOYEE' && perms.includes('DELETE_EMPLOYEE')) ||
+            (normalizedType === 'STAFF' && (perms.includes('MANAGE_STAFF') || perms.includes('STAFF_DELETE') || perms.includes('STAFF_MANAGE')));
         if (!permOk) {
             throw new functions.https.HttpsError('permission-denied', `Missing permission to roll back ${normalizedType} archive.`);
         }
@@ -11078,6 +11076,99 @@ exports.getSiteHeadcountsServer = secureOnCall(async (request) => {
     }));
 
     return { counts };
+});
+
+async function notifyWorkflowApproversServer(moduleId, siteId, message, link, type = 'info') {
+    const db = admin.firestore();
+    try {
+        const wfSnap = await db.collection('settings').doc('workflows').get();
+        const configs = wfSnap.exists ? (wfSnap.data()?.configs || wfSnap.data()?.workflows || []) : [];
+        const cfg = Array.isArray(configs) ? configs.find(c => c && c.moduleId === moduleId) : null;
+        const level1 = cfg && Array.isArray(cfg.levels) ? cfg.levels.find(l => l.level === 1) : null;
+        const targetRoleId = level1?.roleId || '';
+
+        const targetUids = new Set();
+        if (targetRoleId) {
+            const staffSnap = await db.collection('staff_accounts').where('roleId', '==', targetRoleId).get();
+            staffSnap.forEach(d => {
+                const s = d.data() || {};
+                if (s.isDisabled) return;
+                const managed = Array.isArray(s.sitesManaged) ? s.sitesManaged : [];
+                if (!siteId || managed.length === 0 || managed.includes(siteId)) {
+                    targetUids.add(d.id);
+                }
+            });
+        }
+        const batch = db.batch();
+        const targets = targetUids.size > 0
+            ? Array.from(targetUids)
+            : (targetRoleId ? [`ROLE:${targetRoleId}`] : ['all_admins']);
+        targets.forEach(targetUserId => {
+            const ref = db.collection('notifications').doc();
+            batch.set(ref, {
+                id: ref.id,
+                targetUserId,
+                message,
+                type,
+                link,
+                siteId: siteId || '',
+                read: false,
+                createdAt: admin.firestore.FieldValue.serverTimestamp(),
+                timestamp: new Date().toISOString()
+            });
+        });
+        await batch.commit();
+    } catch (err) {
+        console.warn(`[notifyWorkflowApproversServer] Failed for ${moduleId}:`, err.message);
+    }
+}
+
+exports.onComplaintCreated = onDocumentCreated('complaints/{complaintId}', async (event) => {
+    const data = event.data?.data();
+    if (!data) return;
+    await notifyWorkflowApproversServer(
+        'GRIEVANCES',
+        data.siteId || '',
+        `New Grievance from ${data.userName || 'Employee'}${data.siteName ? ` (${data.siteName})` : ''}`,
+        'ADMIN_PORTAL_GRIEVANCES',
+        'warning'
+    );
+});
+
+exports.onLeaveRequestCreated = onDocumentCreated('leave_requests/{requestId}', async (event) => {
+    const data = event.data?.data();
+    if (!data) return;
+    await notifyWorkflowApproversServer(
+        'LEAVES',
+        data.siteId || '',
+        `New Leave Request from ${data.employeeName || 'Employee'} (${data.leaveType || 'Leave'})`,
+        'ADMIN_PORTAL_LEAVE_MANAGEMENT',
+        'info'
+    );
+});
+
+exports.onAccountUpdateCreated = onDocumentCreated('account_updates/{requestId}', async (event) => {
+    const data = event.data?.data();
+    if (!data) return;
+    await notifyWorkflowApproversServer(
+        'ACCOUNT_UPDATES',
+        data.siteId || '',
+        `New Account Update Request from ${data.employeeName || 'Employee'}`,
+        'ADMIN_PORTAL_ACCOUNT_UPDATE_MANAGEMENT',
+        'info'
+    );
+});
+
+exports.onResignationCreated = onDocumentCreated('resignations/{requestId}', async (event) => {
+    const data = event.data?.data();
+    if (!data) return;
+    await notifyWorkflowApproversServer(
+        'RESIGNATIONS',
+        data.siteId || '',
+        `New Resignation Request from ${data.employeeName || 'Employee'}`,
+        'ADMIN_PORTAL_RESIGNATION_MANAGEMENT',
+        'warning'
+    );
 });
 
 Object.assign(exports, require('./modules/extendedHandlers')({

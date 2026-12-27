@@ -1,6 +1,7 @@
 import { SubmittedFormData, FormSection } from '../types';
 import { getApplicantName } from './formDataHelper';
 import { logSystemAction } from '../src/services/auditService';
+import { isSensitiveField } from '../src/utils/sensitiveFields';
 import * as XLSX from 'xlsx';
 
 export const exportEmployeesToCSV = (
@@ -20,15 +21,7 @@ export const exportEmployeesToCSV = (
         return visibleFieldIds?.includes(fieldId);
     };
 
-    const isSensitiveField = (label: string) => {
-        const sensitiveKeywords = [
-            'mobile', 'phone', 'whatsapp', 'email', 'bank', 'account',
-            'aadhaar', 'aadhar', 'adhar', 'pan', 'ifsc', 'uan', 'epfo',
-            'esic', 'esi', 'pf', 'dob', 'birth', 'address', 'passport',
-            'voter', 'license', 'licence', 'salary', 'ctc', 'amount'
-        ];
-        return sensitiveKeywords.some(k => label.toLowerCase().includes(k));
-    };
+    // Uses shared whole-word matcher so non-sensitive fields like Company/Designation are not falsely masked.
 
     const sanitizeExcelCell = (val: any): string => {
         if (val === undefined || val === null) return '';

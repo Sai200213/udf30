@@ -398,14 +398,17 @@ service cloud.firestore {
       allow get: if (isAdmin() && (hasPermission('LEAVES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
                     (isRegisteredUser() && (
                       resource.data.employeeId == request.auth.uid || 
-                      resource.data.get('uid', '') == request.auth.uid ||
+                      resource.data.uid == request.auth.uid ||
+                      (request.auth.token.get('portalId', '') != '' && resource.data.employeeId == request.auth.token.portalId) ||
+                      (request.auth.token.get('employeeId', '') != '' && resource.data.employeeId == request.auth.token.employeeId) ||
                       isOwnerOfPortalId(resource.data.employeeId)
                     ));
       allow list: if (isAdmin() && (hasPermission('LEAVES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
                     (isRegisteredUser() && (
                       resource.data.employeeId == request.auth.uid || 
-                      resource.data.get('uid', '') == request.auth.uid ||
-                      isOwnerOfPortalId(resource.data.employeeId)
+                      resource.data.uid == request.auth.uid ||
+                      (request.auth.token.get('portalId', '') != '' && resource.data.employeeId == request.auth.token.portalId) ||
+                      (request.auth.token.get('employeeId', '') != '' && resource.data.employeeId == request.auth.token.employeeId)
                     ));
       // #552 (Leaves): require leave perm + site scope + Pending on staff creates; lock identity/routing fields on updates
       allow create: if (isPortalWritable() || isSuperAdmin()) && isRegisteredUser() && (
@@ -437,14 +440,17 @@ service cloud.firestore {
       allow get: if (isAdmin() && (hasPermission('ACCOUNT_UPDATES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
                     (isRegisteredUser() && (
                       resource.data.employeeId == request.auth.uid || 
-                      resource.data.get('uid', '') == request.auth.uid ||
+                      resource.data.uid == request.auth.uid ||
+                      (request.auth.token.get('portalId', '') != '' && resource.data.employeeId == request.auth.token.portalId) ||
+                      (request.auth.token.get('employeeId', '') != '' && resource.data.employeeId == request.auth.token.employeeId) ||
                       isOwnerOfPortalId(resource.data.employeeId)
                     ));
       allow list: if (isAdmin() && (hasPermission('ACCOUNT_UPDATES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
                     (isRegisteredUser() && (
                       resource.data.employeeId == request.auth.uid || 
-                      resource.data.get('uid', '') == request.auth.uid ||
-                      isOwnerOfPortalId(resource.data.employeeId)
+                      resource.data.uid == request.auth.uid ||
+                      (request.auth.token.get('portalId', '') != '' && resource.data.employeeId == request.auth.token.portalId) ||
+                      (request.auth.token.get('employeeId', '') != '' && resource.data.employeeId == request.auth.token.employeeId)
                     ));
       // #552 (Account Updates): require account-update perm + site scope + Pending on staff creates; lock identity/routing fields on updates
       allow create: if (isPortalWritable() || isSuperAdmin()) && isRegisteredUser() && (
@@ -476,14 +482,17 @@ service cloud.firestore {
       allow get: if (isAdmin() && (hasPermission('RESIGNATIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
                     (isRegisteredUser() && (
                       resource.data.employeeId == request.auth.uid || 
-                      resource.data.get('uid', '') == request.auth.uid ||
+                      resource.data.uid == request.auth.uid ||
+                      (request.auth.token.get('portalId', '') != '' && resource.data.employeeId == request.auth.token.portalId) ||
+                      (request.auth.token.get('employeeId', '') != '' && resource.data.employeeId == request.auth.token.employeeId) ||
                       isOwnerOfPortalId(resource.data.employeeId)
                     ));
       allow list: if (isAdmin() && (hasPermission('RESIGNATIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
                     (isRegisteredUser() && (
                       resource.data.employeeId == request.auth.uid || 
-                      resource.data.get('uid', '') == request.auth.uid ||
-                      isOwnerOfPortalId(resource.data.employeeId)
+                      resource.data.uid == request.auth.uid ||
+                      (request.auth.token.get('portalId', '') != '' && resource.data.employeeId == request.auth.token.portalId) ||
+                      (request.auth.token.get('employeeId', '') != '' && resource.data.employeeId == request.auth.token.employeeId)
                     ));
       // #552 (Resignations): require resignation perm + site scope + Pending on staff creates; lock identity/routing fields on updates
       allow create: if (isPortalWritable() || isSuperAdmin()) && isRegisteredUser() && (
@@ -512,12 +521,23 @@ service cloud.firestore {
 
     // ─── Disciplinary Actions ────────────────────────────────────────────────
     match /disciplinary_actions/{id} {
-      allow read: if (isAdmin() && (hasPermission('DISCIPLINE_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
-                     (isAuthenticated() && (
+      allow get: if (isAdmin() && (hasPermission('DISCIPLINE_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
+                     (isRegisteredUser() && (
                        resource.data.employeeId == request.auth.uid || 
-                       resource.data.get('targetUserId', '') == request.auth.uid ||
+                       resource.data.targetUserId == request.auth.uid ||
+                       (request.auth.token.get('portalId', '') != '' && resource.data.employeeId == request.auth.token.portalId) ||
+                       (request.auth.token.get('employeeId', '') != '' && resource.data.employeeId == request.auth.token.employeeId) ||
+                       (request.auth.token.get('portalId', '') != '' && resource.data.portalId == request.auth.token.portalId) ||
                        isOwnerOfPortalId(resource.data.employeeId) ||
                        (resource.data.get('portalId', '') != '' && isOwnerOfPortalId(resource.data.portalId))
+                     ));
+      allow list: if (isAdmin() && (hasPermission('DISCIPLINE_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
+                     (isRegisteredUser() && (
+                       resource.data.employeeId == request.auth.uid || 
+                       resource.data.targetUserId == request.auth.uid ||
+                       (request.auth.token.get('portalId', '') != '' && resource.data.employeeId == request.auth.token.portalId) ||
+                       (request.auth.token.get('employeeId', '') != '' && resource.data.employeeId == request.auth.token.employeeId) ||
+                       (request.auth.token.get('portalId', '') != '' && resource.data.portalId == request.auth.token.portalId)
                      ));
       // Disciplinary mutations & audit trails are enforced via createDisciplinaryActionServer / deleteDisciplinaryActionServer (UDF-AUD-491)
       allow create, update, delete: if false;
@@ -681,7 +701,7 @@ service cloud.firestore {
                        hasPermission('BGV_UPLOAD_CERTIFICATE') || 
                        hasPermission('BGV_APPROVE_REJECT')) && (hasPermission('BGV_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')))) || 
                      (hasPermission('BGV_VENDOR') && (
-                       (resource.data.get('vendorId', '') != '' && resource.data.get('vendorId', '') == request.auth.uid) ||
+                       resource.data.vendorId == request.auth.uid ||
                        (request.auth.token.get('email_verified', false) == true && resource.data.get('vendorName', '') != '' && resource.data.get('vendorName', '') == request.auth.token.get('email', ''))
                      ));
       allow create: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
@@ -723,7 +743,7 @@ service cloud.firestore {
              )))
           ) || (
             hasPermission('BGV_VENDOR') && (
-              (resource.data.get('vendorId', '') != '' && resource.data.get('vendorId', '') == request.auth.uid) ||
+              resource.data.vendorId == request.auth.uid ||
               (request.auth.token.get('email_verified', false) == true && resource.data.get('vendorName', '') != '' && resource.data.get('vendorName', '') == request.auth.token.get('email', ''))
             ) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'bgvDocumentUrl', 'bgvDocumentPath', 'bgvDocumentName', 'vendorSubmittedDate', 'notes', 'updatedAt']) &&
