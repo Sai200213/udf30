@@ -1953,8 +1953,10 @@ const App: React.FC = () => {
           if (!hasGoogleProvider) {
             throw new Error('Recent sign-in (within 5 minutes) is required to permanently delete an active employee. Please sign out, sign back in, and try again.');
           }
+          setIsDeleting(false);
           const authorized = await requireGoogleReauth();
           if (!authorized) return;
+          setIsDeleting(true);
           await permanentDeleteEmployee(targetId, name, deep);
         } else {
           throw delErr;
@@ -2873,6 +2875,7 @@ const App: React.FC = () => {
                 <div className="text-left">
                   <p className="font-bold text-gray-800 group-hover:text-blue-600">Standard Delete</p>
                   <p className="text-xs text-gray-500">Deletes the profile record only. Other data remains for history.</p>
+                  <p className="text-[11px] text-amber-600 font-medium mt-0.5">Active employees require recent sign-in (&lt;5 min).</p>
                 </div>
                 <ChevronRight className="text-gray-400 group-hover:text-blue-600" size={20} />
               </button>

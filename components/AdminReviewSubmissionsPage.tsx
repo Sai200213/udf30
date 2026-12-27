@@ -1692,14 +1692,16 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
         }
       }
 
-      await onApprove(approvalTargetSubmission.id, customEmployeeId.trim(), adminComments, false, isBypassMode, profileData, customJoiningDate, customRecruiter);
+      const canAssignEmpId = effectiveIsSuperAdmin || hasPermission(Permission.SUBMISSIONS_ASSIGN_EMPLOYEE_ID);
+      const passedEmpId = canAssignEmpId ? customEmployeeId.trim() : '';
+      await onApprove(approvalTargetSubmission.id, passedEmpId, adminComments, false, isBypassMode, profileData, customJoiningDate, customRecruiter);
       const siteVal = String(approvalTargetSubmission.data?.[SITE_FIELD_ID] || '');
       const siteObj = sites?.find(s => s.name === siteVal || s.id === siteVal);
       const effectiveLevel = getEffectiveApprovalLevel(approvalTargetSubmission.currentLevel, siteObj, config, staffUsers, allRoles);
       const nextLevel = effectiveLevel + 1;
       setPaginatedData(prev => prev.map(sub => 
         sub.id === approvalTargetSubmission.id 
-          ? { ...sub, currentLevel: isFinal ? sub.currentLevel : nextLevel, status: isFinal ? SubmissionStatus.APPROVED : sub.status, employeeId: customEmployeeId.trim() || sub.employeeId }
+          ? { ...sub, currentLevel: isFinal ? sub.currentLevel : nextLevel, status: isFinal ? SubmissionStatus.APPROVED : sub.status, employeeId: passedEmpId || sub.employeeId }
           : sub
       ));
       setIsApprovalModalOpen(false);

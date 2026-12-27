@@ -559,6 +559,10 @@ export const DocumentCaptureModal: React.FC<DocumentCaptureModalProps> = ({
                         src={safeImageSrc}
                         alt="Crop source"
                         className="max-h-[calc(85vh-220px)] object-contain select-none shadow-2xl border border-slate-800"
+                        onError={() => {
+                          alert("This image file appears to be corrupted or unreadable. Please select a valid JPG, PNG, or WEBP image.");
+                          onClose();
+                        }}
                         onLoad={(e) => {
                           try {
                             const img = e.currentTarget;

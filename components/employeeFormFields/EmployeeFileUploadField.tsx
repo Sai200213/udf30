@@ -7,6 +7,8 @@ import { ref, getBlob } from 'firebase/storage';
 import { storage, ensureAuthenticated } from '../../src/firebase/config';
 import { uploadSubmissionDocument, autoCompressFile, getSecureURL } from '../../src/services/storageService';
 
+const MAX_UNCOMPRESSED_CEILING = 15 * 1024 * 1024;
+
 const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, onChange, error, disabled, draftId, deferStorageDelete }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'select' | 'camera' | 'crop'>('select');
@@ -183,7 +185,6 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
 
     setUploadError(null);
     // 2. Validate absolute maximum uncompressed ceiling (15MB)
-    const MAX_UNCOMPRESSED_CEILING = 15 * 1024 * 1024;
     if (file.size > MAX_UNCOMPRESSED_CEILING) {
       setUploadError("File size exceeds 15MB limit. Please choose a smaller file.");
       return;
@@ -259,6 +260,12 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
     const file = event.target.files?.[0];
     if (!file) return;
 
+    if (file.size > MAX_UNCOMPRESSED_CEILING) {
+      setUploadError("File size exceeds 15MB limit. Please choose a smaller file.");
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
     if (file.type.startsWith('image/') || /\.(jpg|jpeg|png|webp)$/i.test(file.name)) {
       // It's an image: automatically prompt them to crop it!
       const reader = new FileReader();
@@ -298,6 +305,11 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
 
     const file = e.dataTransfer.files?.[0];
     if (!file) return;
+
+    if (file.size > MAX_UNCOMPRESSED_CEILING) {
+      setUploadError("File size exceeds 15MB limit. Please choose a smaller file.");
+      return;
+    }
 
     if (file.type.startsWith('image/') || /\.(jpg|jpeg|png|webp)$/i.test(file.name)) {
       const reader = new FileReader();

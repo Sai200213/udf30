@@ -1870,11 +1870,13 @@ export const updateSubmissionStatus = async (
     const currentData = submissionSnap.data() as OnboardingSubmission;
     const currentHistory = currentData.approvalHistory || [];
 
-    // DUPLICATE ID CHECK
-    if (assignedEmployeeId) {
-        const exists = await checkEmployeeIdExists(assignedEmployeeId);
+    // DUPLICATE ID CHECK (only when assigning/changing Employee ID so intermediate reviewers aren't blocked)
+    const trimmedAssignedId = assignedEmployeeId ? assignedEmployeeId.trim() : '';
+    const isEmployeeIdChanged = Boolean(trimmedAssignedId && trimmedAssignedId !== String(currentData.employeeId || '').trim());
+    if (isEmployeeIdChanged) {
+        const exists = await checkEmployeeIdExists(trimmedAssignedId);
         if (exists) {
-            throw new Error(`Employee ID "${assignedEmployeeId}" is already taken. Please use a unique ID.`);
+            throw new Error(`Employee ID "${trimmedAssignedId}" is already taken. Please use a unique ID.`);
         }
         if (currentData.duplicateCheck?.isDuplicate) {
             const dup = currentData.duplicateCheck;
@@ -1937,8 +1939,8 @@ export const updateSubmissionStatus = async (
         lastUpdated: new Date().toISOString()
     };
 
-    if (assignedEmployeeId) {
-        updates.employeeId = assignedEmployeeId.trim();
+    if (isEmployeeIdChanged) {
+        updates.employeeId = trimmedAssignedId;
     }
 
     if (newLevel) {
