@@ -22,6 +22,15 @@ import log from '../utils/logger';
 const BGV_COLLECTION = 'bgv_records';
 const FINAL_BGV_STATUSES = new Set(['completed', 'failed', 'rejected', 'verified', 'cleared']);
 
+const normalizeBgvStatus = (raw: unknown): BgvStatus => {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'completed' || s === 'verified' || s === 'cleared') return BgvStatus.COMPLETED;
+  if (s === 'failed' || s === 'rejected') return BgvStatus.FAILED;
+  if (s === 'vendor_submitted' || s === 'vendor submitted') return BgvStatus.VENDOR_SUBMITTED;
+  if (s === 'under_process' || s === 'under process' || s === 'in-progress') return BgvStatus.UNDER_PROCESS;
+  return BgvStatus.PENDING;
+};
+
 const sanitizeBgvId = (raw: string): string => String(raw || '').replace(/[^a-zA-Z0-9_-]/g, '_');
 
 const chunkSiteIds = (siteIds: string[], size = 30): string[][] => {
@@ -50,7 +59,10 @@ export const subscribeToBgvRecords = (
     );
     return onSnapshot(q, (snapshot) => {
       const records = snapshot.docs
-        .map(docSnap => ({ id: docSnap.id, ...docSnap.data() } as BgvRecord))
+        .map(docSnap => {
+          const data = docSnap.data();
+          return { id: docSnap.id, ...data, status: normalizeBgvStatus(data.status) } as BgvRecord;
+        })
         .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
       callback(records);
     }, (err) => {
@@ -82,7 +94,8 @@ export const subscribeToBgvRecords = (
       return onSnapshot(q, (snapshot) => {
         const chunkRecords: BgvRecord[] = [];
         snapshot.forEach(docSnap => {
-          chunkRecords.push({ id: docSnap.id, ...docSnap.data() } as BgvRecord);
+          const data = docSnap.data();
+          chunkRecords.push({ id: docSnap.id, ...data, status: normalizeBgvStatus(data.status) } as BgvRecord);
         });
         perChunk.set(idx, chunkRecords);
         emitMerged();
@@ -96,9 +109,11 @@ export const subscribeToBgvRecords = (
   return onSnapshot(q, (snapshot) => {
     const records: BgvRecord[] = [];
     snapshot.forEach(docSnap => {
+      const data = docSnap.data();
       records.push({
         id: docSnap.id,
-        ...docSnap.data()
+        ...data,
+        status: normalizeBgvStatus(data.status)
       } as BgvRecord);
     });
     callback(records);
