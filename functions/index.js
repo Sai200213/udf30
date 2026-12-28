@@ -3010,6 +3010,22 @@ exports.getSecureDocumentURL = secureOnCall(async (request) => {
             isAuthorized = true;
         } else if (isAdminOrStaff && isSuperAdminCaller) {
             isAuthorized = true;
+        } else if (authz.isBgvVendor && cleanStoragePath.startsWith('employees/') && cleanStoragePath.split('/')[2] === 'bgv') {
+            const parts = cleanStoragePath.split('/');
+            const empId = parts[1];
+            if (empId) {
+                const bgvSnap = await db.collection('bgv_records').where('employeeId', '==', empId).limit(5).get();
+                for (const d of bgvSnap.docs) {
+                    const bd = d.data() || {};
+                    if (bd.vendorId && bd.vendorId === uid) {
+                        isAuthorized = true;
+                        break;
+                    }
+                }
+            }
+            if (!isAuthorized) {
+                throw new functions.https.HttpsError('permission-denied', 'You do not have permission to view this BGV certificate.');
+            }
         } else if (isAdminOrStaff) {
             // Live staff site scoping; fail closed when document/site cannot be verified (UDF-AUD-07 / UDF-AUD-224 / UDF-AUD-244)
             if (cleanStoragePath.startsWith('site_assets/') || cleanStoragePath.startsWith('blog_assets/') || cleanStoragePath.startsWith('portal_assets/')) {
@@ -3029,24 +3045,6 @@ exports.getSecureDocumentURL = secureOnCall(async (request) => {
                     } else {
                         console.warn(`[SECURITY] SEC-08 Blocked cross-site/unverified document access: Staff ${uid} attempted "${cleanStoragePath}"`);
                         throw new functions.https.HttpsError('permission-denied', 'You do not have permission to view documents from this site.');
-                    }
-                }
-            }
-        } else if (authz.isBgvVendor && cleanStoragePath.startsWith('employees/')) {
-            const parts = cleanStoragePath.split('/');
-            const empId = parts[1];
-            const subFolder = parts[2] || '';
-            if (empId && subFolder === 'bgv') {
-                const bgvSnap = await db.collection('bgv_records').where('employeeId', '==', empId).limit(5).get();
-                const staffNameLower = (authz.name || '').toLowerCase().trim();
-                for (const d of bgvSnap.docs) {
-                    const bd = d.data() || {};
-                    const isVendorMatch = bd.vendorId
-                        ? bd.vendorId === uid
-                        : (bd.vendorName && staffNameLower && bd.vendorName.toLowerCase().trim() === staffNameLower);
-                    if (isVendorMatch) {
-                        isAuthorized = true;
-                        break;
                     }
                 }
             }
@@ -3257,6 +3255,17 @@ exports.getBatchSignedViewUrls = secureOnCall(async (request) => {
             const root = parts[0];
             const targetId = parts[1];
 
+            if (authz.isBgvVendor && root === 'employees' && targetId && parts[2] === 'bgv') {
+                const bgvSnap = await db.collection('bgv_records').where('employeeId', '==', targetId).limit(5).get();
+                for (const d of bgvSnap.docs) {
+                    const bd = d.data() || {};
+                    if (bd.vendorId && bd.vendorId === uid) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
             if (isAdminOrStaff) {
                 if (cleanPath.startsWith('site_assets/') || cleanPath.startsWith('blog_assets/') || cleanPath.startsWith('portal_assets/')) {
                     return true;
@@ -3274,21 +3283,6 @@ exports.getBatchSignedViewUrls = secureOnCall(async (request) => {
                 const allowed = Boolean(docData && docSites.some(s => staffSites.includes(s)));
                 authCache.set(cacheKey, allowed);
                 return allowed;
-            }
-
-            if (authz.isBgvVendor && root === 'employees' && targetId && parts[2] === 'bgv') {
-                const bgvSnap = await db.collection('bgv_records').where('employeeId', '==', targetId).limit(5).get();
-                const staffNameLower = (authz.name || '').toLowerCase().trim();
-                for (const d of bgvSnap.docs) {
-                    const bd = d.data() || {};
-                    const isVendorMatch = bd.vendorId
-                        ? bd.vendorId === uid
-                        : (bd.vendorName && staffNameLower && bd.vendorName.toLowerCase().trim() === staffNameLower);
-                    if (isVendorMatch) {
-                        return true;
-                    }
-                }
-                return false;
             }
 
             if (!root || !targetId) return false;
