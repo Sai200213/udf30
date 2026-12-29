@@ -5,7 +5,8 @@ import Button from './common/Button';
 import Modal from './common/Modal';
 import Input from './common/Input';
 import Textarea from './common/Textarea';
-import { Eye, CheckCircle, UserPlus, Info, UploadCloud, Download, History, Clock, ListChecks, XCircle, ShieldAlert, Zap, Shield, Settings, Trash2, RotateCcw, Edit3, ChevronDown, Search, FileText, Loader2, AlertTriangle, Phone, CreditCard, Briefcase, Copy, Check } from 'lucide-react';
+import { Eye, CheckCircle, UserPlus, Info, UploadCloud, Download, History, Clock, ListChecks, XCircle, ShieldAlert, Zap, Shield, Settings, Trash2, RotateCcw, Edit3, ChevronDown, Search, FileText, Loader2, AlertTriangle, Phone, CreditCard, Briefcase, Copy, Check, RefreshCw } from 'lucide-react';
+import { recheckSubmissionDuplicates } from '../src/services/employeeService';
 import { getApplicantName, formatDate, getApplicantPAN, getApplicantAadhaar, getApplicantUAN, getApplicantPhone } from '../utils/formDataHelper';
 import * as XLSX from 'xlsx';
 import { v4 as uuidv4 } from 'uuid';
@@ -1081,6 +1082,8 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
 
   const [isApprovalModalOpen, setIsApprovalModalOpen] = useState(false);
   const [approvalTargetSubmission, setApprovalTargetSubmission] = useState<SubmittedFormData | null>(null);
+  const [isRecheckingDup, setIsRecheckingDup] = useState(false);
+  const [liveDupOverrides, setLiveDupOverrides] = useState<Record<string, DuplicateCheckResult | null>>({});
   const [customEmployeeId, setCustomEmployeeId] = useState('');
   const [customJoiningDate, setCustomJoiningDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [employeeIdError, setEmployeeIdError] = useState('');
@@ -1328,6 +1331,12 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
   const getEffectiveDuplicateCheck = (sub: SubmittedFormData | null): DuplicateCheckResult | null => {
     if (!sub) return null;
 
+    // If admin ran a live Firestore re-check in this session, trust that authoritative result first
+    if (Object.prototype.hasOwnProperty.call(liveDupOverrides, sub.id)) {
+      const override = liveDupOverrides[sub.id];
+      return override && override.isDuplicate ? override : null;
+    }
+
     // ONLY check and flag submissions that are currently PENDING. Never flag approved, hired, or rejected submissions!
     const isPending = (sub.status as any) === SubmissionStatus.PENDING_REVIEW || (sub.status as any) === 'Pending Review' || (sub.status as any) === 'Pending';
     if (!isPending) return null;
@@ -1497,6 +1506,35 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
     };
   };
 
+  const handleRecheckDuplicates = async (sub: SubmittedFormData) => {
+    if (!sub || isRecheckingDup) return;
+    setIsRecheckingDup(true);
+    setApprovalModalNotice(null);
+    try {
+      const fresh = await recheckSubmissionDuplicates(sub.id);
+      setLiveDupOverrides(prev => ({ ...prev, [sub.id]: fresh }));
+      setApprovalTargetSubmission(prev => (prev && prev.id === sub.id ? { ...prev, duplicateCheck: fresh } : prev));
+      if (fresh.isDuplicate && fresh.matches && fresh.matches.length > 0) {
+        setApprovalModalNotice({
+          type: 'warning',
+          message: `Re-check complete: ${fresh.matches.length} active conflict(s) still exist.`
+        });
+      } else {
+        setApprovalModalNotice({
+          type: 'success',
+          message: 'Re-check complete: No active duplicate conflicts found. Approval is now unlocked.'
+        });
+      }
+    } catch (err: any) {
+      setApprovalModalNotice({
+        type: 'error',
+        message: `Failed to re-check duplicates: ${err?.message || 'Please try again.'}`
+      });
+    } finally {
+      setIsRecheckingDup(false);
+    }
+  };
+
   const renderDuplicateAlertBanner = (sub: SubmittedFormData | null) => {
     if (!sub) return null;
     const dup = getEffectiveDuplicateCheck(sub);
@@ -1546,23 +1584,34 @@ const AdminReviewSubmissionsPage: React.FC<AdminReviewSubmissionsPageProps> = ({
             </h4>
           </div>
 
-          <span className={`px-2.5 py-0.5 text-[10px] font-extrabold uppercase rounded border shrink-0 ${
-            hasBlocking
-              ? 'bg-red-200 text-red-900 border-red-300'
-              : hasDupSub
-                ? 'bg-orange-200 text-orange-900 border-orange-300'
-                : hasRehire
-                  ? 'bg-amber-200 text-amber-900 border-amber-300'
-                  : 'bg-amber-200 text-amber-950 border-amber-300'
-          }`}>
-            {hasBlocking
-              ? 'Approval Blocked'
-              : hasDupSub
-                ? 'Action Required'
-                : hasRehire
-                  ? 'Rehire Allowed'
-                  : 'Incomplete Profile Suggested'}
-          </span>
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              onClick={() => handleRecheckDuplicates(sub)}
+              disabled={isRecheckingDup}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide rounded border border-gray-300 bg-white text-gray-800 hover:bg-gray-50 disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              <RefreshCw size={12} className={isRecheckingDup ? 'animate-spin' : ''} />
+              {isRecheckingDup ? 'Checking...' : 'Re-check Duplicates'}
+            </button>
+            <span className={`px-2.5 py-0.5 text-[10px] font-extrabold uppercase rounded border shrink-0 ${
+              hasBlocking
+                ? 'bg-red-200 text-red-900 border-red-300'
+                : hasDupSub
+                  ? 'bg-orange-200 text-orange-900 border-orange-300'
+                  : hasRehire
+                    ? 'bg-amber-200 text-amber-900 border-amber-300'
+                    : 'bg-amber-200 text-amber-950 border-amber-300'
+            }`}>
+              {hasBlocking
+                ? 'Approval Blocked'
+                : hasDupSub
+                  ? 'Action Required'
+                  : hasRehire
+                    ? 'Rehire Allowed'
+                    : 'Incomplete Profile Suggested'}
+            </span>
+          </div>
         </div>
 
         {/* Informational Guidance Text */}

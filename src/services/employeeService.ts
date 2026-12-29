@@ -699,6 +699,32 @@ export const isPortalId = (id: string | undefined | null): boolean => {
     return id.startsWith('SUB-') || id.startsWith('UDF-');
 };
 
+export const recheckSubmissionDuplicates = async (submissionId: string): Promise<DuplicateCheckResult> => {
+    const subRef = doc(db, SUBMISSIONS_COLLECTION, submissionId);
+    const subSnap = await getDoc(subRef);
+    if (!subSnap.exists()) {
+        throw new Error(`Submission "${submissionId}" not found.`);
+    }
+    const data = subSnap.data() as OnboardingSubmission;
+    const rawForm = { ...(data.formData || {}), ...((data as any).data || {}) };
+    const sections = data.originalFormSections;
+    const fresh = await checkApplicantDuplicates({
+        aadhaar: data.aadhaarNumber || getApplicantAadhaar(rawForm, sections),
+        pan: data.panNumber || getApplicantPAN(rawForm, sections),
+        uan: data.uanNumber || getApplicantUAN(rawForm, sections),
+        phone: data.phoneNumber || getApplicantPhone(rawForm, sections),
+        currentSubId: submissionId
+    });
+    const normalized: DuplicateCheckResult = fresh.isDuplicate
+        ? fresh
+        : { isDuplicate: false, matches: [] };
+    await updateDoc(subRef, {
+        duplicateCheck: normalized,
+        lastUpdated: new Date().toISOString()
+    });
+    return normalized;
+};
+
 /**
  * Checks if applicant matches an active employee, a relieved ex-employee,
  * or another pending submission across 4 statutory/biometric identifiers:
@@ -1879,46 +1905,19 @@ export const updateSubmissionStatus = async (
             throw new Error(`Employee ID "${trimmedAssignedId}" is already taken. Please use a unique ID.`);
         }
         if (currentData.duplicateCheck?.isDuplicate) {
-            const dup = currentData.duplicateCheck;
-            const curForm = { ...(currentData.formData || {}), ...((currentData as any).data || {}) };
-            const checkMatchStillActive = (matchedField?: string, matchedValue?: string): boolean => {
-                if (!matchedField || !matchedValue) return true;
-                let curVal: string | null | undefined = null;
-                if (matchedField === 'PAN Card') {
-                    curVal = currentData.panNumber || curForm['da8edb18-4bed-41ca-8233-2280b97dac8d'];
-                    return !(curVal && String(curVal).trim().toUpperCase() !== String(matchedValue).trim().toUpperCase());
+            const rawFormForDup = { ...(currentData.formData || {}), ...((currentData as any).data || {}) };
+            const liveDupForId = await checkApplicantDuplicates({
+                aadhaar: currentData.aadhaarNumber || getApplicantAadhaar(rawFormForDup, currentData.originalFormSections),
+                pan: currentData.panNumber || getApplicantPAN(rawFormForDup, currentData.originalFormSections),
+                uan: currentData.uanNumber || getApplicantUAN(rawFormForDup, currentData.originalFormSections),
+                phone: currentData.phoneNumber || getApplicantPhone(rawFormForDup, currentData.originalFormSections),
+                currentSubId: submissionId
+            });
+            if (liveDupForId.isDuplicate) {
+                const liveActive = (liveDupForId.matches || []).filter(m => m.matchType === 'DUPLICATE_SUBMISSION' || m.matchType === 'EXISTING_ACTIVE_EMPLOYEE');
+                if (liveActive.length > 0) {
+                    throw new Error(`Cannot Assign ID: Duplicate record detected (${liveActive.map(m => `${m.matchedField} [${m.matchedValue}]`).join(', ')}). Resolving or rejecting the duplicate submission is required before assigning an Employee ID.`);
                 }
-                if (matchedField === 'Aadhaar Number') {
-                    curVal = currentData.aadhaarNumber;
-                    return !(curVal && String(curVal).trim() !== String(matchedValue).trim());
-                }
-                if (matchedField === 'Phone Number') {
-                    curVal = currentData.phoneNumber;
-                    return !(curVal && String(curVal).trim() !== String(matchedValue).trim());
-                }
-                if (matchedField === 'UAN Number') {
-                    curVal = currentData.uanNumber;
-                    return !(curVal && String(curVal).trim() !== String(matchedValue).trim());
-                }
-                return true;
-            };
-
-            const rawMatches = dup.matches && dup.matches.length > 0
-                ? dup.matches
-                : [{
-                    matchType: dup.matchType || 'DUPLICATE_SUBMISSION',
-                    matchedField: dup.matchedField || 'PAN Card',
-                    matchedValue: dup.matchedValue || '',
-                    matchedId: dup.matchedId,
-                    matchedName: dup.matchedName,
-                    submissionId: dup.submissionId,
-                    submissionStatus: dup.submissionStatus
-                }];
-
-            const activeMatches = rawMatches.filter(m => checkMatchStillActive(m.matchedField, m.matchedValue));
-
-            if (activeMatches.some(m => m.matchType === 'DUPLICATE_SUBMISSION' || m.matchType === 'EXISTING_ACTIVE_EMPLOYEE')) {
-                throw new Error(`Cannot Assign ID: Duplicate record detected (${activeMatches.map(m => `${m.matchedField} [${m.matchedValue}]`).join(', ')}). Resolving or rejecting the duplicate submission is required before assigning an Employee ID.`);
             }
         }
     }
@@ -1969,17 +1968,7 @@ export const updateSubmissionStatus = async (
         if (submissionSnap.exists()) {
             const data = submissionSnap.data() as OnboardingSubmission;
 
-            // 0. DOCUMENT-LEVEL GATEKEEPER CHECK: Existing document duplicateCheck check
-            if (currentData.duplicateCheck?.isDuplicate) {
-                if (currentData.duplicateCheck.matchType === 'EXISTING_ACTIVE_EMPLOYEE') {
-                    throw new Error(`Cannot Approve: Active employee "${currentData.duplicateCheck.matchedName}" (${currentData.duplicateCheck.matchedId}) already exists with the same ${currentData.duplicateCheck.matchedField} (${currentData.duplicateCheck.matchedValue}). Duplicate employment under multiple IDs is not permitted.`);
-                }
-                if (currentData.duplicateCheck.matchType === 'DUPLICATE_SUBMISSION') {
-                    throw new Error(`Cannot Approve: Duplicate submission detected! Another submission (${currentData.duplicateCheck.submissionId}) exists matching this applicant's ${currentData.duplicateCheck.matchedField} (${currentData.duplicateCheck.matchedValue}) with status "${currentData.duplicateCheck.submissionStatus || 'Pending'}". Assigning Employee ID and final onboarding are strictly blocked for duplicate submissions.`);
-                }
-            }
-
-            // 0.5. LIVE GATEKEEPER CHECK: Verify no active employee exists with this Aadhaar / PAN / UAN / Phone
+            // 0.5. LIVE GATEKEEPER CHECK: Verify no active employee or pending submission exists right now (ignores stale duplicateCheck snapshots)
             const liveAadhaar = data.aadhaarNumber || getApplicantAadhaar(data.formData, data.originalFormSections);
             const livePan = data.panNumber || getApplicantPAN(data.formData, data.originalFormSections);
             const liveUan = data.uanNumber || getApplicantUAN(data.formData, data.originalFormSections);

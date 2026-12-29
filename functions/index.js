@@ -7815,7 +7815,21 @@ exports.approveOnboardingServer = secureOnCall({ timeoutSeconds: 180, memory: '5
     if (subData.duplicateCheck?.isDuplicate) {
         const activeEmpDup = storedDupMatches.find(m => m && m.matchType === 'EXISTING_ACTIVE_EMPLOYEE');
         if (activeEmpDup) {
-            throw new functions.https.HttpsError('failed-precondition', `Cannot Approve: Active employee "${activeEmpDup.matchedName || 'Employee'}" (${activeEmpDup.matchedId || 'Unknown'}) already exists with the same ${activeEmpDup.matchedField || 'identifier'} (${activeEmpDup.matchedValue || ''}). Duplicate employment under multiple IDs is not permitted.`);
+            let empStillBlocking = true;
+            if (activeEmpDup.matchedId) {
+                const dupEmpSnap = await resolveEmployeeDocAdmin(db, String(activeEmpDup.matchedId));
+                if (!dupEmpSnap || !dupEmpSnap.exists) {
+                    empStillBlocking = false;
+                } else {
+                    const ed = dupEmpSnap.data() || {};
+                    if (ed.deletedAt || ed.isDeleted || ed.isRelieved === true || ed.isActive === false) {
+                        empStillBlocking = false;
+                    }
+                }
+            }
+            if (empStillBlocking) {
+                throw new functions.https.HttpsError('failed-precondition', `Cannot Approve: Active employee "${activeEmpDup.matchedName || 'Employee'}" (${activeEmpDup.matchedId || 'Unknown'}) already exists with the same ${activeEmpDup.matchedField || 'identifier'} (${activeEmpDup.matchedValue || ''}). Duplicate employment under multiple IDs is not permitted.`);
+            }
         }
         const subDup = storedDupMatches.find(m => m && m.matchType === 'DUPLICATE_SUBMISSION');
         if (subDup) {
@@ -7826,7 +7840,14 @@ exports.approveOnboardingServer = secureOnCall({ timeoutSeconds: 180, memory: '5
                     stillBlocking = false;
                 } else {
                     const dd = dupSubSnap.data() || {};
-                    if (dd.deletedAt || dd.isDeleted || dd.status === 'Rejected' || dd.status === 'Archived' || dd.status === 'Deleted') {
+                    if (
+                        dd.deletedAt ||
+                        dd.isDeleted ||
+                        dd.status === 'Rejected' ||
+                        dd.status === 'Archived' ||
+                        dd.status === 'Deleted' ||
+                        (dd.status === 'Approved' && (dd.isRelieved === true || dd.isActive === false))
+                    ) {
                         stillBlocking = false;
                     }
                 }
