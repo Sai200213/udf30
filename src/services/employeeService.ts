@@ -2801,7 +2801,13 @@ export const restoreEmployee = async (targetId: string) => {
     const docId = empSnap.exists() ? empSnap.id : targetId;
     const empData = empSnap.exists() ? empSnap.data() as FirestoreEmployee : null;
     const empId = empData?.employeeId || targetId;
-    const wasRelieved = empData ? !!(empData.isRelieved || (empData as any)?.status === 'Relieved' || empData.relievingDate) : false;
+    // Do not treat a future Notice Period relievingDate as already relieved when restoring from Recycle Bin
+    const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const relDateIso = empData?.relievingDate ? (String(empData.relievingDate).trim().match(/^\d{4}-\d{2}-\d{2}/)?.[0] || '') : '';
+    const isPastOrTodayRelieved = Boolean(relDateIso && relDateIso <= todayIst && empData?.isActive === false);
+    const wasRelieved = empData
+        ? Boolean(empData.isRelieved === true || (empData as any)?.status === 'Relieved' || isPastOrTodayRelieved)
+        : false;
 
     // 2. Restore employee document
     if (empSnap.exists()) {
