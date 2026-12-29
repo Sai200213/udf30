@@ -232,6 +232,8 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         if (!user) return;
         const userType = (user as any).type;
         if (userType !== 'Admin' && userType !== 'Employee') return;
+        // Wait for roles & staff hydration before locking the on-demand Admin subscription scope
+        if (userType === 'Admin' && !isSuperAdmin && (!isRolesLoaded || !isStaffLoaded)) return;
         const cacheKey = `${userType}:${moduleId}`;
         if (subscribedModulesRef.current.has(cacheKey)) return;
         subscribedModulesRef.current.add(cacheKey);
@@ -308,7 +310,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             }, 100, hasDraftsGlobal ? undefined : staffAssignedSiteIds);
             dynamicUnsubsRef.current.push(unsub);
         }
-    }, [user, isSuperAdmin, hasPermission, staffAssignedSiteIds]);
+    }, [user, isSuperAdmin, hasPermission, staffAssignedSiteIds, isRolesLoaded, isStaffLoaded]);
 
     useEffect(() => {
         return () => {

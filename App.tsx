@@ -1488,8 +1488,6 @@ const App: React.FC = () => {
 
   const handleAdminLeaveAction = useCallback(async (requestId: string, newStatus: RequestStatus, adminComments?: string, isBypass?: boolean) => {
     if (!authUser) return;
-    const r = leaveRequests.find(req => req.id === requestId);
-    if (!r) return;
 
     try {
       const { processRequestReview } = await import('./src/services/requestService');
@@ -1525,8 +1523,6 @@ const App: React.FC = () => {
 
   const handleAdminResignationAction = useCallback(async (requestId: string, newStatus: RequestStatus, adminComments?: string, updatedRelievingDate?: string, isBypass?: boolean) => {
     if (!authUser) return;
-    const r = resignationRequests.find(req => req.id === requestId);
-    if (!r) return;
 
     try {
       const { processRequestReview } = await import('./src/services/requestService');
@@ -1586,8 +1582,6 @@ const App: React.FC = () => {
 
   const handleAdminAccountUpdateAction = useCallback(async (requestId: string, newStatus: RequestStatus, adminComments?: string, isBypass?: boolean) => {
     if (!authUser) return;
-    const req = accountUpdateRequests.find(r => r.id === requestId);
-    if (!req) return;
 
     try {
       const { processRequestReview } = await import('./src/services/requestService');
