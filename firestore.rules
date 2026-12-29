@@ -706,7 +706,27 @@ service cloud.firestore {
                      ));
       allow create: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (
                        (hasPermission('BGV_MANAGE') || hasPermission('BGV_DISPATCH_VENDOR')) &&
-                       (hasPermission('BGV_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', '')))
+                       (hasPermission('BGV_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', ''))) &&
+                       request.resource.data.get('status', 'PENDING') in ['PENDING', 'pending', 'Pending'] &&
+                       (request.resource.data.get('bgvDocumentPath', '') == '' ||
+                        (!request.resource.data.get('bgvDocumentPath', '').matches('.*\\.\\..*') &&
+                         request.resource.data.get('employeeId', '') != '' &&
+                         request.resource.data.get('bgvDocumentPath', '').matches('^employees/' + request.resource.data.get('employeeId', '') + '/bgv/[^/]+$'))) &&
+                       (request.resource.data.get('aadhaarDocPath', '') == '' ||
+                        (!request.resource.data.get('aadhaarDocPath', '').matches('.*\\.\\..*') && (
+                          (request.resource.data.get('employeeId', '') != '' && request.resource.data.get('aadhaarDocPath', '').matches('^(employees|onboarding)/' + request.resource.data.get('employeeId', '') + '/.+$')) ||
+                          (request.resource.data.get('employeeDocId', '') != '' && request.resource.data.get('aadhaarDocPath', '').matches('^(employees|onboarding)/' + request.resource.data.get('employeeDocId', '') + '/.+$')) ||
+                          (request.resource.data.get('submissionId', '') != '' && request.resource.data.get('aadhaarDocPath', '').matches('^onboarding/' + request.resource.data.get('submissionId', '') + '/.+$')) ||
+                          (request.resource.data.get('portalId', '') != '' && request.resource.data.get('aadhaarDocPath', '').matches('^onboarding/' + request.resource.data.get('portalId', '') + '/.+$'))
+                        ))) &&
+                       (request.resource.data.get('photoUrl', '') == '' ||
+                        (!request.resource.data.get('photoUrl', '').matches('.*\\.\\..*') && (
+                          request.resource.data.get('photoUrl', '').matches('^https://.+$') ||
+                          (request.resource.data.get('employeeId', '') != '' && request.resource.data.get('photoUrl', '').matches('^(employees|onboarding)/' + request.resource.data.get('employeeId', '') + '/.+$')) ||
+                          (request.resource.data.get('employeeDocId', '') != '' && request.resource.data.get('photoUrl', '').matches('^(employees|onboarding)/' + request.resource.data.get('employeeDocId', '') + '/.+$')) ||
+                          (request.resource.data.get('submissionId', '') != '' && request.resource.data.get('photoUrl', '').matches('^onboarding/' + request.resource.data.get('submissionId', '') + '/.+$')) ||
+                          (request.resource.data.get('portalId', '') != '' && request.resource.data.get('photoUrl', '').matches('^onboarding/' + request.resource.data.get('portalId', '') + '/.+$'))
+                        )))
                      ));
       // SEC-06, UDF-AUD-09, UDF-AUD-422, #574 & Phase 5 (#1, #2): Finalized records cannot be reopened via client updates;
       // enforce module-only BGV_VIEW_SCOPE_ALL, destination siteId scope, strict staff/vendor allowlists, and vendor bgvDocumentPath prefix.

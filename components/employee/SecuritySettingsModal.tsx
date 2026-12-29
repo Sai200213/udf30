@@ -23,6 +23,8 @@ const SecuritySettingsModal: React.FC<SecuritySettingsModalProps> = ({
     const [newPassword, setNewPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
     const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+    const [googlePasswordVerified, setGooglePasswordVerified] = useState(false);
+    const googleHelperRef = useRef<{ getGoogleCredentialSafely: () => Promise<any> } | null>(null);
     const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     useEffect(() => {
@@ -39,6 +41,7 @@ const SecuritySettingsModal: React.FC<SecuritySettingsModalProps> = ({
             setConfirmPassword('');
             setStatus('idle');
             setMsg('');
+            setGooglePasswordVerified(false);
             if (initialTab) setActiveTab(initialTab);
         }
     }, [isOpen, initialTab]);
@@ -81,41 +84,66 @@ const SecuritySettingsModal: React.FC<SecuritySettingsModalProps> = ({
         }
     };
 
-    const handleLinkGoogle = async () => {
+    const handleVerifyPasswordForGoogle = async () => {
         setStatus('loading');
         setMsg('');
         try {
-            // 1. Verify password FIRST (before doing anything else)
-            const { checkEmployeePassword } = await import('../../src/services/employeeService');
+            // Step 1: Verify password & preload Google helper BEFORE the popup click so Chrome keeps user gesture active
+            const [{ checkEmployeePassword }, helperMod] = await Promise.all([
+                import('../../src/services/employeeService'),
+                import('../../src/utils/googleAuthHelper')
+            ]);
             await checkEmployeePassword(employeeId, currentPassword);
-
-            // 2. Open Google popup safely (without replacing core auth session, UDF-AUD-49)
-            const { getGoogleCredentialSafely } = await import('../../src/utils/googleAuthHelper');
-            const googleResult = await getGoogleCredentialSafely();
-            if (!googleResult.uid || !googleResult.email) throw new Error('Google selection failed.');
-
-            // 3. Link via Cloud Function (atomically links/updates Google account in backend)
-            const { linkGoogleAccount } = await import('../../src/services/employeeService');
-            await linkGoogleAccount(employeeId, currentPassword, googleResult.uid, googleResult.email, googleResult.idToken);
-
-            setStatus('success');
-            setMsg(activeTab === 'change_google'
-                ? `Google account changed to ${googleResult.email}!`
-                : `Google account (${googleResult.email}) linked! You can now use Google to log in.`);
-            if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-            closeTimerRef.current = setTimeout(() => onClose(), 2500);
+            googleHelperRef.current = helperMod;
+            setGooglePasswordVerified(true);
+            setStatus('idle');
         } catch (err: any) {
             console.error(err);
+            setGooglePasswordVerified(false);
             setStatus('error');
-            setMsg(err.message || 'Failed to link Google account.');
+            setMsg(err.message || 'Incorrect current password.');
         }
+    };
+
+    const handleSelectGoogleAndLink = () => {
+        const helper = googleHelperRef.current;
+        if (!helper) {
+            setGooglePasswordVerified(false);
+            setStatus('error');
+            setMsg('Please verify your password again.');
+            return;
+        }
+        // Step 2: Launch popup SYNCHRONOUSLY inside click handler (zero awaits beforehand -> prevents auth/popup-blocked)
+        setStatus('loading');
+        setMsg('');
+        const popupPromise = helper.getGoogleCredentialSafely();
+        popupPromise
+            .then(async (googleResult: any) => {
+                if (!googleResult.uid || !googleResult.email) throw new Error('Google selection failed.');
+                const { linkGoogleAccount } = await import('../../src/services/employeeService');
+                await linkGoogleAccount(employeeId, currentPassword, googleResult.uid, googleResult.email, googleResult.idToken);
+
+                setStatus('success');
+                setMsg(activeTab === 'change_google'
+                    ? `Google account changed to ${googleResult.email}!`
+                    : `Google account (${googleResult.email}) linked! You can now use Google to log in.`);
+                if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+                closeTimerRef.current = setTimeout(() => onClose(), 2500);
+            })
+            .catch((err: any) => {
+                console.error(err);
+                setStatus('error');
+                setMsg(err.message || 'Failed to link Google account.');
+            });
     };
 
     const handleSubmit = () => {
         if (activeTab === 'change_password') {
             handleChangePassword();
+        } else if (!googlePasswordVerified) {
+            handleVerifyPasswordForGoogle();
         } else {
-            handleLinkGoogle();
+            handleSelectGoogleAndLink();
         }
     };
 
@@ -309,10 +337,17 @@ const SecuritySettingsModal: React.FC<SecuritySettingsModalProps> = ({
                                     </>
                                 )}
 
-                                {activeTab === 'link_google' && (
+                                {activeTab !== 'change_password' && googlePasswordVerified && (
+                                    <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 text-xs text-emerald-800 flex items-start gap-2">
+                                        <CheckCircle size={14} className="mt-0.5 flex-shrink-0" />
+                                        <span>Password verified! Click <strong>Select Google Account</strong> below to open the Google sign-in window.</span>
+                                    </div>
+                                )}
+
+                                {activeTab === 'link_google' && !googlePasswordVerified && (
                                     <div className="bg-blue-50 border border-blue-100 rounded-lg p-3 text-xs text-blue-700 flex items-start gap-2">
                                         <LinkIcon size={14} className="mt-0.5 flex-shrink-0" />
-                                        <span>After verifying your password, a Google sign-in popup will appear. Link your Google account to enable one-click login.</span>
+                                        <span>Step 1: Verify your current password. Step 2: Click <strong>Select Google Account</strong> to link one-click login.</span>
                                     </div>
                                 )}
 
@@ -345,10 +380,15 @@ const SecuritySettingsModal: React.FC<SecuritySettingsModalProps> = ({
                                                 <Lock size={15} />
                                                 Change Password
                                             </>
+                                        ) : !googlePasswordVerified ? (
+                                            <>
+                                                <Lock size={15} />
+                                                Verify Password
+                                            </>
                                         ) : (
                                             <>
                                                 <LinkIcon size={15} />
-                                                Link Google
+                                                Select Google Account
                                             </>
                                         )}
                                     </button>
