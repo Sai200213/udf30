@@ -111,7 +111,7 @@ interface AdminPortalPageProps {
   resignationRequests: ResignationRequest[];
   onResignationAction: (requestId: string, newStatus: RequestStatus, adminComments?: string, updatedRelievingDate?: string, isBypass?: boolean) => void;
   onRevertWorkflowRequest: (moduleId: 'LEAVES' | 'ACCOUNT_UPDATES' | 'RESIGNATIONS', requestId: string, level: number) => void;
-  onDeleteRequest: (moduleId: 'LEAVES' | 'ACCOUNT_UPDATES' | 'RESIGNATIONS', requestId: string) => void;
+  onDeleteRequest: (moduleId: 'LEAVES' | 'ACCOUNT_UPDATES' | 'RESIGNATIONS', requestId: string) => void | boolean | Promise<void | boolean>;
   onDeleteDiscipline: (actionId: string) => void;
 
   // Management (Onboarding specific but handlers passed here)

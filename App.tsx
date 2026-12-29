@@ -2117,8 +2117,8 @@ const App: React.FC = () => {
   }, [authUser, logSystemAction, sendNotification, refreshGlobalStats, leaveRequests, assertAdminWritable]);
 
 
-  const handleDeleteWorkflowRequest = useCallback(async (moduleId: 'LEAVES' | 'ACCOUNT_UPDATES' | 'RESIGNATIONS', requestId: string) => {
-    if (!assertAdminWritable()) return;
+  const handleDeleteWorkflowRequest = useCallback(async (moduleId: 'LEAVES' | 'ACCOUNT_UPDATES' | 'RESIGNATIONS', requestId: string): Promise<boolean> => {
+    if (!assertAdminWritable()) return false;
     try {
       if (window.confirm(`PERMANENT DELETE: Are you sure you want to delete this ${moduleId.toLowerCase().replace('_', ' ')} request?`)) {
         const res = await deleteWorkflowRequestServerCall(moduleId, requestId);
@@ -2132,9 +2132,12 @@ const App: React.FC = () => {
         const refundNote = res.refundedDays > 0 ? ` (${res.refundedDays} leave day(s) refunded atomically).` : '';
         sendNotification(authUser?.id || 'admin', `${moduleId.replace('_', ' ')} request deleted successfully.${refundNote}`, 'success');
         refreshGlobalStats();
+        return true;
       }
+      return false;
     } catch (err: any) {
       alert(`Delete Failed: ${err.message}`);
+      return false;
     }
   }, [authUser, sendNotification, refreshGlobalStats, setLeaveRequests, setAccountUpdateRequests, setResignationRequests, assertAdminWritable]);
 

@@ -2106,6 +2106,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                   try {
                                     await onSoftDelete(managementTarget.id);
                                     setPaginatedData(prev => prev.filter(emp => emp.id !== managementTarget.id));
+                                    refreshCompanyStats();
                                     setIsManagementModalOpen(false);
                                   } catch (err: any) {
                                     alert(`Failed to move to Recycle Bin: ${err?.message || 'Unknown error'}`);
@@ -2850,6 +2851,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                             isRehiring ? selectedFolders : []
                           );
                           setPaginatedData(prev => prev.filter(emp => emp.id !== managementTarget.id));
+                          refreshCompanyStats();
                           setIsRejoinModalOpen(false);
                           setIsManagementModalOpen(false);
                           setIsRehiring(false);

@@ -31,7 +31,7 @@ interface AdminLeaveManagementPageProps {
     leavePolicy: LeavePolicy;
     onUpdateLeavePolicy?: (policy: LeavePolicy) => void | Promise<void>;
     onRevert?: (requestId: string, level: number) => void;
-    onDelete?: (requestId: string) => void | Promise<void>;
+    onDelete?: (requestId: string) => void | boolean | Promise<void | boolean>;
     allowedSiteIds?: string[];
 }
 
@@ -368,7 +368,13 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                     }} className={`flex items-center space-x-2 px-4 py-2 border-b-2 font-medium text-sm transition-colors ${activeTab === 'POLICY' ? 'border-purple-600 text-purple-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
                         <Settings size={18} /><span>Leave Policy</span>
                     </button>
-                    <button onClick={() => setActiveTab('BALANCES')} className={`flex items-center space-x-2 px-4 py-2 border-b-2 font-medium text-sm transition-colors ${activeTab === 'BALANCES' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
+                    <button onClick={() => {
+                        setActiveTab('BALANCES');
+                        const reloadId = (balanceEmpDoc?.employeeId || balanceEmpId).trim();
+                        if (reloadId) {
+                            void loadEmployeeBalanceAndLedger(reloadId);
+                        }
+                    }} className={`flex items-center space-x-2 px-4 py-2 border-b-2 font-medium text-sm transition-colors ${activeTab === 'BALANCES' ? 'border-emerald-600 text-emerald-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
                         <Wallet size={18} /><span>Balances &amp; Ledger</span>
                     </button>
                 </div>
@@ -379,7 +385,7 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                     <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
                         <div className="flex gap-2">
                             {['ALL', RequestStatus.PENDING, RequestStatus.APPROVED, RequestStatus.REJECTED].map(s => {
-                                const pendingCount = (leaveRequests || []).filter(r => r.status === RequestStatus.PENDING).length;
+                                const pendingCount = allRequests.filter(r => r.status === RequestStatus.PENDING).length;
                                 const activeCount = s === 'ALL' ? allRequests.length : allRequests.filter(r => r.status === s).length;
                                 const label = s === 'ALL' ? 'Total' : s;
                                 const showCount = s === RequestStatus.PENDING || (filterStatus === s && !isLoadingHistorical);
@@ -673,11 +679,14 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                                     size="sm"
                                     onClick={async () => {
                                         if (onDelete && selectedRequest) {
-                                            if (!window.confirm('Are you sure you want to permanently delete this leave record?')) return;
                                             const idToDelete = selectedRequest.id;
                                             try {
-                                                await onDelete(idToDelete);
+                                                const deleted = await onDelete(idToDelete);
+                                                if (deleted === false) return;
                                                 setHistoricalRequests(prev => prev.filter(r => r.id !== idToDelete));
+                                                if (balanceEmpDoc?.employeeId && balanceEmpDoc.employeeId === selectedRequest.employeeId) {
+                                                    void loadEmployeeBalanceAndLedger(balanceEmpDoc.employeeId);
+                                                }
                                                 closeDetailsModal();
                                             } catch (err: any) {
                                                 alert(`Failed to delete leave record: ${err?.message || 'Unknown error'}`);

@@ -241,7 +241,6 @@ const AdminDisciplinaryPage: React.FC<AdminDisciplinaryPageProps> = ({
                 <button
                   onClick={() => {
                     if (!canDeleteDiscipline) return;
-                    if (!window.confirm(`Are you sure you want to delete the disciplinary record for "${action.employeeName}"?`)) return;
                     onDeleteDiscipline?.(action.id);
                   }}
                   className="text-red-400 hover:text-red-700 transition-colors p-1"
@@ -303,7 +302,6 @@ const AdminDisciplinaryPage: React.FC<AdminDisciplinaryPageProps> = ({
                     <button
                       onClick={() => {
                         if (!canDeleteDiscipline) return;
-                        if (!window.confirm(`Are you sure you want to delete the disciplinary record for "${action.employeeName}"?`)) return;
                         onDeleteDiscipline?.(action.id);
                       }}
                       className="text-red-400 hover:text-red-700 transition-colors"

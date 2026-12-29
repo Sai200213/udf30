@@ -21,7 +21,7 @@ interface AdminAccountUpdateManagementPageProps {
   submittedForms?: SubmittedFormData[];
   authUser: User | null;
   onRevert?: (requestId: string, level: number) => void | Promise<void>;
-  onDelete?: (requestId: string) => void | Promise<void>;
+  onDelete?: (requestId: string) => void | boolean | Promise<void | boolean>;
   allowedSiteIds?: string[];
 }
 
@@ -152,7 +152,7 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex gap-2">
           {['ALL', RequestStatus.PENDING, RequestStatus.APPROVED, RequestStatus.REJECTED].map(s => {
-            const pendingCount = (accountUpdateRequests || []).filter(r => r.status === RequestStatus.PENDING).length;
+            const pendingCount = allRequests.filter(r => r.status === RequestStatus.PENDING).length;
             const activeCount = s === 'ALL' ? allRequests.length : allRequests.filter(r => r.status === s).length;
             const label = s === 'ALL' ? 'Total' : s;
             const showCount = s === RequestStatus.PENDING || (filterStatus === s && !isLoadingHistorical);
@@ -337,10 +337,11 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
                 <Button
                   variant="danger"
                   size="sm"
-                  onClick={() => {
+                  onClick={async () => {
                     if (onDelete && selectedRequest) {
                       const idToDelete = selectedRequest.id;
-                      onDelete(idToDelete);
+                      const deleted = await onDelete(idToDelete);
+                      if (deleted === false) return;
                       setHistoricalRequests(prev => prev.filter(r => r.id !== idToDelete));
                       closeDetailsModal();
                     }

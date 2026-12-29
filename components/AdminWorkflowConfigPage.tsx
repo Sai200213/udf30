@@ -4,7 +4,7 @@ import { WorkflowConfig, Role, ApprovalLevel, PortalConfig, ClientIdDefinition }
 import Button from './common/Button';
 import Select from './common/Select';
 import Input from './common/Input';
-import { GitBranch, Plus, Trash2, ArrowRight, ToggleLeft, ToggleRight, Layout, CalendarCheck, UserCheck, UserMinus, Gavel, ShieldHalf, ChevronDown, ChevronRight, Eye, EyeOff, AlertTriangle } from 'lucide-react';
+import { GitBranch, Plus, Trash2, ArrowRight, ToggleLeft, ToggleRight, Layout, CalendarCheck, CalendarDays, UserCheck, UserMinus, Gavel, ShieldCheck, ShieldHalf, ChevronDown, ChevronRight, Eye, EyeOff, AlertTriangle } from 'lucide-react';
 
 interface AdminWorkflowConfigPageProps {
   workflowConfigs: WorkflowConfig[];
@@ -174,7 +174,7 @@ const AdminWorkflowConfigPage: React.FC<AdminWorkflowConfigPageProps> = ({ workf
   };
 
   const renderModuleToggle = (key: keyof PortalConfig, label: string, icon: React.ReactNode, description: string) => {
-      const isEnabled = portalConfig[key];
+      const isEnabled = Boolean(portalConfig[key]);
       return (
         <div className={`p-4 rounded-lg border flex items-start justify-between transition-colors ${isEnabled ? 'bg-white border-green-200' : 'bg-gray-50 border-gray-200'}`}>
             <div className="flex items-start">
@@ -273,6 +273,18 @@ const AdminWorkflowConfigPage: React.FC<AdminWorkflowConfigPageProps> = ({ workf
                         'Disciplinary Records', 
                         <Gavel size={20}/>, 
                         'Allow employees to view their disciplinary history and warnings.'
+                    )}
+                    {renderModuleToggle(
+                        'enableAttendance', 
+                        'Daily Attendance Calendar', 
+                        <CalendarDays size={20}/>, 
+                        'Allow employees to mark daily attendance and track visit streaks.'
+                    )}
+                    {renderModuleToggle(
+                        'enableSafetyQuiz', 
+                        'Daily Safety Quiz', 
+                        <ShieldCheck size={20}/>, 
+                        'Allow employees to take daily safety quizzes and earn reward points.'
                     )}
                 </div>
             </section>

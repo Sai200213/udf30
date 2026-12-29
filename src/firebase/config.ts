@@ -129,6 +129,14 @@ if (import.meta.env.DEV) {
 // --- Authentication Helper for Public Users ---
 // Ensures the user is at least signed in anonymously (required for Firestore/Functions access)
 export const ensureAuthenticated = async () => {
+    // Wait for Firebase Auth to finish restoring any persisted login session before falling back to anonymous
+    if (!auth.currentUser && typeof auth.authStateReady === 'function') {
+        try {
+            await auth.authStateReady();
+        } catch {
+            // Fall through to currentUser / anonymous login
+        }
+    }
     let user = auth.currentUser;
     if (!user) {
         const { signInAnonymously } = await import('firebase/auth');

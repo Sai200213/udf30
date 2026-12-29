@@ -22,7 +22,7 @@ interface AdminResignationManagementPageProps {
   submittedForms?: SubmittedFormData[];
   authUser: User | null;
   onRevert?: (requestId: string, level: number) => void;
-  onDelete?: (requestId: string) => void;
+  onDelete?: (requestId: string) => void | boolean | Promise<void | boolean>;
   allowedSiteIds?: string[];
 }
 
@@ -116,19 +116,18 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
   }, [resignationRequests, historicalRequests]);
 
   const filteredRequests = useMemo(() => {
-    const baseList = filterStatus === RequestStatus.PENDING ? resignationRequests : allCombinedRequests;
-    return baseList.filter(req => {
+    return allCombinedRequests.filter(req => {
       const matchesStatus = filterStatus === 'ALL' || req.status === filterStatus;
       return matchesStatus;
     }).sort((a, b) => new Date(b.submissionDate).getTime() - new Date(a.submissionDate).getTime());
-  }, [resignationRequests, allCombinedRequests, filterStatus]);
+  }, [allCombinedRequests, filterStatus]);
 
   return (
     <div className="p-0">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex gap-2">
           {['ALL', RequestStatus.PENDING, RequestStatus.APPROVED, RequestStatus.REJECTED].map(s => {
-            const pendingCount = (resignationRequests || []).filter(r => r.status === RequestStatus.PENDING).length;
+            const pendingCount = allCombinedRequests.filter(r => r.status === RequestStatus.PENDING).length;
             const activeCount = s === 'ALL'
               ? allCombinedRequests.length
               : allCombinedRequests.filter(r => r.status === s).length;
@@ -289,9 +288,10 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
                 <Button
                   variant="danger"
                   size="sm"
-                  onClick={() => {
+                  onClick={async () => {
                     if (onDelete) {
-                      onDelete(selectedRequest.id);
+                      const deleted = await onDelete(selectedRequest.id);
+                      if (deleted === false) return;
                       closeDetailsModal();
                     }
                   }}
