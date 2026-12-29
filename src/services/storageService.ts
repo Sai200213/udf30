@@ -546,7 +546,10 @@ export const uploadSubmissionDocument = async (
     const uid = user?.uid;
     if (!uid) throw new Error('User must be authenticated to upload documents.');
 
-    // Prefer customFolder if explicitly provided, otherwise fallback to user UID which is always authorized by getUploadUrl
+    // Require a persistent draft/application ID folder so onboarding files never split under ownerUid
+    if (!customFolder && !correctionAuth) {
+        throw new Error('Application draft ID must be generated before uploading documents.');
+    }
     const folderName = sanitizeStorageSegment(customFolder || uid);
     const safeFieldId = sanitizeStorageSegment(fieldId);
     const storagePath = `onboarding/${folderName}/${safeFieldId}/${safeName}`;

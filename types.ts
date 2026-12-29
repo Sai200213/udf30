@@ -23,7 +23,7 @@ export interface FormField {
   // Specific Validation Settings
   minLength?: number;
   maxLength?: number;
-  allowedPattern?: 'alphabets' | 'numbers' | 'alphanumeric' | 'any' | 'alphanumeric_special';
+  allowedPattern?: 'alphabets' | 'numbers' | 'numbers_only' | 'alphanumeric' | 'any' | 'alphanumeric_special';
   allowedFileTypes?: string; // e.g. .pdf,.jpg,.png
   maxFileSizeMB?: number;
   minAge?: number;
@@ -65,6 +65,8 @@ export interface EmployeeFieldProps {
   /** Optional map from option value to display label (e.g. siteId → siteName). */
   optionLabels?: Record<string, string>;
   draftId?: string;
+  /** Ensures a persistent UDF-... draft/application ID exists before uploading any document. */
+  ensureDraftId?: () => Promise<string>;
   /** When true, parent owns old Storage file deletion (e.g. to check shared Aadhaar PDF paths safely). */
   deferStorageDelete?: boolean;
 }

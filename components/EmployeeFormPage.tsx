@@ -456,6 +456,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
   const passwordInputRef = useRef<HTMLInputElement>(null);
   const autoSaveTimeout = useRef<NodeJS.Timeout | null>(null);
   const isSavingRef = useRef(false);  // Use ref (not state) to avoid re-triggering the effect
+  const inFlightDraftIdPromiseRef = useRef<Promise<string> | null>(null);
   const pendingSaveStepRef = useRef<number | null>(null); // Queues rapid saves so uploads/steps are never dropped
   const lastSavedDataRef = useRef<string>(''); // Track last saved snapshot to avoid duplicate saves
   const hasShownFirstSavePopup = useRef(false); // Show recovery code popup only ONCE for guests
@@ -510,10 +511,43 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
     } catch (e) { /* quota exceeded — ignore */ }
   }, [formData]);
 
+  // ─── Guarantee a persistent UDF-... draft/application ID before ANY file upload ───
+  const ensureDraftId = useCallback(async (overrideData?: Record<string, any>): Promise<string> => {
+    if (savedDraftIdRef.current) return savedDraftIdRef.current;
+    if (inFlightDraftIdPromiseRef.current) {
+      const pending = await inFlightDraftIdPromiseRef.current;
+      if (pending) return pending;
+      if (savedDraftIdRef.current) return savedDraftIdRef.current;
+    }
+
+    const promise = (async () => {
+      const payload = overrideData || formDataRef.current;
+      const step = currentStepRef.current;
+      const createdId = await onSaveDraft(payload, step, savedDraftIdRef.current || undefined);
+      if (!createdId) {
+        throw new Error('Could not initialize application draft ID before uploading.');
+      }
+      savedDraftIdRef.current = createdId;
+      setSavedDraftId(createdId);
+      sessionStorage.setItem(SS_SAVED_DRAFT_ID, JSON.stringify(createdId));
+      localStorage.setItem(SS_SAVED_DRAFT_ID, JSON.stringify(createdId));
+      return createdId;
+    })().finally(() => {
+      inFlightDraftIdPromiseRef.current = null;
+    });
+
+    inFlightDraftIdPromiseRef.current = promise;
+    return promise;
+  }, [onSaveDraft]);
+
   // ─── Milestone Draft Sync: Synchronizes local draft to Firestore cleanly with save queueing ───
   const syncDraftMilestone = useCallback(async (stepToSave?: number) => {
     const targetStep = stepToSave !== undefined ? stepToSave : currentStepRef.current;
     if (!hasSelectedAuth || isFormEmpty(formDataRef.current, referralInvite)) return;
+
+    if (inFlightDraftIdPromiseRef.current) {
+      await inFlightDraftIdPromiseRef.current.catch(() => '');
+    }
 
     if (isSavingRef.current) {
       pendingSaveStepRef.current = targetStep;
@@ -531,7 +565,18 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
 
         const saveSnapshot = JSON.stringify({ data: latestData, step: stepCursor });
         if (saveSnapshot !== lastSavedDataRef.current) {
-          const draftId = await onSaveDraft(latestData, stepCursor, savedDraftIdRef.current || undefined);
+          const savePromise = onSaveDraft(latestData, stepCursor, savedDraftIdRef.current || undefined);
+          if (!savedDraftIdRef.current) {
+            inFlightDraftIdPromiseRef.current = savePromise;
+          }
+          let draftId = '';
+          try {
+            draftId = await savePromise;
+          } finally {
+            if (inFlightDraftIdPromiseRef.current === savePromise) {
+              inFlightDraftIdPromiseRef.current = null;
+            }
+          }
           if (draftId) {
             savedDraftIdRef.current = draftId;
             setSavedDraftId(draftId);
@@ -1909,18 +1954,8 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
       let originalStoragePath: string | null = null;
 
       try {
-        // Pre-save draft in Firestore so Storage rules recognize folder ownership and create the cloud folder
-        let activeDraftId = savedDraftIdRef.current || savedDraftId;
-        try {
-          activeDraftId = await onSaveDraft({ ...formData, ...updates }, currentStep, activeDraftId || undefined);
-          if (activeDraftId) {
-            savedDraftIdRef.current = activeDraftId;
-            setSavedDraftId(activeDraftId);
-            sessionStorage.setItem(SS_SAVED_DRAFT_ID, JSON.stringify(activeDraftId));
-          }
-        } catch (saveErr) {
-          console.warn('[Aadhaar] Pre-save draft before upload warning:', saveErr);
-        }
+        // Always ensure a persistent UDF-... draft ID exists BEFORE uploading any Aadhaar file
+        const activeDraftId = await ensureDraftId({ ...formData, ...updates });
 
         // 1. Upload the unlocked Aadhaar PDF (for document verification & draft persistence)
         // Skip compression to preserve 100% vector sharpness, clear text, and high quality
@@ -1928,7 +1963,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
           aadharFrontId,
           unlockedFile,
           undefined,
-          activeDraftId || undefined,
+          activeDraftId,
           { skipCompression: true }
         );
         // H-54: Defer deleting prior Aadhaar files until after new upload & draft save succeed (and verify not shared)
@@ -1956,7 +1991,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
           'original_aadhaar',
           originalFile,
           undefined,
-          activeDraftId || undefined,
+          activeDraftId,
           { skipCompression: true, password: password || undefined }
         );
         updates['originalAadhaarStoragePath'] = originalStoragePath;
@@ -2845,6 +2880,7 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
       error: formErrors[field.id],
       disabled: fieldToRender.isDisabled || isSubmitting,
       draftId: savedDraftId || undefined,
+      ensureDraftId,
       // Pass optionLabels only for the site field dropdown
       ...(isSite ? { optionLabels: siteOptionLabels } : {}),
     };

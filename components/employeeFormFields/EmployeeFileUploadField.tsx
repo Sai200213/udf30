@@ -9,7 +9,7 @@ import { uploadSubmissionDocument, autoCompressFile, getSecureURL } from '../../
 
 const MAX_UNCOMPRESSED_CEILING = 15 * 1024 * 1024;
 
-const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, onChange, error, disabled, draftId, deferStorageDelete }) => {
+const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, onChange, error, disabled, draftId, ensureDraftId, deferStorageDelete }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'select' | 'camera' | 'crop'>('select');
   const [modalImageSrc, setModalImageSrc] = useState<string | null>(null);
@@ -225,11 +225,20 @@ const EmployeeFileUploadField: React.FC<EmployeeFieldProps> = ({ field, value, o
         return;
       }
 
+      // Always resolve a persistent UDF-... draft/application ID before uploading so files never split under ownerUid
+      let targetDraftId = draftId || '';
+      if (!targetDraftId && ensureDraftId) {
+        targetDraftId = await ensureDraftId();
+      }
+      if (!targetDraftId) {
+        throw new Error('Could not initialize your application ID before uploading. Please check your connection and try again.');
+      }
+
       const path = await uploadSubmissionDocument(
         field.id,
         fileToUpload,
         (percent) => setUploadProgress(percent),
-        draftId || undefined,
+        targetDraftId,
         { skipCompression: true }
       );
       if (
