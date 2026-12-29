@@ -2097,16 +2097,25 @@ exports.updateEmployeeIdServer = secureOnCall({ timeoutSeconds: 120 }, async (re
         });
     }
 
-    // Atomic uniqueness re-check + reservation on primary employee/submission docs (#514)
+    // Atomic uniqueness re-check + reservation on primary docs and _employee_id_locks (#514)
     if (empSnap?.exists || subSnap?.exists) {
+        const canonicalSubId = subSnap?.id || empSnap?.id || cleanSubId;
+        const newLockRef = db.collection('_employee_id_locks').doc(cleanNewId);
+        const oldLockRef = (effectiveOldId && effectiveOldId !== cleanNewId)
+            ? db.collection('_employee_id_locks').doc(effectiveOldId)
+            : null;
         await db.runTransaction(async (tx) => {
-            const [txEmpSnap, txSubSnap] = await Promise.all([
+            const [txEmpSnap, txSubSnap, newLockSnap, oldLockSnap] = await Promise.all([
                 tx.get(db.collection('employees').where('employeeId', '==', cleanNewId).limit(5)),
-                tx.get(db.collection('onboarding_submissions').where('employeeId', '==', cleanNewId).limit(5))
+                tx.get(db.collection('onboarding_submissions').where('employeeId', '==', cleanNewId).limit(5)),
+                tx.get(newLockRef),
+                oldLockRef ? tx.get(oldLockRef) : Promise.resolve(null)
             ]);
             const hasEmpConflict = txEmpSnap.docs.some(d => d.id !== empSnap?.id && d.id !== cleanSubId);
             const hasSubConflict = txSubSnap.docs.some(d => d.id !== subSnap?.id && d.id !== cleanSubId);
-            if (hasEmpConflict || hasSubConflict) {
+            const lockOwnerSubId = newLockSnap.exists ? String(newLockSnap.data()?.submissionId || '').trim() : '';
+            const hasLockConflict = newLockSnap.exists && lockOwnerSubId && lockOwnerSubId !== canonicalSubId && lockOwnerSubId !== empSnap?.id && lockOwnerSubId !== cleanSubId;
+            if (hasEmpConflict || hasSubConflict || hasLockConflict) {
                 throw new functions.https.HttpsError('already-exists', `Employee ID "${cleanNewId}" is already taken.`);
             }
             if (subSnap?.exists) {
@@ -2114,6 +2123,15 @@ exports.updateEmployeeIdServer = secureOnCall({ timeoutSeconds: 120 }, async (re
             }
             if (empSnap?.exists) {
                 tx.update(empSnap.ref, { employeeId: cleanNewId, lastUpdated: nowIso });
+            }
+            tx.set(newLockRef, {
+                submissionId: canonicalSubId,
+                employeeId: cleanNewId,
+                createdAt: newLockSnap.exists ? (newLockSnap.data()?.createdAt || nowIso) : nowIso,
+                updatedAt: nowIso
+            });
+            if (oldLockRef && oldLockSnap?.exists) {
+                tx.delete(oldLockRef);
             }
         });
     }

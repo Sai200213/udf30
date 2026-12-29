@@ -10153,7 +10153,10 @@ exports.permanentDeleteEmployeeServer = secureOnCall({ timeoutSeconds: 300, memo
         { name: 'bgv_records', field: 'employeeId' },
         { name: 'correction_requests', field: 'targetId' },
         { name: 'correction_requests', field: 'submissionId' },
-        { name: 'draft_submissions', field: 'ownerUid' }
+        { name: 'draft_submissions', field: 'ownerUid' },
+        { name: '_employee_id_locks', directId: true },
+        { name: '_employee_id_locks', field: 'submissionId' },
+        { name: '_employee_id_locks', field: 'employeeId' }
     ];
 
     const commitDeletesInChunks = async (docRefs, label) => {
