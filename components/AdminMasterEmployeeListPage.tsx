@@ -1850,6 +1850,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                 try {
                                   await onRestore(targetId);
                                   setPaginatedData(prev => prev.filter(emp => emp.id !== managementTarget.id));
+                                  refreshCompanyStats();
                                   setIsManagementModalOpen(false);
                                 } catch (err: any) {
                                   alert(`Restore failed: ${err?.message || 'Unknown error'}`);
@@ -1870,7 +1871,6 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
                                 setIsDeletingRecord(true);
                                 try {
                                   await onDelete(managementTarget.id);
-                                  setPaginatedData(prev => prev.filter(emp => emp.id !== managementTarget.id));
                                   setIsManagementModalOpen(false);
                                 } catch (err: any) {
                                   alert(`Purge failed: ${err?.message || 'Unknown error'}`);

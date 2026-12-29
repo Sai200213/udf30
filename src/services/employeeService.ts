@@ -3603,14 +3603,18 @@ export const getEmployeeRecordCounts = async (target: string | EmployeeFullConte
         countUniqueMatchingDocs(RESIGNATION_COL, ['employeeId', 'uid']),
         // 4. Disciplinary Actions
         countUniqueMatchingDocs(DISCIPLINARY_COL, ['employeeId', 'targetUserId', 'uid']),
-        // 5. Leave Balances
+        // 5. Leave Balances & Immutable Leave Ledger
         (async () => {
             const balanceDocIds = new Set<string>();
             const promises = allIds.flatMap(id => [
                 getDocs(query(collection(db, LEAVE_BALANCES_COL), where('employeeId', '==', id)))
-                    .then(snap => snap.docs.forEach(d => balanceDocIds.add(d.id))).catch(() => { }),
+                    .then(snap => snap.docs.forEach(d => balanceDocIds.add(`bal:${d.id}`))).catch(() => { }),
                 getDoc(doc(db, LEAVE_BALANCES_COL, id))
-                    .then(d => { if (d.exists()) balanceDocIds.add(d.id); }).catch(() => { })
+                    .then(d => { if (d.exists()) balanceDocIds.add(`bal:${d.id}`); }).catch(() => { }),
+                getDocs(query(collection(db, 'leave_ledger'), where('employeeId', '==', id)))
+                    .then(snap => snap.docs.forEach(d => balanceDocIds.add(`led:${d.id}`))).catch(() => { }),
+                getDocs(query(collection(db, 'leave_ledger'), where('employeeDocId', '==', id)))
+                    .then(snap => snap.docs.forEach(d => balanceDocIds.add(`led:${d.id}`))).catch(() => { })
             ]);
             await Promise.all(promises);
             return balanceDocIds.size;

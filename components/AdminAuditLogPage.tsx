@@ -247,25 +247,25 @@ const AdminAuditLogPage: React.FC<AdminAuditLogPageProps> = ({ userRole, isSuper
                             <option value="EXPORT">EXPORT</option>
                         </select>
                     </div>
-                    <div className="lg:col-span-3 flex items-center gap-2">
-                        <div className="relative flex-1">
+                    <div className="lg:col-span-3 flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
+                        <div className="relative flex-1 min-w-0">
                             <Calendar className="absolute left-2.5 top-2.5 text-gray-400 pointer-events-none" size={14} />
                             <input
                                 type="date"
                                 value={startDate}
                                 onChange={e => setStartDate(e.target.value)}
                                 title="From Date"
-                                className="pl-8 pr-2 w-full border border-gray-300 rounded-md py-2 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none bg-white"
+                                className="pl-8 pr-2 w-full min-w-0 max-w-full border border-gray-300 rounded-md py-2 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none bg-white"
                             />
                         </div>
-                        <span className="text-gray-400 text-xs">to</span>
-                        <div className="relative flex-1">
+                        <span className="text-gray-400 text-xs self-center">to</span>
+                        <div className="relative flex-1 min-w-0">
                             <input
                                 type="date"
                                 value={endDate}
                                 onChange={e => setEndDate(e.target.value)}
                                 title="To Date"
-                                className="px-2 w-full border border-gray-300 rounded-md py-2 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none bg-white"
+                                className="px-2 w-full min-w-0 max-w-full border border-gray-300 rounded-md py-2 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none bg-white"
                             />
                         </div>
                         {(startDate || endDate) && (

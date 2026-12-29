@@ -78,6 +78,19 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
     setAdminComments('');
   };
 
+  const refreshHistoricalSnapshot = () => {
+    if (filterStatus === RequestStatus.APPROVED || filterStatus === RequestStatus.REJECTED || filterStatus === 'ALL') {
+      const targetStatus = filterStatus === 'ALL' ? undefined : filterStatus;
+      fetchAccountUpdateRequestsPage(targetStatus, allowedSiteIds, 50, null)
+        .then(res => {
+          setHistoricalRequests(res.items);
+          setHistoricalCursor(res.lastDoc);
+          setHistoricalHasMore(res.hasMore);
+        })
+        .catch(() => {});
+    }
+  };
+
   // Fetch paginated history when Approved, Rejected, or All is active (UDF-AUD-131)
   useEffect(() => {
     if (filterStatus === RequestStatus.APPROVED || filterStatus === RequestStatus.REJECTED || filterStatus === 'ALL') {
@@ -408,6 +421,8 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
                                   setIsProcessingAction(true);
                                   try {
                                     await onRevert?.(selectedRequest.id, target);
+                                    setHistoricalRequests(prev => prev.map(r => r.id === selectedRequest.id ? { ...r, status: RequestStatus.PENDING, currentLevel: target } : r));
+                                    refreshHistoricalSnapshot();
                                     closeDetailsModal();
                                   } finally {
                                     setIsProcessingAction(false);
@@ -433,6 +448,8 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
                           setIsProcessingAction(true);
                           try {
                             await onAction(selectedRequest.id, RequestStatus.REJECTED, adminComments);
+                            setHistoricalRequests(prev => prev.map(r => r.id === selectedRequest.id ? { ...r, status: RequestStatus.REJECTED } : r));
+                            refreshHistoricalSnapshot();
                             closeDetailsModal();
                           } finally {
                             setIsProcessingAction(false);
@@ -458,6 +475,12 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
                               setIsProcessingAction(true);
                               try {
                                 await onAction(selectedRequest.id, RequestStatus.APPROVED, adminComments, false);
+                                if (!hasMoreLevels) {
+                                  setHistoricalRequests(prev => prev.map(r => r.id === selectedRequest.id ? { ...r, status: RequestStatus.APPROVED } : r));
+                                } else {
+                                  setHistoricalRequests(prev => prev.map(r => r.id === selectedRequest.id ? { ...r, currentLevel: effectiveLevel + 1 } : r));
+                                }
+                                refreshHistoricalSnapshot();
                                 closeDetailsModal();
                               } finally {
                                 setIsProcessingAction(false);
@@ -477,6 +500,8 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
                                   setIsProcessingAction(true);
                                   try {
                                     await onAction(selectedRequest.id, RequestStatus.APPROVED, adminComments, true); 
+                                    setHistoricalRequests(prev => prev.map(r => r.id === selectedRequest.id ? { ...r, status: RequestStatus.APPROVED } : r));
+                                    refreshHistoricalSnapshot();
                                     closeDetailsModal(); 
                                   } finally {
                                     setIsProcessingAction(false);

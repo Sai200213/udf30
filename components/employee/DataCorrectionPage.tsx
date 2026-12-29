@@ -278,12 +278,14 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
   const autoVerifyAttemptedRef = useRef<string | null>(null);
   useEffect(() => {
     if (!token || !requestDoc || requestDoc.status !== 'pending' || sessionToken) return;
-    if (autoVerifyAttemptedRef.current === token) return;
-    const isSignedInEmployee = requestDoc.targetType === 'employee' && Boolean(authUser);
-    const isSignedInGoogle = authNeededProvider === 'google' && Boolean(currentUser && !currentUser.isAnonymous);
+    const activeUid = currentUser && !currentUser.isAnonymous ? String(currentUser.uid || '') : '';
+    const isSignedInEmployee = requestDoc.targetType === 'employee' && (Boolean(authUser) || Boolean(activeUid));
+    const isSignedInGoogle = authNeededProvider === 'google' && Boolean(activeUid);
     if (!isSignedInEmployee && !isSignedInGoogle) return;
 
-    autoVerifyAttemptedRef.current = token;
+    const attemptKey = `${token}:${activeUid || authUser?.id || ''}`;
+    if (autoVerifyAttemptedRef.current === attemptKey) return;
+    autoVerifyAttemptedRef.current = attemptKey;
     verifyCorrectionIdentityClient(token, '', '')
       .then((serverVerify) => {
         if (serverVerify && serverVerify.success) {
@@ -305,10 +307,12 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
           });
           setFormData(initialValues);
           setGuestVerified(true);
+          setAuthActionError(null);
         }
       })
-      .catch(() => {
-        // Leave locked for explicit sign-in / account switch
+      .catch((err) => {
+        console.warn('[DataCorrectionPage] Auto-verify failed for signed-in session:', err?.message || err);
+        setAuthActionError(err?.message || 'Unable to verify your signed-in session for this correction link.');
       });
   }, [token, requestDoc, sessionToken, authUser, authNeededProvider, currentUser]);
 
@@ -322,6 +326,10 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
     }
 
     if (requestDoc.targetType === 'employee') {
+      // Server-verified HMAC session (handles /correct-details isolated portal mode where AuthContext skips authUser hydration)
+      if (guestVerified && Boolean(sessionToken)) {
+        return true;
+      }
       // Active Employee: verify against doc ID, Employee ID, Portal ID, or record UID
       if (!authUser) return false;
       const targetId = String(requestDoc.targetId || '').trim().toLowerCase();

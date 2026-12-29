@@ -112,6 +112,8 @@ const EmployeeLoginPage: React.FC<EmployeeLoginPageProps> = ({
         const msg = err?.message || err?.details || '';
         if (msg.includes('Too many failed attempts')) {
           setError('Account temporarily locked due to too many failed attempts. Try again in 1 hour.');
+        } else if (msg.includes('Disabled employees cannot log in') || msg.includes('account is disabled')) {
+          setError('This account is disabled or relieved. Relieved employees cannot log in. Please contact HR.');
         } else if (msg.includes('Invalid Employee ID')) {
           setError('Invalid Employee ID or Password. Please ensure your submission has been approved by HR.');
         } else if (msg.includes("Admin Login portal")) {

@@ -514,6 +514,29 @@ const EmployeeDashboardPage: React.FC<EmployeeDashboardPageProps> = (props) => {
 
         {/* Main Content Area */}
         <div className={`flex-1 overflow-y-auto native-content-with-tabs native-main-content ${native ? 'page-enter' : ''}`}>
+          {(employeeData as any)?.activeCorrectionToken && !employeeData?.needsProfileCompletion && (
+            <div className="mb-4 bg-amber-50 border border-amber-300 rounded-xl p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+              <div className="flex items-start sm:items-center gap-3">
+                <div className="p-2 rounded-full bg-amber-100 text-amber-700 shrink-0">
+                  <AlertCircle size={18} />
+                </div>
+                <div>
+                  <h4 className="font-bold text-sm text-amber-900">Action Required: Data Correction</h4>
+                  <p className="text-xs text-amber-800">HR has requested an update to your profile details. Please review and submit your corrections.</p>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="primary"
+                className="bg-amber-600 hover:bg-amber-700 border-none text-white text-xs shrink-0"
+                onClick={() => {
+                  window.location.href = `/correct-details?token=${encodeURIComponent(String((employeeData as any).activeCorrectionToken))}`;
+                }}
+              >
+                Update Details
+              </Button>
+            </div>
+          )}
           {employeeData?.needsProfileCompletion && activeView !== AppView.DOCUMENT_UPLOAD && (
             <div className={`mb-4 border rounded-xl p-3 flex items-center justify-between shadow-sm ${(employeeData as any).profileStatus === 'waiting_for_admin'
               ? 'bg-blue-50 border-blue-200'
