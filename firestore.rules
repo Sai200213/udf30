@@ -345,9 +345,15 @@ service cloud.firestore {
           resource.data.get('activeSessionUid', '') == request.auth.uid ||
           (request.auth.token.get('email_verified', false) == true && resource.data.ownerEmail == request.auth.token.email)
         ));
-      // Anyone authenticated can create their draft by recovery code ID (bind ownerUid to caller unless admin)
-      allow create: if isPortalWritable() && isAuthenticated() && (
-        (isSuperAdmin() || canAdminManageEmployees()) || request.resource.data.get('ownerUid', '') == request.auth.uid
+      // Anyone authenticated can create their draft by recovery code ID (always bind ownerUid to caller unless SuperAdmin; staff also site-scoped)
+      allow create: if (isPortalWritable() || isSuperAdmin()) && isAuthenticated() && (
+        isSuperAdmin() || (
+          request.resource.data.get('ownerUid', '') == request.auth.uid &&
+          (!canAdminManageEmployees() ||
+           hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') ||
+           request.resource.data.get('siteId', '') == '' ||
+           canStaffViewSite(request.resource.data.get('siteId', '')))
+        )
       );
       // Updates require authorized submission staff (scoped) or owner; lock ownership/Google flags except valid Guest -> Google link upgrade (#553)
       allow update: if (isPortalWritable() || isSuperAdmin()) && (
