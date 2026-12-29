@@ -9,6 +9,7 @@ import {
   doc, 
   addDoc, 
   updateDoc, 
+  deleteDoc,
   serverTimestamp, 
   setDoc,
   getDocs,
@@ -900,6 +901,23 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
     }
   };
 
+  // Permanently delete a revoked referral invite (SuperAdmin only)
+  const handleDeleteInvite = async (inviteId: string) => {
+    if (!isSuperAdmin || isRevokingInvite) return;
+    if (!window.confirm(`Permanently delete revoked referral invite "${inviteId}"? This cannot be undone.`)) return;
+    setIsRevokingInvite(true);
+    try {
+      await deleteDoc(doc(db, 'referral_invites', inviteId));
+      await logSystemAction('DELETE', 'INVITES', `Permanently deleted referral invite link ${inviteId}`);
+      showInviteAlert('Referral link permanently deleted.', 'success');
+    } catch (err) {
+      log.error('Error permanently deleting invite:', err);
+      showInviteAlert('Failed to delete referral link. Please try again.');
+    } finally {
+      setIsRevokingInvite(false);
+    }
+  };
+
   // Edit Referral Invite Actions
   const openEditModal = (invite: ReferralInvite) => {
     setInviteToEdit(invite);
@@ -1561,6 +1579,9 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
                         {(isSuperAdmin || hasPermission(Permission.INVITES_EDIT)) && displayStatus === 'Active' && (
                           <button onClick={() => openEditModal(invite)} className="p-1.5 bg-blue-50 rounded-lg text-blue-600 border border-blue-200" title="Edit"><Edit size={14} /></button>
                         )}
+                        {displayStatus === 'Revoked' && isSuperAdmin && (
+                          <button onClick={() => handleDeleteInvite(invite.id)} disabled={isRevokingInvite} className="px-2 py-1 bg-red-600 text-white rounded text-[10px] font-black uppercase disabled:opacity-50 flex items-center gap-1" title="Permanently Delete"><Trash2 size={12} /> Delete</button>
+                        )}
                         {displayStatus !== 'Revoked' && (isSuperAdmin || hasPermission(Permission.INVITES_DELETE)) && (
                           revokingId === invite.id ? (
                             <>
@@ -1697,6 +1718,16 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
                                 title="Edit Invite Configuration"
                               >
                                 <Edit size={14} />
+                              </button>
+                            )}
+                             {displayStatus === 'Revoked' && isSuperAdmin && (
+                              <button
+                                onClick={() => handleDeleteInvite(invite.id)}
+                                disabled={isRevokingInvite}
+                                className="px-2 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-[10px] font-black uppercase transition-colors disabled:opacity-50 flex items-center gap-1"
+                                title="Permanently Delete Invite"
+                              >
+                                <Trash2 size={12} /> Delete
                               </button>
                             )}
                              {displayStatus !== 'Revoked' && (isSuperAdmin || hasPermission(Permission.INVITES_DELETE)) && (
