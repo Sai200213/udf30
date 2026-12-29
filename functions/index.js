@@ -5651,7 +5651,8 @@ const computeAndApplyUserClaims = async (uid, resolvedDocId = null, explicitDoc 
         }
     }
     if (JSON.stringify(claims).length > 980) {
-        console.error(`[AUTH CLAIMS CRITICAL] Claims still exceed 980 bytes for uid=${uid}; trimming lowest-priority permissions.`);
+        console.error(`[AUTH CLAIMS CRITICAL] Claims still exceed 980 bytes for uid=${uid}; trimming lowest-priority permissions and marking claimsTruncated=true.`);
+        claims.claimsTruncated = true;
         while (JSON.stringify(claims).length > 980 && claims.permissions.length > 0) {
             claims.permissions.pop();
         }

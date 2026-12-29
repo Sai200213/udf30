@@ -31,11 +31,26 @@ service cloud.firestore {
       return isRegisteredUser() && request.auth.token.get('isSuperAdmin', false) == true && request.auth.token.get('isDisabled', false) != true;
     }
 
-    // Permission check — reads from token.permissions array (set by setAdminClaims)
+    // Live role/override fallback used ONLY when JWT custom claims exceeded Firebase's 1000-byte limit (claimsTruncated: true).
+    function hasTruncatedRolePermission(permission) {
+      let staffData = get(/databases/$(database)/documents/staff_accounts/$(request.auth.uid)).data;
+      let roleId = staffData.get('roleId', '');
+      let overrides = staffData.get('permissionOverrides', {});
+      let roleData = roleId != '' ? get(/databases/$(database)/documents/roles/$(roleId)).data : {};
+      return request.auth.token.get('isAdmin', false) == true &&
+        staffData.get('isDisabled', false) != true &&
+        overrides.get(permission, null) != false && (
+          overrides.get(permission, null) == true ||
+          (roleData.get('isDisabled', false) != true && roleData.get('permissions', []).hasAny([permission]))
+        );
+    }
+
+    // Permission check — fast zero-read JWT check first, with live Firestore fallback ONLY when claimsTruncated: true
     function hasPermission(permission) {
       return isRegisteredUser() && request.auth.token.get('isDisabled', false) != true && (
         request.auth.token.get('isSuperAdmin', false) == true ||
-        (request.auth.token.get('permissions', []).hasAny([permission]))
+        request.auth.token.get('permissions', []).hasAny([permission]) ||
+        (request.auth.token.get('claimsTruncated', false) == true && hasTruncatedRolePermission(permission))
       );
     }
 

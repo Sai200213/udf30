@@ -216,6 +216,7 @@ export const validateField = (field: FormField, value: any, severity: Validation
         let patternString: string = field.allowedPattern;
         if (patternString === 'alphabets') patternString = '^[A-Za-z\\s]+$';
         else if (patternString === 'numbers') patternString = '^[0-9\\.]+$';
+        else if (patternString === 'numbers_only') patternString = '^[0-9]+$';
         else if (patternString === 'alphanumeric') patternString = '^[A-Za-z0-9\\s]+$';
         else if (patternString === 'alphanumeric_special') patternString = '^[A-Za-z0-9\\s\\.,#\\-\\/\\(\\)\\[\\]&\'":;!\\?@\\+]+$';
         else if (patternString === 'full_text' || patternString === 'any') return { error: null, type: 'none' };
@@ -229,7 +230,7 @@ export const validateField = (field: FormField, value: any, severity: Validation
                 let msg = "Invalid format.";
                 if (field.label?.toLowerCase().includes('phone') || field.label?.toLowerCase().includes('mobile')) msg = "Invalid phone number format.";
                 else if (field.allowedPattern === 'alphabets') msg = "Only alphabets allowed.";
-                else if (field.allowedPattern === 'numbers') msg = "Only numbers allowed.";
+                else if (field.allowedPattern === 'numbers' || field.allowedPattern === 'numbers_only') msg = "Only numbers allowed.";
                 else if (field.allowedPattern === 'alphanumeric') msg = "Only alphabets and numbers allowed.";
                 else if (field.allowedPattern === 'alphanumeric_special') msg = "Invalid format (use only text, numbers, and basic symbols).";
 
