@@ -564,11 +564,18 @@ const App: React.FC = () => {
   }, [setSites]);
   const handleUpdateWorkflows = async (newConfigs: WorkflowConfig[] | ((prev: WorkflowConfig[]) => WorkflowConfig[])) => {
     if (authUser?.type !== UserType.ADMIN) throw new Error('Admin access required.');
-    // MINOR-WF-RACE: Read latest ref so rapid dropdown edits never drop an earlier update
-    const updated = typeof newConfigs === 'function' ? newConfigs(workflowConfigsRef.current) : newConfigs;
-    await updateWorkflows(updated);
+    // MINOR-WF-RACE: Sync ref before await so rapid back-to-back edits queue cleanly; roll back if save fails
+    const prevConfigs = workflowConfigsRef.current;
+    const updated = typeof newConfigs === 'function' ? newConfigs(prevConfigs) : newConfigs;
     workflowConfigsRef.current = updated;
     setWorkflowConfigs(updated);
+    try {
+      await updateWorkflows(updated);
+    } catch (err) {
+      workflowConfigsRef.current = prevConfigs;
+      setWorkflowConfigs(prevConfigs);
+      throw err;
+    }
   };
   const handleUpdatePortalConfig = async (newCfg: PortalConfig | ((prev: PortalConfig) => PortalConfig)) => {
     if (authUser?.type !== UserType.ADMIN) throw new Error('Admin access required.');

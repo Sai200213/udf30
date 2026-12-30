@@ -697,14 +697,16 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
                                                 >
                                                     <Edit2 size={16} />
                                                 </button>
-                                                <button
-                                                    disabled={deletingImportId !== null}
-                                                    onClick={() => handleDeleteImport(imp.id)}
-                                                    className="p-1.5 text-red-400 hover:bg-red-50 rounded-lg disabled:opacity-40"
-                                                    title="Remove"
-                                                >
-                                                    <Trash2 size={16} />
-                                                </button>
+                                                {canManageLegacySettings && (
+                                                    <button
+                                                        disabled={deletingImportId !== null}
+                                                        onClick={() => handleDeleteImport(imp.id)}
+                                                        className="p-1.5 text-red-400 hover:bg-red-50 rounded-lg disabled:opacity-40"
+                                                        title="Remove"
+                                                    >
+                                                        <Trash2 size={16} />
+                                                    </button>
+                                                )}
                                             </div>
                                         )}
                                     </div>
@@ -772,14 +774,16 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
                                                             >
                                                                 <Edit2 size={16} />
                                                             </button>
-                                                            <button
-                                                                disabled={deletingImportId !== null}
-                                                                onClick={() => handleDeleteImport(imp.id)}
-                                                                className="p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-40"
-                                                                title="Remove"
-                                                            >
-                                                                <Trash2 size={16} />
-                                                            </button>
+                                                            {canManageLegacySettings && (
+                                                                <button
+                                                                    disabled={deletingImportId !== null}
+                                                                    onClick={() => handleDeleteImport(imp.id)}
+                                                                    className="p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-40"
+                                                                    title="Remove"
+                                                                >
+                                                                    <Trash2 size={16} />
+                                                                </button>
+                                                            )}
                                                         </div>
                                                     )}
                                                 </td>
