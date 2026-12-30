@@ -7,6 +7,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import readline from 'readline';
 import { fileURLToPath } from 'url';
 import { initializeApp } from 'firebase/app';
 import { getAuth, createUserWithEmailAndPassword } from 'firebase/auth';
@@ -33,15 +34,49 @@ function loadEnvVars() {
     }
 }
 
-const [,, email, password] = process.argv;
+function promptHidden(question) {
+    return new Promise((resolve) => {
+        const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+        process.stdout.write(question);
+        let value = '';
+        const onData = (char) => {
+            const str = char.toString('utf8');
+            if (str === '\n' || str === '\r' || str === '\u0004') {
+                process.stdin.removeListener('data', onData);
+                process.stdout.write('\n');
+                rl.close();
+                resolve(value);
+            } else if (str === '\u0003') {
+                process.exit(1);
+            } else if (str === '\u007f' || str === '\b') {
+                value = value.slice(0, -1);
+            } else {
+                value += str;
+            }
+        };
+        if (process.stdin.isTTY) {
+            process.stdin.setRawMode(true);
+            process.stdin.on('data', onData);
+        } else {
+            rl.question('', (ans) => { rl.close(); resolve(ans); });
+        }
+    });
+}
 
-if (!email || !password) {
-    console.error('❌ Usage: node src/utils/createAdmin.js <email> <password>');
-    console.error('   Example: node src/utils/createAdmin.js admin@yourcompany.com YourSecurePassword123');
+// P4-SEC-02: Never accept plaintext passwords via CLI argv (exposed in shell history / process list)
+const email = String(process.env.ADMIN_EMAIL || process.argv[2] || '').trim();
+if (process.argv[3]) {
+    console.error('❌ Do not pass passwords as command-line arguments. Use ADMIN_PASSWORD env var or interactive prompt.');
+    process.exit(1);
+}
+if (!email) {
+    console.error('❌ Usage: ADMIN_EMAIL=admin@yourcompany.com node src/utils/createAdmin.js');
     process.exit(1);
 }
 
-if (password.length < 8 || !/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9\W_]/.test(password)) {
+const password = process.env.ADMIN_PASSWORD || await promptHidden('Enter SuperAdmin password: ');
+
+if (!password || password.length < 8 || !/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9\W_]/.test(password)) {
     console.error('❌ Password must be at least 8 characters and include uppercase, lowercase, and a number or symbol.');
     process.exit(1);
 }

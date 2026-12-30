@@ -1,16 +1,17 @@
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import readline from 'readline';
 import { fileURLToPath } from 'url';
 
 /**
- * SEC-21: Ultra-Hardened Database Maintenance Script
+ * SEC-21 / P4-SEC-01: Ultra-Hardened Database Maintenance Script
  * 
  * CRITICAL SAFETY RULES:
  * 1. Strictly blocks accidental or unauthorized execution against production.
- * 2. Requires verified SuperAdmin email authorization and explicit confirmation passphrase.
- * 3. Requires interactive multi-step confirmation before executing any delete command.
+ * 2. Requires a live Firebase CLI session matching AUTHORIZED_SUPERADMIN_EMAIL (no hardcoded passphrase).
+ * 3. Invokes firebase-tools via node directly (shell: false) to avoid command injection.
+ * 4. Requires interactive multi-step confirmation before executing any delete command.
  */
 
 const collectionsToPurge = [
@@ -36,12 +37,40 @@ const collectionsToPurge = [
   'notifications'
 ];
 
-// 1. Detect Active Firebase Project & resolve aliases fail-closed (UDF-AUD-188)
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Resolve firebase-tools CLI JS entrypoint so we can execute with shell: false cleanly on Windows/macOS/Linux
+function resolveFirebaseCliJs() {
+  const candidates = [
+    path.resolve(__dirname, '../node_modules/firebase-tools/lib/bin/firebase.js'),
+    process.env.APPDATA ? path.join(process.env.APPDATA, 'npm/node_modules/firebase-tools/lib/bin/firebase.js') : '',
+    '/usr/local/lib/node_modules/firebase-tools/lib/bin/firebase.js',
+    '/usr/lib/node_modules/firebase-tools/lib/bin/firebase.js'
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+const firebaseCliJs = resolveFirebaseCliJs();
+if (!firebaseCliJs) {
+  console.error('[SECURITY BLOCK] Unable to locate firebase-tools CLI JS entrypoint. Install firebase-tools locally or globally.');
+  process.exit(1);
+}
+
+function runFirebase(args, options = {}) {
+  return execFileSync(process.execPath, [firebaseCliJs, ...args], {
+    shell: false,
+    ...options
+  });
+}
+
+// 1. Detect Active Firebase Project & resolve aliases fail-closed (UDF-AUD-188)
 let activeProject = '';
 try {
-  activeProject = execSync('npx firebase use', { encoding: 'utf8' }).trim();
+  activeProject = String(runFirebase(['use'], { encoding: 'utf8' })).trim();
 } catch (err) {
   console.error('[SECURITY BLOCK] Unable to verify active Firebase project. Aborting.');
   process.exit(1);
@@ -70,9 +99,8 @@ const isProduction =
   activeProject.includes('default') ||
   !resolvedProjectId;
 
-// 2. SuperAdmin Authorization Gate
-const authorizedSuperAdminEmail = process.env.AUTHORIZED_SUPERADMIN_EMAIL;
-const requiredPassphrase = process.env.SUPERADMIN_PURGE_CONFIRMATION_PHRASE;
+// 2. SuperAdmin Live Identity Gate (P4-SEC-01: no hardcoded passphrase; verify active Firebase CLI login)
+const authorizedSuperAdminEmail = String(process.env.AUTHORIZED_SUPERADMIN_EMAIL || '').trim().toLowerCase();
 
 console.log('====================================================');
 console.log('  UDF FIRESTORE DATABASE PURGE - AUTHORIZATION CHECK');
@@ -86,13 +114,31 @@ if (isProduction) {
 
   if (!authorizedSuperAdminEmail) {
     console.error('\n❌ [ACCESS DENIED] Missing AUTHORIZED_SUPERADMIN_EMAIL environment variable.');
-    console.error('Only verified SuperAdmin can initiate database maintenance.');
+    console.error('Only a verified SuperAdmin can initiate database maintenance.');
     process.exit(1);
   }
 
-  if (requiredPassphrase !== 'PURGE-UDF-DATA-SUPERADMIN-CONFIRMED') {
-    console.error('\n❌ [ACCESS DENIED] Invalid or missing SUPERADMIN_PURGE_CONFIRMATION_PHRASE.');
+  let loggedInEmails = [];
+  try {
+    const loginOut = String(runFirebase(['login:list', '--json'], { encoding: 'utf8' }));
+    const parsed = JSON.parse(loginOut);
+    const results = Array.isArray(parsed?.result) ? parsed.result : [];
+    loggedInEmails = results
+      .map((entry) => String(entry?.user?.email || '').trim().toLowerCase())
+      .filter(Boolean);
+  } catch (err) {
+    console.error('\n❌ [ACCESS DENIED] Unable to verify active Firebase CLI login session.');
+    process.exit(1);
+  }
+
+  if (!loggedInEmails.includes(authorizedSuperAdminEmail)) {
+    console.error('\n❌ [ACCESS DENIED] Active Firebase CLI session does not match AUTHORIZED_SUPERADMIN_EMAIL.');
     console.error('Execution blocked.');
+    process.exit(1);
+  }
+
+  if (!process.stdin.isTTY) {
+    console.error('\n❌ [ACCESS DENIED] Interactive TTY required for production purge confirmation.');
     process.exit(1);
   }
 }
@@ -128,12 +174,13 @@ async function runSafePurge() {
 
   console.log('\n=== Starting Verified SuperAdmin Purge ===');
   for (const col of collectionsToPurge) {
+    if (!/^[A-Za-z0-9_-]+$/.test(col)) {
+      console.error(`[SECURITY SKIP] Invalid collection name: ${col}`);
+      continue;
+    }
     console.log(`\n--> Purging collection: ${col}...`);
     try {
-      execSync(`npx firebase firestore:delete -r -f ${col}`, {
-        stdio: 'inherit',
-        shell: true
-      });
+      runFirebase(['firestore:delete', '-r', '-f', col], { stdio: 'inherit' });
       console.log(`[SUCCESS] Purged ${col}`);
     } catch (err) {
       console.error(`[ERROR] Failed to purge ${col}:`, err.message);

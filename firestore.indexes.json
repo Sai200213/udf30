@@ -682,6 +682,47 @@
                 { "fieldPath": "submissionId", "order": "ASCENDING" },
                 { "fieldPath": "siteId", "order": "ASCENDING" }
             ]
+        },
+        {
+            "collectionGroup": "correction_requests",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "siteId", "order": "ASCENDING" },
+                { "fieldPath": "createdAt", "order": "DESCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "currentSiteId", "order": "ASCENDING" },
+                { "fieldPath": "isRelieved", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "resignations",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "employeeId", "order": "ASCENDING" },
+                { "fieldPath": "status", "order": "ASCENDING" },
+                { "fieldPath": "isProcessed", "order": "ASCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "leave_ledger",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "employeeId", "order": "ASCENDING" },
+                { "fieldPath": "createdAt", "order": "DESCENDING" }
+            ]
+        },
+        {
+            "collectionGroup": "employees",
+            "queryScope": "COLLECTION",
+            "fields": [
+                { "fieldPath": "isActive", "order": "ASCENDING" },
+                { "fieldPath": "isDeleted", "order": "ASCENDING" }
+            ]
         }
     ],
     "fieldOverrides": []

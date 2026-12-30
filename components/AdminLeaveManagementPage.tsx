@@ -781,6 +781,8 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                                                                          setIsProcessingAction(true);
                                                                          await onRevert?.(selectedRequest.id, target);
                                                                          closeDetailsModal();
+                                                                     } catch (err: any) {
+                                                                         console.error('[Leaves] Revert failed:', err);
                                                                      } finally {
                                                                          setIsProcessingAction(false);
                                                                      }
@@ -806,6 +808,8 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                                                         await onAction(selectedRequest.id, RequestStatus.REJECTED, adminComments); 
                                                         setLocalStatusOverrides(prev => ({ ...prev, [selectedRequest.id]: RequestStatus.REJECTED }));
                                                         closeDetailsModal(); 
+                                                    } catch (err: any) {
+                                                        console.error('[Leaves] Reject failed:', err);
                                                     } finally {
                                                         setIsProcessingAction(false);
                                                     }
@@ -833,6 +837,8 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                                                                     setLocalStatusOverrides(prev => ({ ...prev, [selectedRequest.id]: RequestStatus.APPROVED }));
                                                                 }
                                                                 closeDetailsModal(); 
+                                                            } catch (err: any) {
+                                                                console.error('[Leaves] Approve failed:', err);
                                                             } finally {
                                                                 setIsProcessingAction(false);
                                                             }
@@ -852,6 +858,8 @@ const AdminLeaveManagementPage: React.FC<AdminLeaveManagementPageProps> = ({
                                                                         await onAction(selectedRequest.id, RequestStatus.APPROVED, adminComments, true); 
                                                                         setLocalStatusOverrides(prev => ({ ...prev, [selectedRequest.id]: RequestStatus.APPROVED }));
                                                                         closeDetailsModal(); 
+                                                                    } catch (err: any) {
+                                                                        console.error('[Leaves] Direct final approve failed:', err);
                                                                     } finally {
                                                                         setIsProcessingAction(false);
                                                                     }

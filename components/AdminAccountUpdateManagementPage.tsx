@@ -425,6 +425,8 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
                                     setHistoricalRequests(prev => prev.map(r => r.id === selectedRequest.id ? { ...r, status: RequestStatus.PENDING, currentLevel: target } : r));
                                     refreshHistoricalSnapshot();
                                     closeDetailsModal();
+                                  } catch (err: any) {
+                                    console.error('[AccountUpdates] Revert failed:', err);
                                   } finally {
                                     setIsProcessingAction(false);
                                   }
@@ -452,6 +454,8 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
                             setHistoricalRequests(prev => prev.map(r => r.id === selectedRequest.id ? { ...r, status: RequestStatus.REJECTED } : r));
                             refreshHistoricalSnapshot();
                             closeDetailsModal();
+                          } catch (err: any) {
+                            console.error('[AccountUpdates] Reject failed:', err);
                           } finally {
                             setIsProcessingAction(false);
                           }
@@ -483,6 +487,8 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
                                 }
                                 refreshHistoricalSnapshot();
                                 closeDetailsModal();
+                              } catch (err: any) {
+                                console.error('[AccountUpdates] Approve failed:', err);
                               } finally {
                                 setIsProcessingAction(false);
                               }
@@ -504,6 +510,8 @@ const AdminAccountUpdateManagementPage: React.FC<AdminAccountUpdateManagementPag
                                     setHistoricalRequests(prev => prev.map(r => r.id === selectedRequest.id ? { ...r, status: RequestStatus.APPROVED } : r));
                                     refreshHistoricalSnapshot();
                                     closeDetailsModal(); 
+                                  } catch (err: any) {
+                                    console.error('[AccountUpdates] Direct final approve failed:', err);
                                   } finally {
                                     setIsProcessingAction(false);
                                   }

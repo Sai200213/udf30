@@ -24,7 +24,6 @@
     "@capacitor/cli": "^8.2.0",
     "@capacitor/core": "^8.2.0",
     "@codetrix-studio/capacitor-google-auth": "^3.4.0-rc.4",
-    "@google/genai": "^1.26.0",
     "firebase": "^12.7.0",
     "lucide-react": "^0.511.0",
     "pdf-lib": "^1.17.1",

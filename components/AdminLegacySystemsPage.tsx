@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { LegacyClaimConfig, LegacyImportedEmployee, LegacyVerificationMetric, Role } from '../types';
+import { LegacyClaimConfig, LegacyImportedEmployee, LegacyVerificationMetric, Role, Permission } from '../types';
 import {
     subscribeToLegacyClaimConfig,
     updateLegacyClaimConfig,
@@ -131,12 +131,15 @@ interface AdminLegacySystemsPageProps {
     userRole?: Role;
 }
 
-const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logAction }) => {
+const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logAction, isSuperAdmin = false, userRole }) => {
+    const canManageLegacySettings = Boolean(
+        isSuperAdmin || (userRole?.isDisabled !== true && userRole?.permissions?.includes(Permission.MANAGE_SYSTEM))
+    );
     const [config, setConfig] = useState<LegacyClaimConfig>(DEFAULT_CONFIG);
     const [imports, setImports] = useState<LegacyImportedEmployee[]>([]);
     const [deletingImportId, setDeletingImportId] = useState<string | null>(null);
     const [isClearingAllImports, setIsClearingAllImports] = useState(false);
-    const [activeTab, setActiveTab] = useState<'SETTINGS' | 'IMPORTS'>('SETTINGS');
+    const [activeTab, setActiveTab] = useState<'SETTINGS' | 'IMPORTS'>(() => canManageLegacySettings ? 'SETTINGS' : 'IMPORTS');
     const [isSaving, setIsSaving] = useState(false);
     const [isUploading, setIsUploading] = useState(false);
     const [uploadResult, setUploadResult] = useState<{ success: number; errors: string[] } | null>(null);
@@ -160,6 +163,12 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
     useEffect(() => {
         setShowClearConfirm(false);
     }, [activeTab]);
+
+    useEffect(() => {
+        if (!canManageLegacySettings && activeTab === 'SETTINGS') {
+            setActiveTab('IMPORTS');
+        }
+    }, [canManageLegacySettings, activeTab]);
 
     // --- Settings Handlers ---
     const handleToggleEnabled = async () => {
@@ -458,13 +467,15 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
 
             {/* Tab Bar */}
             <div className="flex space-x-1 bg-gray-100 p-1 rounded-xl">
-                <button
-                    onClick={() => setActiveTab('SETTINGS')}
-                    className={`flex-1 flex items-center justify-center space-x-2 px-4 py-3 rounded-lg text-sm font-semibold transition-all ${activeTab === 'SETTINGS' ? 'bg-white text-amber-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
-                >
-                    <Settings size={18} />
-                    <span>Claim Settings</span>
-                </button>
+                {canManageLegacySettings && (
+                    <button
+                        onClick={() => setActiveTab('SETTINGS')}
+                        className={`flex-1 flex items-center justify-center space-x-2 px-4 py-3 rounded-lg text-sm font-semibold transition-all ${activeTab === 'SETTINGS' ? 'bg-white text-amber-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
+                    >
+                        <Settings size={18} />
+                        <span>Claim Settings</span>
+                    </button>
+                )}
                 <button
                     onClick={() => setActiveTab('IMPORTS')}
                     className={`flex-1 flex items-center justify-center space-x-2 px-4 py-3 rounded-lg text-sm font-semibold transition-all ${activeTab === 'IMPORTS' ? 'bg-white text-amber-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
@@ -475,7 +486,7 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
             </div>
 
             {/* ─── SETTINGS TAB ─── */}
-            {activeTab === 'SETTINGS' && (
+            {canManageLegacySettings && activeTab === 'SETTINGS' && (
                 <div className="space-y-6">
                     {/* Feature Toggle */}
                     <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
@@ -588,7 +599,7 @@ const AdminLegacySystemsPage: React.FC<AdminLegacySystemsPageProps> = ({ logActi
                                 <span>Download Template</span>
                             </Button>
 
-                            {imports.length > 0 && (
+                            {canManageLegacySettings && imports.length > 0 && (
                                 <div className="relative">
                                     {showClearConfirm ? (
                                         <div className="flex items-center space-x-2 bg-red-50 border border-red-200 rounded-xl px-4 py-2">

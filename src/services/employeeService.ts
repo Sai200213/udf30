@@ -713,7 +713,8 @@ export const recheckSubmissionDuplicates = async (submissionId: string): Promise
         pan: data.panNumber || getApplicantPAN(rawForm, sections),
         uan: data.uanNumber || getApplicantUAN(rawForm, sections),
         phone: data.phoneNumber || getApplicantPhone(rawForm, sections),
-        currentSubId: submissionId
+        currentSubId: submissionId,
+        failClosedOnPermissionDenied: true
     });
     const normalized: DuplicateCheckResult = fresh.isDuplicate
         ? fresh
@@ -736,8 +737,9 @@ export const checkApplicantDuplicates = async (identifiers: {
     uan?: string | null;
     phone?: string | null;
     currentSubId?: string;
+    failClosedOnPermissionDenied?: boolean;
 }): Promise<DuplicateCheckResult> => {
-    const { aadhaar, pan, uan, phone, currentSubId } = identifiers;
+    const { aadhaar, pan, uan, phone, currentSubId, failClosedOnPermissionDenied } = identifiers;
 
     const checks: { field: 'Aadhaar Number' | 'PAN Card' | 'UAN Number' | 'Phone Number'; value?: string | null; queryField: string }[] = [
         { field: 'Aadhaar Number', value: aadhaar, queryField: 'aadhaarNumber' },
@@ -859,6 +861,10 @@ export const checkApplicantDuplicates = async (identifiers: {
     } catch (err: any) {
         // Public candidates submitting forms do not have permissions to query all employees/submissions.
         // This is expected and safe: full duplicate detection runs during Admin Review & Approval Gatekeeper.
+        // However, Admin Re-check Duplicates MUST fail closed so permission errors never overwrite duplicateCheck as clean.
+        if (failClosedOnPermissionDenied) {
+            throw err;
+        }
         if (err?.code === 'permission-denied' || err?.message?.includes('Missing or insufficient permissions')) {
             log.log("[DUPLICATE_CHECK] Public duplicate scan deferred to Admin Review (candidate has restricted read permissions).");
         } else {
@@ -5228,39 +5234,57 @@ export const submitCorrectionResponse = async (
 
 // --- Manage Correction Requests ---
 
-export const getAllCorrectionRequests = async (): Promise<CorrectionRequest[]> => {
-    const q = query(
-        collection(db, CORRECTION_REQUESTS_COLLECTION),
-        orderBy("createdAt", "desc")
-    );
-    const snap = await getDocs(q);
-    const requests: CorrectionRequest[] = [];
+export const getAllCorrectionRequests = async (
+    allowedSiteIds?: string[],
+    limitCount: number = 100
+): Promise<CorrectionRequest[]> => {
+    const colRef = collection(db, CORRECTION_REQUESTS_COLLECTION);
+    const mapDocs = (docs: any[]): CorrectionRequest[] => {
+        const now = new Date();
+        return docs.map((d) => {
+            const data = d.data() as any;
+            const expiryDate = data.expiresAt && typeof data.expiresAt.toDate === 'function'
+                ? data.expiresAt.toDate()
+                : new Date(data.expiresAt);
+            const createdDate = data.createdAt && typeof data.createdAt.toDate === 'function'
+                ? data.createdAt.toDate()
+                : new Date(data.createdAt);
+            let status = data.status;
+            if (status === 'pending' && now > expiryDate) {
+                status = 'expired';
+            }
+            return {
+                ...data,
+                id: d.id,
+                status,
+                expiresAt: expiryDate.toISOString(),
+                createdAt: createdDate.toISOString()
+            } as CorrectionRequest;
+        });
+    };
 
-    const now = new Date();
-    for (const d of snap.docs) {
-        const data = d.data() as any;
-        const expiryDate = data.expiresAt && typeof data.expiresAt.toDate === 'function'
-            ? data.expiresAt.toDate()
-            : new Date(data.expiresAt);
-
-        const createdDate = data.createdAt && typeof data.createdAt.toDate === 'function'
-            ? data.createdAt.toDate()
-            : new Date(data.createdAt);
-
-        let status = data.status;
-        if (status === 'pending' && now > expiryDate) {
-            status = 'expired';
+    if (allowedSiteIds !== undefined) {
+        if (allowedSiteIds.length === 0) return [];
+        const uniqueSites = Array.from(new Set(allowedSiteIds.filter(Boolean)));
+        const chunks: string[][] = [];
+        for (let i = 0; i < uniqueSites.length; i += 10) {
+            chunks.push(uniqueSites.slice(i, i + 10));
         }
-
-        requests.push({
-            ...data,
-            id: d.id,
-            status,
-            expiresAt: expiryDate.toISOString(),
-            createdAt: createdDate.toISOString()
-        } as CorrectionRequest);
+        const snaps = await Promise.all(
+            chunks.map((chunk) =>
+                getDocs(query(colRef, where('siteId', 'in', chunk), orderBy('createdAt', 'desc'), limit(limitCount)))
+            )
+        );
+        const merged = new Map<string, CorrectionRequest>();
+        snaps.forEach((snap) => mapDocs(snap.docs).forEach((item) => merged.set(item.id, item)));
+        return Array.from(merged.values())
+            .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+            .slice(0, limitCount);
     }
-    return requests;
+
+    const q = query(colRef, orderBy("createdAt", "desc"), limit(limitCount));
+    const snap = await getDocs(q);
+    return mapDocs(snap.docs);
 };
 
 export const revokeCorrectionRequest = async (requestId: string): Promise<void> => {

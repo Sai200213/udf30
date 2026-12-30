@@ -37,6 +37,9 @@ light house scan/
 
 # Security credentials
 serviceAccountKey.json
+service-account.json
+*service-account*.json
+*-firebase-adminsdk-*.json
 
 # Environment variables (keep .env.example as template)
 .env*

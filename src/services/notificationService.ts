@@ -1,5 +1,5 @@
 import { db } from '../firebase/config';
-import { collection, addDoc, updateDoc, doc, query, where, onSnapshot, orderBy, limit, writeBatch, serverTimestamp } from 'firebase/firestore';
+import { collection, addDoc, updateDoc, doc, query, where, onSnapshot, orderBy, limit, writeBatch, serverTimestamp, arrayUnion } from 'firebase/firestore';
 import { Notification } from '../../types';
 
 const NOTIF_COL = 'notifications';
@@ -92,23 +92,39 @@ export const subscribeToNotifications = (
     };
 };
 
-export const markNotificationRead = async (notificationId: string) => {
+export const markNotificationRead = async (notificationId: string, uid?: string, isBroadcast?: boolean) => {
     const ref = doc(db, NOTIF_COL, notificationId);
-    await updateDoc(ref, { read: true });
+    // P4-APP-02: Shared ROLE:*/broadcast docs require readBy: arrayUnion(uid) per firestore.rules
+    if (isBroadcast && uid) {
+        await updateDoc(ref, { readBy: arrayUnion(uid) });
+        return;
+    }
+    await updateDoc(ref, { read: true, ...(uid ? { readBy: arrayUnion(uid) } : {}) });
 };
 
 export const markAllRead = async (userId: string, currentNotifs: Notification[], portalId?: string) => {
     const ownedTargets = new Set([userId, portalId].filter(Boolean));
-    const unread = currentNotifs.filter(n => !n.read && ownedTargets.has(n.targetUserId)).slice(0, 450);
+    const unread = currentNotifs.filter(n => !n.read).slice(0, 450);
 
     if (unread.length === 0) return;
 
     const batch = writeBatch(db);
+    let ops = 0;
     unread.forEach(n => {
         const ref = doc(db, NOTIF_COL, n.id);
-        batch.update(ref, { read: true });
+        const isBroadcast = n.targetUserId === 'all_admins' || n.targetUserId === 'admin' || String(n.targetUserId || '').startsWith('ROLE:');
+        if (isBroadcast) {
+            if (userId) {
+                batch.update(ref, { readBy: arrayUnion(userId) });
+                ops++;
+            }
+        } else if (ownedTargets.has(n.targetUserId)) {
+            batch.update(ref, { read: true, ...(userId ? { readBy: arrayUnion(userId) } : {}) });
+            ops++;
+        }
     });
 
+    if (ops === 0) return;
     try {
         await batch.commit();
     } catch (error) {

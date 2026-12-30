@@ -36,6 +36,7 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
   const [isClearingExpired, setIsClearingExpired] = useState(false);
   const [deletingRequestId, setDeletingRequestId] = useState<string | null>(null);
   const [revokingRequestId, setRevokingRequestId] = useState<string | null>(null);
+  const [resultLimit, setResultLimit] = useState(100);
   const isMountedRef = useRef(true);
   const fetchReqIdRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -48,12 +49,30 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
     };
   }, []);
 
-  // Load correction requests
+  const checkPerm = (p: Permission) => {
+    if (isSuperAdmin) return true;
+    if (userRole?.isDisabled === true) return false;
+    const overrides = (authUser as any)?.permissionOverrides;
+    if (overrides && overrides[p] !== undefined) {
+      return Boolean(overrides[p]);
+    }
+    return Boolean(userRole?.permissions?.includes(p));
+  };
+
+  const hasGlobalCorrectionScope = Boolean(
+    isSuperAdmin ||
+    checkPerm(Permission.EMPLOYEES_VIEW_SCOPE_ALL) ||
+    checkPerm(Permission.SUBMISSIONS_VIEW_SCOPE_ALL)
+  );
+  const allowedSitesKey = useMemo(() => (allowedSiteIds || []).join(','), [allowedSiteIds]);
+
+  // Load correction requests (site-scoped & paginated per P3-ADM-03)
   const fetchRequests = async (silent = false) => {
     const reqId = ++fetchReqIdRef.current;
     if (!silent) setIsLoading(true);
     try {
-      const data = await getAllCorrectionRequests();
+      const scopedSites = hasGlobalCorrectionScope ? undefined : (allowedSitesKey ? allowedSitesKey.split(',') : []);
+      const data = await getAllCorrectionRequests(scopedSites, resultLimit);
       if (!isMountedRef.current || reqId !== fetchReqIdRef.current) return;
       setRequests(data);
     } catch (error: any) {
@@ -69,17 +88,7 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
 
   useEffect(() => {
     fetchRequests();
-  }, []);
-
-  const checkPerm = (p: Permission) => {
-    if (isSuperAdmin) return true;
-    if (userRole?.isDisabled === true) return false;
-    const overrides = (authUser as any)?.permissionOverrides;
-    if (overrides && overrides[p] !== undefined) {
-      return Boolean(overrides[p]);
-    }
-    return Boolean(userRole?.permissions?.includes(p));
-  };
+  }, [hasGlobalCorrectionScope, allowedSitesKey, resultLimit]);
 
   const canRevokeCorrection = isSuperAdmin ||
     checkPerm(Permission.SUBMISSIONS_CREATE_CORRECTION_LINK) ||
@@ -580,6 +589,18 @@ const AdminCorrectionRequestsPage: React.FC<AdminCorrectionRequestsPageProps> = 
             </tbody>
           </table>
         </div>
+        {requests.length >= resultLimit && (
+          <div className="p-4 border-t border-gray-100 flex justify-center">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={isLoading}
+              onClick={() => setResultLimit((prev) => prev + 100)}
+            >
+              {isLoading ? 'Loading...' : 'Load More Correction Requests'}
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   );

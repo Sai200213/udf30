@@ -363,7 +363,7 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
         (loggedEmail && targetGoogleEmail && loggedEmail === targetGoogleEmail)
       );
     }
-  }, [requestDoc, authUser, currentUser, linkedEmailHint, targetData, authNeededProvider, guestVerified]);
+  }, [token, requestDoc, authUser, currentUser, linkedEmailHint, targetData, authNeededProvider, guestVerified, sessionToken]);
 
   const handleGuestVerify = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1010,6 +1010,11 @@ const DataCorrectionPage: React.FC<DataCorrectionPageProps> = ({ sections }) => 
             </div>
           ) : (
             <div className="space-y-4">
+              {authActionError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 text-left">
+                  {authActionError}
+                </div>
+              )}
               <p className="text-xs text-gray-400">
                 Please log in with your Employee ID and password using the portal's main login page.
               </p>

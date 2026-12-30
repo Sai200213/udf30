@@ -68,7 +68,7 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
     };
 
     const canViewGrievances = isSuperAdmin || hasPermission(Permission.GRIEVANCES_VIEW);
-    const hasGrievanceScopeAll = isSuperAdmin || hasPermission(Permission.GRIEVANCES_VIEW_SCOPE_ALL) || hasPermission(Permission.EMPLOYEES_VIEW_SCOPE_ALL);
+    const hasGrievanceScopeAll = isSuperAdmin || hasPermission(Permission.GRIEVANCES_VIEW_SCOPE_ALL);
     const canResolveGrievances = isSuperAdmin || hasPermission(Permission.GRIEVANCES_RESOLVE);
     const canDeleteGrievances = isSuperAdmin || hasPermission(Permission.GRIEVANCES_DELETE);
     const canViewRewards = isSuperAdmin || hasPermission(Permission.REWARDS_VIEW) || hasPermission(Permission.REWARDS_MANAGE);
@@ -131,7 +131,10 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
             unsubscribeComplaints = subscribeToComplaints((items) => {
                 setComplaints(items);
                 setLoadingComplaints(false);
-            }, scopedSites, complaintLimit);
+            }, scopedSites, complaintLimit, () => {
+                setComplaints([]);
+                setLoadingComplaints(false);
+            });
         } else {
             if (!canViewGrievances) setComplaints([]);
             setLoadingComplaints(false);
@@ -142,7 +145,10 @@ const AdminGrievancesPage: React.FC<AdminGrievancesPageProps> = ({
             unsubscribeRewards = subscribeToRewardRedemptions((items) => {
                 setRedemptions(items);
                 setLoadingRewards(false);
-            }, scopedSites, rewardLimit);
+            }, scopedSites, rewardLimit, () => {
+                setRedemptions([]);
+                setLoadingRewards(false);
+            });
         } else {
             if (!canViewRewards) setRedemptions([]);
             setLoadingRewards(false);

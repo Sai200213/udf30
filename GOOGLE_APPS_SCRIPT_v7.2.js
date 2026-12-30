@@ -259,23 +259,37 @@ function doPost(e) {
       } else if (!hasDrivePermission(authInfo, actionPermissionsMap[data.action])) {
         return reply({ success: false, error: "Forbidden: Insufficient Drive permission for action '" + data.action + "'" });
       }
-      // #528: Enforce sitesManaged verification for non-global staff on site-linked Drive actions
+      // #528 & GAS-01: Enforce sitesManaged verification for non-global staff on site-linked Drive actions (incl. folder copy)
       if (!authInfo.isSuperAdmin && data.action !== 'submit_to_form') {
         var pMap = authInfo.permissions || {};
         var hasGlobalDriveScope = pMap['EMPLOYEES_VIEW_SCOPE_ALL'] === true || pMap['SUBMISSIONS_VIEW_SCOPE_ALL'] === true || pMap['MANAGE_ALL_SITES'] === true;
         if (!hasGlobalDriveScope) {
-          var targetIdForScope = data.uniqueId || (data.oldFolderName ? String(data.oldFolderName).split(' - ')[0].trim() : '');
-          if (!targetIdForScope) {
-            return reply({ success: false, error: "Forbidden: Missing target ID for site-scope verification." });
-          }
-          var sEmp = getFirestoreDocRest(data.token, "employees", targetIdForScope);
-          var sSub = sEmp ? null : getFirestoreDocRest(data.token, "onboarding_submissions", targetIdForScope);
-          var sDoc = sEmp || sSub;
-          var sFields = (sDoc && sDoc.fields) ? sDoc.fields : {};
-          var docSiteId = (sFields.currentSiteId && sFields.currentSiteId.stringValue) || (sFields.siteId && sFields.siteId.stringValue) || '';
           var managed = authInfo.sitesManaged || [];
-          if (!sDoc || !docSiteId || managed.indexOf(docSiteId) === -1) {
-            return reply({ success: false, error: "Forbidden: Target record is outside your assigned sites." });
+          var idsToVerify = [];
+          if (data.action === 'copy_folder_contents' || data.action === 'copy_specific_subfolders') {
+            var srcId = data.sourceFolderName ? String(data.sourceFolderName).split(' - ')[0].trim() : '';
+            var dstId = data.targetFolderName ? String(data.targetFolderName).split(' - ')[0].trim() : '';
+            if (!srcId || !dstId) {
+              return reply({ success: false, error: "Forbidden: Missing source or target ID for site-scope verification." });
+            }
+            idsToVerify.push(srcId, dstId);
+          } else {
+            var targetIdForScope = data.uniqueId || (data.oldFolderName ? String(data.oldFolderName).split(' - ')[0].trim() : '');
+            if (!targetIdForScope) {
+              return reply({ success: false, error: "Forbidden: Missing target ID for site-scope verification." });
+            }
+            idsToVerify.push(targetIdForScope);
+          }
+          for (var vi = 0; vi < idsToVerify.length; vi++) {
+            var verifyId = idsToVerify[vi];
+            var sEmp = getFirestoreDocRest(data.token, "employees", verifyId);
+            var sSub = sEmp ? null : getFirestoreDocRest(data.token, "onboarding_submissions", verifyId);
+            var sDoc = sEmp || sSub;
+            var sFields = (sDoc && sDoc.fields) ? sDoc.fields : {};
+            var docSiteId = (sFields.currentSiteId && sFields.currentSiteId.stringValue) || (sFields.siteId && sFields.siteId.stringValue) || '';
+            if (!sDoc || !docSiteId || managed.indexOf(docSiteId) === -1) {
+              return reply({ success: false, error: "Forbidden: Target record is outside your assigned sites." });
+            }
           }
         }
       }
@@ -409,7 +423,7 @@ function approveEmployee(oldFolderName, newFolderName) {
     return reply({ success: false, error: "Folder not found: " + oldFolderName });
   } catch (e) {
     Logger.log("❌ approveEmployee error: " + e.toString());
-    return reply({ success: false, error: e.toString() });
+    return reply({ success: false, error: "Failed to approve Drive folder." });
   }
 }
 
@@ -427,7 +441,7 @@ function renameFolder(oldName, newName) {
     return reply({ success: false, error: "Folder not found: " + oldName });
   } catch (e) {
     Logger.log("❌ renameFolder error: " + e.toString());
-    return reply({ success: false, error: e.toString() });
+    return reply({ success: false, error: "Failed to rename Drive folder." });
   }
 }
 
@@ -547,7 +561,7 @@ function moveFolderAction(name, id, targetParentName, specificFolderName) {
       return reply({ success: true, message: "Folder moved to " + targetParentName });
     }
     return reply({ success: true, message: "Folder not found" });
-  } catch (e) { return reply({ success: false, error: e.toString() }); }
+  } catch (e) { Logger.log("❌ moveFolderAction error: " + e.toString()); return reply({ success: false, error: "Failed to move Drive folder." }); }
 }
 
 function permanentDeleteAction(name, id, specificFolderName) {
@@ -563,7 +577,7 @@ function permanentDeleteAction(name, id, specificFolderName) {
       return reply({ success: true, message: "Folder permanently wiped" });
     }
     return reply({ success: true, message: "No folder found" });
-  } catch (e) { return reply({ success: false, error: e.toString() }); }
+  } catch (e) { Logger.log("❌ permanentDeleteAction error: " + e.toString()); return reply({ success: false, error: "Failed to delete Drive folder." }); }
 }
 
 function handleCreateEmployeeFolder(employeeName, uniqueId) {
@@ -576,7 +590,8 @@ function handleCreateEmployeeFolder(employeeName, uniqueId) {
     var employeeFolder = getOrCreateFolder(targetParent, folderName);
     return reply({ success: true, folderName: folderName, folderUrl: employeeFolder.getUrl(), folderId: employeeFolder.getId() });
   } catch (e) {
-    return reply({ success: false, error: e.toString() });
+    Logger.log("❌ handleCreateEmployeeFolder error: " + e.toString());
+    return reply({ success: false, error: "Failed to create Drive folder." });
   }
 }
 
@@ -590,7 +605,8 @@ function handleSyncFolder(employeeName, uniqueId, currentFolder) {
     }
     return handleCreateEmployeeFolder(employeeName, uniqueId);
   } catch (e) {
-    return reply({ success: false, error: e.toString() });
+    Logger.log("❌ handleSyncFolder error: " + e.toString());
+    return reply({ success: false, error: "Failed to sync Drive folder." });
   }
 }
 
@@ -608,7 +624,8 @@ function handleCopyFolder(sourceFolderName, targetFolderName) {
     copyAllContents(srcFolder, dstFolder);
     return reply({ success: true, message: "Folder contents copied successfully", targetUrl: dstFolder.getUrl() });
   } catch (e) {
-    return reply({ success: false, error: e.toString() });
+    Logger.log("❌ handleCopyFolder error: " + e.toString());
+    return reply({ success: false, error: "Failed to copy Drive folder contents." });
   }
 }
 
@@ -632,7 +649,8 @@ function handleCopySpecificSubfolders(sourceFolderName, targetFolderName, folder
     }
     return reply({ success: true, message: "Specific subfolders copied successfully" });
   } catch (e) {
-    return reply({ success: false, error: e.toString() });
+    Logger.log("❌ handleCopySpecificSubfolders error: " + e.toString());
+    return reply({ success: false, error: "Failed to copy Drive subfolders." });
   }
 }
 

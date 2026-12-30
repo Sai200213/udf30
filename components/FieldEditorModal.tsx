@@ -92,7 +92,7 @@ const FieldEditorModal: React.FC<FieldEditorModalProps> = ({ isOpen, onClose, on
     };
 
     if (condFieldId) {
-      if (!String(condValue ?? '').trim() && condOperator !== 'is_empty' && condOperator !== 'is_not_empty') {
+      if (!String(condValue ?? '').trim()) {
         alert('Please enter a condition value for the visibility rule.');
         return;
       }
@@ -105,10 +105,10 @@ const FieldEditorModal: React.FC<FieldEditorModalProps> = ({ isOpen, onClose, on
       fieldData.visibilityCondition = null; // Clear if empty
     }
 
-    const parsedMinLen = (minLength !== undefined && minLength !== null && minLength !== "") ? Number(minLength) : null;
-    const parsedMaxLen = (maxLength !== undefined && maxLength !== null && maxLength !== "") ? Number(maxLength) : null;
-    const parsedMaxSize = (maxFileSizeMB !== undefined && maxFileSizeMB !== null && maxFileSizeMB !== "") ? Number(maxFileSizeMB) : null;
-    const parsedMinAge = (minAge !== undefined && minAge !== null && minAge !== "") ? Number(minAge) : null;
+    const parsedMinLen = (minLength !== undefined && minLength !== null) ? Number(minLength) : null;
+    const parsedMaxLen = (maxLength !== undefined && maxLength !== null) ? Number(maxLength) : null;
+    const parsedMaxSize = (maxFileSizeMB !== undefined && maxFileSizeMB !== null) ? Number(maxFileSizeMB) : null;
+    const parsedMinAge = (minAge !== undefined && minAge !== null) ? Number(minAge) : null;
 
     if (parsedMinLen !== null && (!Number.isFinite(parsedMinLen) || parsedMinLen < 0)) {
       alert('Minimum length must be 0 or greater.');
@@ -131,8 +131,14 @@ const FieldEditorModal: React.FC<FieldEditorModalProps> = ({ isOpen, onClose, on
       return;
     }
 
-    fieldData.parentFieldId = parentFieldId || null;
-    fieldData.optionsMap = optionsMap;
+    // P4-APP-04: Clear stale parentFieldId/optionsMap when switching off dependent dropdowns
+    if (type === FieldType.DROPDOWN && parentFieldId) {
+      fieldData.parentFieldId = parentFieldId;
+      fieldData.optionsMap = optionsMap;
+    } else {
+      fieldData.parentFieldId = null;
+      fieldData.optionsMap = {};
+    }
     if (parsedMinLen !== null) fieldData.minLength = parsedMinLen;
     if (parsedMaxLen !== null) fieldData.maxLength = parsedMaxLen;
     if (allowedFileTypes) fieldData.allowedFileTypes = allowedFileTypes;
@@ -149,11 +155,11 @@ const FieldEditorModal: React.FC<FieldEditorModalProps> = ({ isOpen, onClose, on
 
     const merged = existingField ? { ...existingField, ...fieldData } : fieldData;
     // Explicitly delete empty/cleared validation constraints to prevent sticky rules (UDF-AUD-99)
-    if (minLength === undefined || minLength === null || minLength === "") delete (merged as any).minLength;
-    if (maxLength === undefined || maxLength === null || maxLength === "") delete (merged as any).maxLength;
+    if (minLength === undefined || minLength === null) delete (merged as any).minLength;
+    if (maxLength === undefined || maxLength === null) delete (merged as any).maxLength;
     if (!allowedFileTypes || allowedFileTypes.length === 0) delete (merged as any).allowedFileTypes;
-    if (maxFileSizeMB === undefined || maxFileSizeMB === null || maxFileSizeMB === "") delete (merged as any).maxFileSizeMB;
-    if (minAge === undefined || minAge === null || minAge === "") delete (merged as any).minAge;
+    if (maxFileSizeMB === undefined || maxFileSizeMB === null) delete (merged as any).maxFileSizeMB;
+    if (minAge === undefined || minAge === null) delete (merged as any).minAge;
 
     onSave(merged);
     onClose();
@@ -235,15 +241,15 @@ const FieldEditorModal: React.FC<FieldEditorModalProps> = ({ isOpen, onClose, on
               <Input
                 label="Min Length"
                 type="number"
-                value={minLength || ''}
-                onChange={(e) => setMinLength(e.target.value ? parseInt(e.target.value) : undefined)}
+                value={minLength !== undefined ? minLength : ''}
+                onChange={(e) => setMinLength(e.target.value !== '' ? parseInt(e.target.value, 10) : undefined)}
                 placeholder="0"
               />
               <Input
                 label="Max Length"
                 type="number"
-                value={maxLength || ''}
-                onChange={(e) => setMaxLength(e.target.value ? parseInt(e.target.value) : undefined)}
+                value={maxLength !== undefined ? maxLength : ''}
+                onChange={(e) => setMaxLength(e.target.value !== '' ? parseInt(e.target.value, 10) : undefined)}
                 placeholder="255"
               />
               <div className="col-span-2">
@@ -274,8 +280,9 @@ const FieldEditorModal: React.FC<FieldEditorModalProps> = ({ isOpen, onClose, on
               <Input
                 label="Max Size (MB)"
                 type="number"
-                value={maxFileSizeMB || ''}
-                onChange={(e) => setMaxFileSizeMB(e.target.value ? parseInt(e.target.value) : undefined)}
+                step="0.1"
+                value={maxFileSizeMB !== undefined ? maxFileSizeMB : ''}
+                onChange={(e) => setMaxFileSizeMB(e.target.value !== '' ? parseFloat(e.target.value) : undefined)}
                 placeholder="10"
               />
             </div>
@@ -286,8 +293,8 @@ const FieldEditorModal: React.FC<FieldEditorModalProps> = ({ isOpen, onClose, on
               <Input
                 label="Minimum Age Requirement"
                 type="number"
-                value={minAge || ''}
-                onChange={(e) => setMinAge(e.target.value ? parseInt(e.target.value) : undefined)}
+                value={minAge !== undefined ? minAge : ''}
+                onChange={(e) => setMinAge(e.target.value !== '' ? parseInt(e.target.value, 10) : undefined)}
                 placeholder="18"
               />
             </div>

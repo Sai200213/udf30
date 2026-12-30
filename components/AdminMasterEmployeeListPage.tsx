@@ -3015,6 +3015,7 @@ const AdminMasterEmployeeListPage: React.FC<AdminMasterEmployeeListPageProps> = 
         onImportComplete={(result: BulkImportResult) => {
           if (result.successfulImports > 0) {
             loadPage('initial'); // Refresh list
+            refreshCompanyStats();
           }
         }}
       />

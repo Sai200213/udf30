@@ -314,7 +314,8 @@ export const submitComplaint = async (
 export const subscribeToComplaints = (
     callback: (complaints: ComplaintItem[]) => void,
     allowedSiteIds?: string[],
-    limitCount: number = 100
+    limitCount: number = 100,
+    onError?: (error: any) => void
 ): (() => void) => {
     if (allowedSiteIds !== undefined && allowedSiteIds.length === 0) {
         callback([]);
@@ -339,6 +340,7 @@ export const subscribeToComplaints = (
                 callback(merged.slice(0, limitCount));
             }, (error) => {
                 log.error('Error in scoped complaints subscription:', error);
+                onError?.(error);
             });
         });
         return () => unsubs.forEach(u => u());
@@ -352,6 +354,7 @@ export const subscribeToComplaints = (
         callback(complaints);
     }, (error) => {
         log.error('Error in complaints subscription:', error);
+        onError?.(error);
     });
 };
 
@@ -430,7 +433,8 @@ export const createRewardRedemption = async (
 export const subscribeToRewardRedemptions = (
     callback: (redemptions: RewardRedemptionItem[]) => void,
     allowedSiteIds?: string[],
-    limitCount: number = 100
+    limitCount: number = 100,
+    onError?: (error: any) => void
 ): (() => void) => {
     if (allowedSiteIds !== undefined && allowedSiteIds.length === 0) {
         callback([]);
@@ -455,6 +459,7 @@ export const subscribeToRewardRedemptions = (
                 callback(merged.slice(0, limitCount));
             }, (error) => {
                 log.error('Error in scoped reward redemptions subscription:', error);
+                onError?.(error);
             });
         });
         return () => unsubs.forEach(u => u());
@@ -468,6 +473,7 @@ export const subscribeToRewardRedemptions = (
         callback(redemptions);
     }, (error) => {
         log.error('Error in reward redemptions subscription:', error);
+        onError?.(error);
     });
 };
 

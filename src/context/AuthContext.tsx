@@ -39,13 +39,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     useEffect(() => {
         let isSubscribed = true;
+        // G2-AUTH-01: Monotonic sequence guard prevents slow out-of-order profile lookups from overwriting newer auth state
+        let authSeq = 0;
 
         const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+            const currentSeq = ++authSeq;
+            const isStale = () => !isSubscribed || currentSeq !== authSeq;
             const portalType = resolveEffectivePortalType();
 
             if (portalType === 'onboarding') {
                 log.log('AuthContext: Onboarding mode detected, suppressing profile restoration.');
-                if (isSubscribed) {
+                if (!isStale()) {
                     setUser(null);
                     setLoading(false);
                 }
@@ -56,11 +60,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             // App.tsx's onLoginSuccess will set the user directly.
             if (sessionLockRef.current) {
                 log.log('AuthContext: Session locked, skipping profile resolution. App.tsx will handle user state.');
-                if (isSubscribed) setLoading(false);
+                if (!isStale()) setLoading(false);
                 return;
             }
 
-            if (isSubscribed) setLoading(true);
+            if (!isStale()) setLoading(true);
 
             if (firebaseUser && !firebaseUser.isAnonymous) {
                 hadAuthenticatedUserRef.current = true;
@@ -71,16 +75,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         resolvedUser = await getEmployeeProfile(firebaseUser);
                     } else if (portalType === 'management') {
                         resolvedUser = await getAdminProfile(firebaseUser);
+                        if (isStale()) return;
                         if (!resolvedUser) {
                             resolvedUser = await getStaffProfile(firebaseUser);
                         }
                     } else {
                         resolvedUser = await getAdminProfile(firebaseUser);
+                        if (isStale()) return;
                         if (!resolvedUser) resolvedUser = await getStaffProfile(firebaseUser);
+                        if (isStale()) return;
                         if (!resolvedUser) resolvedUser = await getEmployeeProfile(firebaseUser);
                     }
 
-                    if (isSubscribed) {
+                    if (!isStale()) {
                         if (resolvedUser) {
                             log.log(`AuthContext: Restored session for ${resolvedUser.name} (${resolvedUser.type})`);
                             setUser(resolvedUser);
@@ -96,7 +103,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     }
                 } catch (error) {
                     log.error('AuthContext: Profile restoration error', error);
-                    if (isSubscribed) setUser(null);
+                    if (!isStale()) setUser(null);
                 }
             } else {
                 // Always clear stale private config & signed-URL caches when unauthenticated (B2: covers fresh reload after revocation)
@@ -109,10 +116,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         sessionStorage.clear();
                     } catch {}
                 }
-                if (isSubscribed) setUser(null);
+                if (!isStale()) setUser(null);
             }
 
-            if (isSubscribed) setLoading(false);
+            if (!isStale()) setLoading(false);
         });
 
         return () => {

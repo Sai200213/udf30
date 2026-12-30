@@ -81,25 +81,21 @@ const LegacyClaimModal: React.FC<LegacyClaimModalProps> = ({ isOpen, onClose, on
             await signInWithCustomToken(auth, result.token);
           } catch (tokenErr: any) {
             console.error("[LegacyClaimModal] Custom token login failed:", tokenErr);
-            throw new Error(tokenErr?.message || 'Could not establish verified session. Please try again.');
+            throw new Error('Could not establish verified session. Please try again.');
           } finally {
             unlockSession();
           }
         }
         toast.success(`Identity Verified: Welcome back, ${result.employeeName}!`, { duration: 5000 });
-        // Store in sessionStorage for auto-fill in the next screen
-        sessionStorage.setItem('legacyClaim', JSON.stringify({
-          employeeId: employeeId.trim(),
-          employeeName: result.employeeName,
-          legacyData: result.legacyData
-        }));
+        // P4-SEC-03: Avoid persisting raw legacy PII inside sessionStorage; pass strictly via in-memory callback
+        try { sessionStorage.removeItem('legacyClaim'); } catch {}
         
         onSuccess(result.legacyData, result.employeeName);
 
       }
     } catch (err: any) {
       console.error(err);
-      setError(err.message || 'Verification failed. Please check your details and try again.');
+      setError('Verification failed. Please check your details and try again.');
     } finally {
       setIsSubmitting(false);
     }

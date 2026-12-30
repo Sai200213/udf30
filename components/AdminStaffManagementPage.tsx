@@ -65,6 +65,13 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
     const firstNonSuper = roles.find(r => r.id !== 'role-super-admin' && r.name.toLowerCase() !== 'super admin' && r.name.toLowerCase() !== 'superadmin');
     return firstNonSuper ? firstNonSuper.id : (roles[0]?.id || '');
   });
+  // STAFF-UI-01: Sync default role once roles finish hydrating
+  React.useEffect(() => {
+    if (!roleId && roles.length > 0) {
+      const firstNonSuper = roles.find(r => r.id !== 'role-super-admin' && r.name.toLowerCase() !== 'super admin' && r.name.toLowerCase() !== 'superadmin');
+      setRoleId(firstNonSuper ? firstNonSuper.id : roles[0].id);
+    }
+  }, [roles, roleId]);
   const [createSelectedSites, setCreateSelectedSites] = useState<string[]>([]);
   const [createSiteSearch, setCreateSiteSearch] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -1592,7 +1599,7 @@ const AdminStaffManagementPage: React.FC<AdminStaffManagementPageProps> = ({
         <Modal
           isOpen={isTransferModalOpen}
           onClose={() => {
-            if (isLoading) return;
+            if (isTransferring) return;
             setIsTransferModalOpen(false);
             setTransferSourceStaff(null);
           }}

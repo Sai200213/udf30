@@ -981,7 +981,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
                       <td className="px-5 py-4">
                         <div className="flex items-center gap-3">
                           <div className="w-9 h-9 rounded-full bg-purple-100 text-purple-700 flex items-center justify-center font-bold text-xs shrink-0 overflow-hidden border border-purple-200">
-                            {item.photoUrl && !isFieldHiddenForRole("photo") ? (
+                            {item.photoUrl && !isFieldHiddenForRole("photo") && (photoBlobUrls[item.id] || /^(https?:|blob:|data:)/i.test(item.photoUrl)) ? (
                               <img
                                 src={photoBlobUrls[item.id] || item.photoUrl}
                                 alt={item.employeeName}
@@ -1310,7 +1310,7 @@ export const AdminBgvManagementPage: React.FC<AdminBgvManagementPageProps> = ({
             {/* Header with Photo & Name */}
             <div className="flex items-start gap-4 p-4 rounded-xl bg-slate-50 border border-slate-100">
               <div className="w-16 h-20 rounded-lg bg-purple-100 text-purple-700 flex items-center justify-center font-bold text-xl overflow-hidden border border-purple-200 shrink-0 shadow-sm">
-                {selectedCandidate.photoUrl && !isFieldHiddenForRole('photo') ? (
+                {selectedCandidate.photoUrl && !isFieldHiddenForRole('photo') && (photoBlobUrls[selectedCandidate.id] || /^(https?:|blob:|data:)/i.test(selectedCandidate.photoUrl)) ? (
                   <img
                     src={photoBlobUrls[selectedCandidate.id] || selectedCandidate.photoUrl}
                     alt={selectedCandidate.employeeName}

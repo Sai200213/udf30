@@ -109,7 +109,8 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
           return;
         }
         const { defaultFormSections } = await import('../src/constants/defaults');
-        const counts = await getSiteHeadcounts(visibleSites, defaultFormSections);
+        const activeSections = sections && sections.length > 0 ? sections : defaultFormSections;
+        const counts = await getSiteHeadcounts(visibleSites, activeSections);
         if (!cancelled) setHeadcounts(counts);
       } catch (err) {
         if (!cancelled) console.error("Error fetching headcounts:", err);
@@ -117,7 +118,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
     };
     if (sites.length > 0) fetchHeadcounts();
     return () => { cancelled = true; };
-  }, [sites, isSuperAdmin, hasManagePerm, allowedSiteIds]);
+  }, [sites, sections, isSuperAdmin, hasManagePerm, allowedSiteIds]);
 
   // Fetch employees for a specific site strictly by unique site ID when viewing
   React.useEffect(() => {
@@ -196,14 +197,22 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
         return;
       }
 
-      // 2. Count pending onboarding submissions using this designation via server aggregation (COST-06)
+      // 2. Count UNIQUE pending onboarding submissions using this designation (SITE-UI-02)
+      const { getDocs } = await import('firebase/firestore');
       const subQ1 = query(collection(db, 'onboarding_submissions'), where('designation', '==', name));
       const subQ2 = query(collection(db, 'onboarding_submissions'), where('formData.db307195-cf54-4a6e-9056-f3974b050c4d', '==', name));
-      const [subCount1Snap, subCount2Snap] = await Promise.all([
-        getCountFromServer(subQ1),
-        getCountFromServer(subQ2)
+      const [subSnap1, subSnap2] = await Promise.all([
+        getDocs(subQ1),
+        getDocs(subQ2)
       ]);
-      const total = subCount1Snap.data().count + subCount2Snap.data().count;
+      const pendingUniqueIds = new Set<string>();
+      for (const docSnap of [...subSnap1.docs, ...subSnap2.docs]) {
+        const sd = docSnap.data() as any;
+        if (sd.deletedAt || sd.isDeleted) continue;
+        if (['Rejected', 'Approved', 'Archived', 'Deleted'].includes(sd.status)) continue;
+        pendingUniqueIds.add(docSnap.id);
+      }
+      const total = pendingUniqueIds.size;
 
       if (total > 0) {
         onNotify(`Cannot delete designation "${name}" because it is actively used in ${total} pending onboarding application(s).`, "error");
@@ -267,6 +276,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
         f.label.trim().toLowerCase() === "designation"
       );
 
+      let removedOptionsMapKeys: string[] = [];
       if (designationField?.optionsMap) {
         try {
           const { updateFormSections } = await import('../src/services/adminService');
@@ -276,6 +286,7 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
           Object.keys(newOptionsMap).forEach(siteName => {
             if (newOptionsMap[siteName]?.includes(name)) {
               newOptionsMap[siteName] = newOptionsMap[siteName].filter((x: string) => x !== name);
+              removedOptionsMapKeys.push(siteName);
               hasChanges = true;
             }
           });
@@ -335,6 +346,30 @@ const AdminSiteManagementPage: React.FC<AdminSiteManagementPageProps> = ({ sites
               });
               setSites(restoredSites);
               await saveAllSites(restoredSites);
+            }
+            // SITE-UI-03: Restore removed designation entries in Form Builder optionsMap on Undo
+            if (removedOptionsMapKeys.length > 0 && jobSection && designationField) {
+              const { getFormSectionsOnce, updateFormSections } = await import('../src/services/adminService');
+              const freshSections = await getFormSectionsOnce().catch(() => sourceSections);
+              const baseSections = (freshSections && freshSections.length > 0) ? freshSections : sourceSections;
+              const restoredSections = baseSections.map(s => {
+                if (s.id !== jobSection.id) return s;
+                return {
+                  ...s,
+                  fields: s.fields.map(f => {
+                    if (f.id !== designationField.id) return f;
+                    const nextMap = { ...(f.optionsMap || {}) };
+                    removedOptionsMapKeys.forEach(siteKey => {
+                      const existing = Array.isArray(nextMap[siteKey]) ? nextMap[siteKey] : [];
+                      if (!existing.includes(name)) {
+                        nextMap[siteKey] = [...existing, name];
+                      }
+                    });
+                    return { ...f, optionsMap: nextMap };
+                  })
+                };
+              });
+              await updateFormSections(restoredSections);
             }
             onNotify(`Restored "${name}" to Designations Library.`, "success");
           } catch (restoreErr: any) {

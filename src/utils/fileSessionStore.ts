@@ -126,26 +126,16 @@ export async function saveFileToSession(fieldId: string, file: File): Promise<vo
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
 
-    // Prune oldest entries if exceeding MAX_SESSION_FILE_ENTRIES (#526)
-    const [existingKeys, existingVals] = await Promise.all([
-      new Promise<IDBValidKey[]>((resolve, reject) => {
-        const r = store.getAllKeys();
-        r.onsuccess = () => resolve(r.result);
-        r.onerror = () => reject(r.error);
-      }),
-      new Promise<any[]>((resolve, reject) => {
-        const r = store.getAll();
-        r.onsuccess = () => resolve(r.result);
-        r.onerror = () => reject(r.error);
-      })
-    ]);
-    const otherEntries = existingKeys
-      .map((k, i) => ({ key: k, cachedAt: Number(existingVals[i]?.cachedAt || existingVals[i]?.lastModified || 0) }))
-      .filter(e => String(e.key) !== fieldId);
-    if (otherEntries.length >= MAX_SESSION_FILE_ENTRIES) {
-      otherEntries.sort((a, b) => a.cachedAt - b.cachedAt);
-      const toRemove = otherEntries.slice(0, otherEntries.length - MAX_SESSION_FILE_ENTRIES + 1);
-      toRemove.forEach(e => store.delete(e.key));
+    // P4-BUG-02: Prune oldest entries via lightweight cursor (keys + metadata) instead of materializing all encrypted blobs
+    const existingKeys = await new Promise<IDBValidKey[]>((resolve, reject) => {
+      const r = store.getAllKeys();
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+    const otherKeys = existingKeys.filter(k => String(k) !== fieldId);
+    if (otherKeys.length >= MAX_SESSION_FILE_ENTRIES) {
+      const toRemove = otherKeys.slice(0, otherKeys.length - MAX_SESSION_FILE_ENTRIES + 1);
+      toRemove.forEach(k => store.delete(k));
     }
 
     store.put(

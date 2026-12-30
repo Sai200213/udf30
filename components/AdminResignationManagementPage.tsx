@@ -41,6 +41,9 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
   const [historicalRequests, setHistoricalRequests] = useState<ResignationRequest[]>([]);
   const [isLoadingHistorical, setIsLoadingHistorical] = useState(false);
   const [isProcessingAction, setIsProcessingAction] = useState(false);
+  const [localStatusOverrides, setLocalStatusOverrides] = useState<Record<string, RequestStatus>>({});
+  const [historicalRefreshKey, setHistoricalRefreshKey] = useState(0);
+  const refreshHistoricalSnapshot = () => setHistoricalRefreshKey(k => k + 1);
 
   const config = workflowConfigs.find(c => c.moduleId === 'RESIGNATIONS');
 
@@ -91,7 +94,7 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
       setHistoricalRequests([]);
       setIsLoadingHistorical(false);
     }
-  }, [filterStatus, allowedSiteIds]);
+  }, [filterStatus, allowedSiteIds, historicalRefreshKey]);
 
   const openDetailsModal = (request: ResignationRequest) => {
     setSelectedRequest(request);
@@ -110,10 +113,13 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
 
   const allCombinedRequests = useMemo(() => {
     const map = new Map<string, ResignationRequest>();
-    (resignationRequests || []).forEach(r => map.set(r.id, r));
+    // S4-BUG-1: Seed with historical snapshot first so live resignationRequests ALWAYS take precedence
     (historicalRequests || []).forEach(r => map.set(r.id, r));
-    return Array.from(map.values());
-  }, [resignationRequests, historicalRequests]);
+    (resignationRequests || []).forEach(r => map.set(r.id, r));
+    return Array.from(map.values()).map(r => (
+      localStatusOverrides[r.id] ? { ...r, status: localStatusOverrides[r.id] } : r
+    ));
+  }, [resignationRequests, historicalRequests, localStatusOverrides]);
 
   const filteredRequests = useMemo(() => {
     return allCombinedRequests.filter(req => {
@@ -406,7 +412,11 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
                                   setIsProcessingAction(true);
                                   try {
                                     await onRevert?.(selectedRequest.id, target);
+                                    setLocalStatusOverrides(prev => ({ ...prev, [selectedRequest.id]: RequestStatus.PENDING }));
+                                    refreshHistoricalSnapshot();
                                     closeDetailsModal();
+                                  } catch (err: any) {
+                                    console.error('[Resignations] Revert failed:', err);
                                   } finally {
                                     setIsProcessingAction(false);
                                   }
@@ -430,7 +440,11 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
                           setIsProcessingAction(true);
                           try {
                             await onAction(selectedRequest.id, RequestStatus.REJECTED, adminComments, editedRelievingDate); 
+                            setLocalStatusOverrides(prev => ({ ...prev, [selectedRequest.id]: RequestStatus.REJECTED }));
+                            refreshHistoricalSnapshot();
                             closeDetailsModal(); 
+                          } catch (err: any) {
+                            console.error('[Resignations] Reject failed:', err);
                           } finally {
                             setIsProcessingAction(false);
                           }
@@ -454,7 +468,13 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
                               setIsProcessingAction(true);
                               try {
                                 await onAction(selectedRequest.id, RequestStatus.APPROVED, adminComments, editedRelievingDate, false); 
+                                if (!hasMoreLevels) {
+                                  setLocalStatusOverrides(prev => ({ ...prev, [selectedRequest.id]: RequestStatus.APPROVED }));
+                                }
+                                refreshHistoricalSnapshot();
                                 closeDetailsModal(); 
+                              } catch (err: any) {
+                                console.error('[Resignations] Approve failed:', err);
                               } finally {
                                 setIsProcessingAction(false);
                               }
@@ -472,7 +492,11 @@ const AdminResignationManagementPage: React.FC<AdminResignationManagementPagePro
                                   setIsProcessingAction(true);
                                   try {
                                     await onAction(selectedRequest.id, RequestStatus.APPROVED, adminComments, editedRelievingDate, true); 
+                                    setLocalStatusOverrides(prev => ({ ...prev, [selectedRequest.id]: RequestStatus.APPROVED }));
+                                    refreshHistoricalSnapshot();
                                     closeDetailsModal(); 
+                                  } catch (err: any) {
+                                    console.error('[Resignations] Direct final approve failed:', err);
                                   } finally {
                                     setIsProcessingAction(false);
                                   }

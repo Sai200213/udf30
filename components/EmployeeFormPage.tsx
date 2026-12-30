@@ -481,7 +481,12 @@ const EmployeeFormPage: React.FC<EmployeeFormPageProps> = ({ sections, isLoading
   const currentStepRef = useRef<number>(currentStep);
   currentStepRef.current = currentStep;
   const savedDraftIdRef = useRef<string | null>(savedDraftId);
-  savedDraftIdRef.current = savedDraftId;
+  // COMMIT-5d1285a: Never overwrite an imperatively assigned ref with a stale null state before React commits
+  useEffect(() => {
+    if (savedDraftId) {
+      savedDraftIdRef.current = savedDraftId;
+    }
+  }, [savedDraftId]);
   const isLinkingGoogleRef = useRef<boolean>(false);
 
   // Extraction Results State

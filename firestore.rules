@@ -33,12 +33,19 @@ service cloud.firestore {
 
     // Live role/override fallback used ONLY when JWT custom claims exceeded Firebase's 1000-byte limit (claimsTruncated: true).
     function hasTruncatedRolePermission(permission) {
-      let staffData = get(/databases/$(database)/documents/staff_accounts/$(request.auth.uid)).data;
+      let staffPath = /databases/$(database)/documents/staff_accounts/$(request.auth.uid);
+      let hasStaff = exists(staffPath);
+      let staffData = hasStaff ? get(staffPath).data : {};
       let roleId = staffData.get('roleId', '');
-      let overrides = staffData.get('permissionOverrides', {});
-      let roleData = roleId != '' ? get(/databases/$(database)/documents/roles/$(roleId)).data : {};
+      let rawOverrides = staffData.get('permissionOverrides', null);
+      let overrides = rawOverrides is map ? rawOverrides : {};
+      let hasRole = roleId is string && roleId != '' && roleId != 'none' && exists(/databases/$(database)/documents/roles/$(roleId));
+      let roleData = hasRole ? get(/databases/$(database)/documents/roles/$(roleId)).data : {};
       return request.auth.token.get('isAdmin', false) == true &&
+        hasStaff &&
         staffData.get('isDisabled', false) != true &&
+        staffData.get('isActive', true) != false &&
+        staffData.get('deletedAt', null) == null &&
         overrides.get(permission, null) != false && (
           overrides.get(permission, null) == true ||
           (roleData.get('isDisabled', false) != true && roleData.get('permissions', []).hasAny([permission]))
@@ -74,11 +81,30 @@ service cloud.firestore {
          (request.time + duration.value(330, 'm')).day());
     }
 
-    // #465: Site visibility strictly checks SuperAdmin or assigned sitesManaged (no cross-module *_VIEW_SCOPE_ALL bypass)
+    // Live site fallback used ONLY when JWT custom claims exceeded Firebase's 1000-byte limit (claimsTruncated: true)
+    function hasTruncatedSiteAccess(siteId) {
+      let staffPath = /databases/$(database)/documents/staff_accounts/$(request.auth.uid);
+      let hasStaff = exists(staffPath);
+      let staffData = hasStaff ? get(staffPath).data : {};
+      let rawSites = staffData.get('sitesManaged', null);
+      let rawAssigned = staffData.get('assignedSiteIds', null);
+      return request.auth.token.get('isAdmin', false) == true &&
+        hasStaff &&
+        staffData.get('isDisabled', false) != true &&
+        staffData.get('isActive', true) != false &&
+        staffData.get('deletedAt', null) == null && (
+          (rawSites is list && rawSites.hasAny([siteId])) ||
+          (rawAssigned is list && rawAssigned.hasAny([siteId]))
+        );
+    }
+
+    // #465: Site visibility strictly checks SuperAdmin or assigned sitesManaged (with live fallback when claimsTruncated: true)
     function canStaffViewSite(siteId) {
       return isSuperAdmin() ||
-             (siteId != null && siteId != '' &&
-              request.auth.token.get('sitesManaged', []).hasAny([siteId]));
+             (siteId != null && siteId != '' && (
+               request.auth.token.get('sitesManaged', []).hasAny([siteId]) ||
+               (request.auth.token.get('claimsTruncated', false) == true && hasTruncatedSiteAccess(siteId))
+             ));
     }
 
     // Staff operational permissions for managing employees / submissions (#558: exclude read-only & unrelated workflow permissions)
@@ -104,7 +130,26 @@ service cloud.firestore {
                  'EMPLOYEES_ACTION_RELIEVE',
                  'EMPLOYEES_ACTION_REJOIN',
                  'EMPLOYEES_IMPORT'
-               ])
+               ]) ||
+               (request.auth.token.get('claimsTruncated', false) == true && (
+                 hasTruncatedRolePermission('SUBMISSIONS_APPROVE') ||
+                 hasTruncatedRolePermission('SUBMISSIONS_REJECT') ||
+                 hasTruncatedRolePermission('SUBMISSIONS_ADD_COMMENTS') ||
+                 hasTruncatedRolePermission('SUBMISSIONS_EDIT_COMMENTS') ||
+                 hasTruncatedRolePermission('SUBMISSIONS_REVERT_DECISION') ||
+                 hasTruncatedRolePermission('SUBMISSIONS_CREATE_CORRECTION_LINK') ||
+                 hasTruncatedRolePermission('SUBMISSIONS_ASSIGN_EMPLOYEE_ID') ||
+                 hasTruncatedRolePermission('EMPLOYEES_MANAGE_DEPLOYMENTS') ||
+                 hasTruncatedRolePermission('EMPLOYEES_MANAGE_CLIENT_IDS') ||
+                 hasTruncatedRolePermission('EMPLOYEES_REQUEST_CORRECTION') ||
+                 hasTruncatedRolePermission('EMPLOYEES_MARK_PROFILE_COMPLETE') ||
+                 hasTruncatedRolePermission('EMPLOYEES_EDIT_PROFILE') ||
+                 hasTruncatedRolePermission('EMPLOYEES_CORRECT_ID') ||
+                 hasTruncatedRolePermission('EMPLOYEES_ACTION_RESTORE') ||
+                 hasTruncatedRolePermission('EMPLOYEES_ACTION_RELIEVE') ||
+                 hasTruncatedRolePermission('EMPLOYEES_ACTION_REJOIN') ||
+                 hasTruncatedRolePermission('EMPLOYEES_IMPORT')
+               ))
              );
     }
 
@@ -191,7 +236,7 @@ service cloud.firestore {
         (docId == 'leave_policy' && (hasPermission('MANAGE_LEAVE_TYPES') || hasPermission('LEAVES_APPROVE') || hasPermission('LEAVES_MANAGE_BALANCES'))) ||
         (docId == 'editable_fields' && (hasPermission('MANAGE_SYSTEM') || hasPermission('MANAGE_WORKFLOWS'))) ||
         (docId == 'gamification_rules' && (hasPermission('MANAGE_SYSTEM') || hasPermission('GAMIFICATION_MANAGE'))) ||
-        (docId == 'legacy_claim_config' && (hasPermission('MANAGE_SYSTEM') || hasPermission('EMPLOYEES_IMPORT'))) ||
+        (docId == 'legacy_claim_config' && hasPermission('MANAGE_SYSTEM')) ||
         // #491: Remove bare isAdmin() so branch admins cannot overwrite public website stats
         (docId == 'public_stats' && (isSuperAdmin() || hasPermission('MANAGE_SYSTEM')))
       );
@@ -208,7 +253,7 @@ service cloud.firestore {
         (docId == 'leave_policy' && (hasPermission('MANAGE_LEAVE_TYPES') || hasPermission('LEAVES_APPROVE') || hasPermission('LEAVES_MANAGE_BALANCES'))) ||
         (docId == 'editable_fields' && (hasPermission('MANAGE_SYSTEM') || hasPermission('MANAGE_WORKFLOWS'))) ||
         (docId == 'gamification_rules' && (hasPermission('MANAGE_SYSTEM') || hasPermission('GAMIFICATION_MANAGE'))) ||
-        (docId == 'legacy_claim_config' && (hasPermission('MANAGE_SYSTEM') || hasPermission('EMPLOYEES_IMPORT'))) ||
+        (docId == 'legacy_claim_config' && hasPermission('MANAGE_SYSTEM')) ||
         // #491: Remove bare isAdmin() so branch admins cannot overwrite public website stats
         (docId == 'public_stats' && (isSuperAdmin() || hasPermission('MANAGE_SYSTEM')))
       );
@@ -232,7 +277,7 @@ service cloud.firestore {
     match /staff_accounts/{userId} {
       allow get, list: if isAuthenticated() && (request.auth.uid == userId || isAdmin() || (request.auth.token.get('email_verified', false) == true && request.auth.token.get('email', '') != '' && request.auth.token.email == resource.data.get('email', '')));
       // Staff creation, edits, overrides, status changes, and deletion are enforced server-side via Cloud Functions (UDF-AUD-490)
-      allow update: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (isAuthenticated() && (request.auth.uid == userId || (request.auth.token.get('email_verified', false) == true && request.auth.token.get('email', '') != '' && request.auth.token.email == resource.data.get('email', ''))) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['profilePhotoURL', 'updatedAt', 'lastUpdated'])));
+      allow update: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (isAuthenticated() && resource.data.get('isDisabled', false) != true && (request.auth.uid == userId || (request.auth.token.get('email_verified', false) == true && request.auth.token.get('email', '') != '' && request.auth.token.email == resource.data.get('email', ''))) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['profilePhotoURL', 'updatedAt', 'lastUpdated']) && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['profilePhotoURL']) || request.resource.data.get('profilePhotoURL', '') == '' || request.resource.data.get('profilePhotoURL', '').matches('^https://.+$'))));
       allow create, delete: if isSuperAdmin();
     }
 
@@ -567,7 +612,8 @@ service cloud.firestore {
     // ─── Legacy Employee Imports ─────────────────────────────────────────────
     match /legacy_employee_imports/{id} {
       allow read: if isSuperAdmin() || hasPermission('MANAGE_SYSTEM') || hasPermission('EMPLOYEES_IMPORT');
-      allow write: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || hasPermission('MANAGE_SYSTEM') || hasPermission('EMPLOYEES_IMPORT'));
+      allow create, update: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || hasPermission('MANAGE_SYSTEM') || hasPermission('EMPLOYEES_IMPORT'));
+      allow delete: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || hasPermission('MANAGE_SYSTEM'));
     }
 
     // ─── Notifications ───────────────────────────────────────────────────────
@@ -731,7 +777,7 @@ service cloud.firestore {
                        request.resource.data.get('status', 'PENDING') in ['PENDING', 'pending', 'Pending'] &&
                        (request.resource.data.get('bgvDocumentPath', '') == '' ||
                         (!request.resource.data.get('bgvDocumentPath', '').matches('.*\\.\\..*') &&
-                         request.resource.data.get('employeeId', '') != '' &&
+                         request.resource.data.get('employeeId', '').matches('^[A-Za-z0-9_-]+$') &&
                          request.resource.data.get('bgvDocumentPath', '').matches('^employees/' + request.resource.data.get('employeeId', '') + '/bgv/[^/]+$'))) &&
                        (request.resource.data.get('aadhaarDocPath', '') == '' ||
                         (!request.resource.data.get('aadhaarDocPath', '').matches('.*\\.\\..*') && (
@@ -759,7 +805,9 @@ service cloud.firestore {
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'vendorId', 'vendorName', 'vendorCaseId', 'sentToVendorDate', 'vendorSubmittedDate', 'bgvDocumentUrl', 'bgvDocumentPath', 'bgvDocumentName', 'notes', 'updatedAt']) &&
             (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['bgvDocumentPath']) ||
              request.resource.data.get('bgvDocumentPath', '') == '' ||
-             (resource.data.get('employeeId', '') != '' && request.resource.data.get('bgvDocumentPath', '').matches('^employees/' + resource.data.get('employeeId', '') + '/bgv/[^/]+$'))) &&
+             (!request.resource.data.get('bgvDocumentPath', '').matches('.*\\.\\..*') &&
+              resource.data.get('employeeId', '').matches('^[A-Za-z0-9_-]+$') &&
+              request.resource.data.get('bgvDocumentPath', '').matches('^employees/' + resource.data.get('employeeId', '') + '/bgv/[^/]+$'))) &&
             (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
              request.resource.data.status in ['UNDER_PROCESS', 'VENDOR_SUBMITTED', 'PENDING', 'under_process', 'in-progress', 'pending', 'vendor_submitted', 'Under Process', 'Vendor Submitted'])
           ) || (
@@ -790,7 +838,9 @@ service cloud.firestore {
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'bgvDocumentUrl', 'bgvDocumentPath', 'bgvDocumentName', 'vendorSubmittedDate', 'notes', 'updatedAt']) &&
             (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['bgvDocumentPath']) ||
              request.resource.data.get('bgvDocumentPath', '') == '' ||
-             (resource.data.get('employeeId', '') != '' && request.resource.data.get('bgvDocumentPath', '').matches('^employees/' + resource.data.get('employeeId', '') + '/bgv/[^/]+$'))) &&
+             (!request.resource.data.get('bgvDocumentPath', '').matches('.*\\.\\..*') &&
+              resource.data.get('employeeId', '').matches('^[A-Za-z0-9_-]+$') &&
+              request.resource.data.get('bgvDocumentPath', '').matches('^employees/' + resource.data.get('employeeId', '') + '/bgv/[^/]+$'))) &&
             (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
              request.resource.data.status in ['VENDOR_SUBMITTED', 'UNDER_PROCESS', 'PENDING', 'vendor_submitted', 'under_process', 'in-progress', 'Vendor Submitted', 'Under Process'])
           )
@@ -885,13 +935,10 @@ service cloud.firestore {
           )
         )
       );
-      // H-07: Granular invite delete permission matching Recycle Bin rules
-      allow delete: if (isPortalWritable() || isSuperAdmin()) && (
-        isSuperAdmin() || (
-          (hasPermission('INVITES_DELETE') || hasPermission('INVITES_MANAGE')) &&
-          (hasPermission('INVITES_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', '')) || resource.data.createdBy == request.auth.uid)
-        )
-      );
+      // COMMIT-b1b118d: Restrict permanent deletion of referral invites strictly to SuperAdmin on Revoked invites
+      allow delete: if (isPortalWritable() || isSuperAdmin()) &&
+        isSuperAdmin() &&
+        resource.data.get('status', '') == 'Revoked';
       allow list: if isSuperAdmin() ||
                      (isAuthenticated() && resource.data.createdBy == request.auth.uid) ||
                      ((hasPermission('INVITES_VIEW_ALL') || hasPermission('INVITES_MANAGE')) &&
@@ -967,7 +1014,7 @@ service cloud.firestore {
 
     match /reward_redemptions/{id} {
       allow read: if isSuperAdmin() || (
-        hasPermission('REWARDS_VIEW') &&
+        (hasPermission('REWARDS_VIEW') || hasPermission('REWARDS_MANAGE')) &&
         (hasPermission('MANAGE_ALL_SITES') || canStaffViewSite(resource.data.get('siteId', '')))
       ) || (isAuthenticated() && isOwnerOfPortalId(resource.data.userId));
       // SEC-17 & #457 & HIGH-01: Reward creation, status transitions, and point refunds are strictly server-enforced; delete SuperAdmin only

@@ -35,11 +35,16 @@ export const extractTextFromPDF = async (file: File, password?: string): Promise
                 pdf = await loadingTask.promise;
                 let fullText = '';
 
-                for (let i = 1; i <= pdf.numPages; i++) {
+                const maxPages = Math.min(pdf.numPages, 5);
+                for (let i = 1; i <= maxPages; i++) {
                     const page = await pdf.getPage(i);
-                    const textContent = await page.getTextContent();
-                    const pageText = textContent.items.map((item: any) => item.str).join(' ');
-                    fullText += pageText + '\n';
+                    try {
+                        const textContent = await page.getTextContent();
+                        const pageText = textContent.items.map((item: any) => item.str).join(' ');
+                        fullText += pageText + '\n';
+                    } finally {
+                        page.cleanup?.();
+                    }
                 }
 
                 resolve(fullText);
@@ -205,9 +210,6 @@ export const parseAadhaarText = (text: string): AadhaarDetails => {
         // Clean non-English chars. Keep spaces, dots, hyphens, quotes, commas.
         const cleanName = contentBetween.replace(/[^a-zA-Z\s\.\-\',]/g, ' ').replace(/\s+/g, ' ').trim();
 
-        log.log("--- DEBUG: Strategy A (To...S/O) Raw ---", contentBetween);
-        log.log("--- DEBUG: Strategy A Clean Name ---", cleanName);
-
         if (cleanName.length > 2) {
             details.fullName = cleanName;
         }
@@ -226,9 +228,6 @@ export const parseAadhaarText = (text: string): AadhaarDetails => {
             const contentAfterIssue = issueMatch[1];
             // Clean non-English chars
             const cleanNameFallback = contentAfterIssue.replace(/[^a-zA-Z\s\.\-\',]/g, ' ').replace(/\s+/g, ' ').trim();
-
-            log.log("--- DEBUG: Strategy B (Issued...DOB) Raw ---", contentAfterIssue);
-            log.log("--- DEBUG: Strategy B Clean Name ---", cleanNameFallback);
 
             if (cleanNameFallback.length > 2) {
                 details.fullName = cleanNameFallback;
@@ -250,10 +249,8 @@ export const parseAadhaarText = (text: string): AadhaarDetails => {
         }
     }
 
-    log.log("--- DEBUG: Extracted Text ---");
-    log.log(text);
-    log.log("--- DEBUG: Parsed Details ---");
-    log.log(details);
+    // P4-BUG-01: Never log raw Aadhaar text or unredacted PII
+    log.log('[aadhaarParser] Extraction complete. Fields detected:', Object.keys(details));
 
     return details;
 };

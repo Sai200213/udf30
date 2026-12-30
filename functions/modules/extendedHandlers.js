@@ -472,11 +472,9 @@ exports.promoteEmployeeServer = secureOnCall({ timeoutSeconds: 60 }, async (requ
     const empData = empSnap.data();
     const currentSiteId = empData.currentSiteId || empData.siteId || '';
 
-    // Multi-tenant Site scope check (UDF-AUD-10)
+    // Multi-tenant Site scope check (UDF-AUD-10 & AUD-6A: restrict global scope to EMPLOYEES_VIEW_SCOPE_ALL / MANAGE_ALL_SITES)
     if (!isSuperAdmin) {
         const hasGlobalScope = permissions.includes('EMPLOYEES_VIEW_SCOPE_ALL') ||
-            permissions.includes('SUBMISSIONS_VIEW_SCOPE_ALL') ||
-            permissions.includes('MANAGE_SITES') ||
             permissions.includes('MANAGE_ALL_SITES');
 
         if (!hasGlobalScope) {
@@ -497,6 +495,10 @@ exports.promoteEmployeeServer = secureOnCall({ timeoutSeconds: 60 }, async (requ
         return (typeof fromUuid === 'string' && fromUuid.trim()) ? fromUuid.trim() : 'Staff';
     };
     const currentDesignation = resolveDesignationFromFormData(empData);
+    // AUD-6A: Reject no-op same-role promotions (e.g. Supervisor -> Supervisor)
+    if (newDesignation.trim().toLowerCase() === currentDesignation.trim().toLowerCase()) {
+        throw new functions.https.HttpsError('invalid-argument', `Employee is already assigned to designation "${currentDesignation}". Choose a different designation to promote.`);
+    }
     const applicantName = empData.applicantName || empData.employeeName || 'Employee';
     const cleanEffectiveDate = effectiveDate || new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
     const year = new Date().getFullYear();
@@ -892,6 +894,7 @@ exports.bulkImportEmployeesServer = secureOnCall({ timeoutSeconds: 300, memory: 
                     profileStatus: isRelievedMode ? 'relieved' : (rowNeedsCompletion ? 'waiting_for_employee' : 'active'),
                     passwordHash,
                     isDefaultPassword: true,
+                    authProvider: 'manual',
                     importedAt: nowIso,
                     importedBy: request.auth.uid,
                     data: mergedFormData,
@@ -944,6 +947,7 @@ exports.bulkImportEmployeesServer = secureOnCall({ timeoutSeconds: 300, memory: 
                     const {
                         passwordHash: _omitPw,
                         isDefaultPassword: _omitDefPw,
+                        authProvider: _omitAuthProvider,
                         portalId: _omitPortalId,
                         status: _omitStatus,
                         isActive: _omitActive,
@@ -974,7 +978,8 @@ exports.bulkImportEmployeesServer = secureOnCall({ timeoutSeconds: 300, memory: 
                 if (!isOverwriteExisting) {
                     const lockConflict = await db.runTransaction(async (tx) => {
                         const lockSnap = await tx.get(lockRef);
-                        if (lockSnap.exists && lockSnap.data()?.submissionId && lockSnap.data().submissionId !== targetDocId) {
+                        const lockOwnerSubId = lockSnap.exists ? String(lockSnap.data()?.submissionId || '').trim() : '';
+                        if (lockSnap.exists && lockOwnerSubId !== targetDocId) {
                             return true;
                         }
                         tx.set(lockRef, {
@@ -2077,6 +2082,7 @@ exports.updateEmployeeIdServer = secureOnCall({ timeoutSeconds: 120 }, async (re
         const linkedQueries = [
             { col: 'leave_requests', field: 'employeeId' },
             { col: 'leave_balances', field: 'employeeId' },
+            { col: 'leave_ledger', field: 'employeeId' },
             { col: 'resignations', field: 'employeeId' },
             { col: 'account_updates', field: 'employeeId' },
             { col: 'bgv_records', field: 'employeeId' },
@@ -2113,8 +2119,9 @@ exports.updateEmployeeIdServer = secureOnCall({ timeoutSeconds: 120 }, async (re
             ]);
             const hasEmpConflict = txEmpSnap.docs.some(d => d.id !== empSnap?.id && d.id !== cleanSubId);
             const hasSubConflict = txSubSnap.docs.some(d => d.id !== subSnap?.id && d.id !== cleanSubId);
+            const allowedOwners = new Set([canonicalSubId, empSnap?.id, cleanSubId].filter(Boolean));
             const lockOwnerSubId = newLockSnap.exists ? String(newLockSnap.data()?.submissionId || '').trim() : '';
-            const hasLockConflict = newLockSnap.exists && lockOwnerSubId && lockOwnerSubId !== canonicalSubId && lockOwnerSubId !== empSnap?.id && lockOwnerSubId !== cleanSubId;
+            const hasLockConflict = newLockSnap.exists && !allowedOwners.has(lockOwnerSubId);
             if (hasEmpConflict || hasSubConflict || hasLockConflict) {
                 throw new functions.https.HttpsError('already-exists', `Employee ID "${cleanNewId}" is already taken.`);
             }
@@ -2131,7 +2138,10 @@ exports.updateEmployeeIdServer = secureOnCall({ timeoutSeconds: 120 }, async (re
                 updatedAt: nowIso
             });
             if (oldLockRef && oldLockSnap?.exists) {
-                tx.delete(oldLockRef);
+                const oldOwnerSubId = String(oldLockSnap.data()?.submissionId || '').trim();
+                if (allowedOwners.has(oldOwnerSubId)) {
+                    tx.delete(oldLockRef);
+                }
             }
         });
     }

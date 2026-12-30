@@ -29,20 +29,22 @@ export const getPublicStats = async (): Promise<PublicStats> => {
 export const updatePublicStats = async (): Promise<void> => {
     // Only administrators or scheduled triggers with SETTINGS_MANAGE permission can update settings/public_stats
     try {
-        // Calculate Total Active Non-Relieved Non-Deleted Employees without dropping legacy docs missing isRelieved (UDF-AUD-162, UDF-AUD-441)
+        // P4-APP-01: Subtract relieved & deleted without double-subtracting docs that have BOTH isRelieved && isDeleted
         const empColl = collection(db, EMPLOYEES_COLLECTION);
         const qActive = query(empColl, where("isActive", "==", true));
         const qRelievedStillActive = query(empColl, where("isActive", "==", true), where("isRelieved", "==", true));
         const qDeletedStillActive = query(empColl, where("isActive", "==", true), where("isDeleted", "==", true));
+        const qBothRelievedAndDeleted = query(empColl, where("isActive", "==", true), where("isRelieved", "==", true), where("isDeleted", "==", true));
 
-        const [activeSnap, relievedSnap, deletedSnap] = await Promise.all([
+        const [activeSnap, relievedSnap, deletedSnap, bothSnap] = await Promise.all([
             getCountFromServer(qActive),
             getCountFromServer(qRelievedStillActive).catch(() => null),
-            getCountFromServer(qDeletedStillActive).catch(() => null)
+            getCountFromServer(qDeletedStillActive).catch(() => null),
+            getCountFromServer(qBothRelievedAndDeleted).catch(() => null)
         ]);
         const rawActive = activeSnap.data().count;
-        const excludedCount = (relievedSnap?.data().count || 0) + (deletedSnap?.data().count || 0);
-        const count = Math.max(0, rawActive - excludedCount);
+        const excludedCount = (relievedSnap?.data().count || 0) + (deletedSnap?.data().count || 0) - (bothSnap?.data().count || 0);
+        const count = Math.max(0, rawActive - Math.max(0, excludedCount));
 
         const stats: PublicStats = {
             totalEmployees: count,

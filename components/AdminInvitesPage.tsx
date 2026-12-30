@@ -301,8 +301,8 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
     const selectedSite = sites.find(s => s.id === selectedSiteId);
     if (!selectedSite) return commonDesignations;
 
-    // 1. Check site's specific allowedDesignations first
-    if (selectedSite.allowedDesignations && selectedSite.allowedDesignations.length > 0) {
+    // 1. Check site's explicit allowedDesignations first (respect empty array [] when intentionally configured)
+    if (Array.isArray(selectedSite.allowedDesignations)) {
       return selectedSite.allowedDesignations;
     }
 
@@ -322,7 +322,7 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
     const selectedSite = sites.find(s => s.id === editSiteId);
     if (!selectedSite) return commonDesignations;
 
-    if (selectedSite.allowedDesignations && selectedSite.allowedDesignations.length > 0) {
+    if (Array.isArray(selectedSite.allowedDesignations)) {
       return selectedSite.allowedDesignations;
     }
 
@@ -334,7 +334,7 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
     }
 
     return commonDesignations;
-  }, [editSiteId, sites, formSections, commonDesignations]);
+  }, [editSiteId, sites, findDesignationField, commonDesignations]);
 
   // Retrieve flat form fields for Settings & Prefills
   const allFormFields = useMemo(() => {
@@ -1195,6 +1195,9 @@ export const AdminInvitesPage: React.FC<AdminInvitesPageProps> = ({
                     <option key={index} value={des}>{des}</option>
                   ))}
                 </select>
+                {selectedSiteId && siteDesignations.length === 0 && (
+                  <p className="text-[11px] text-amber-600 mt-1">No designations are assigned to this site yet. Add designations in Site Management first.</p>
+                )}
               </div>
             </div>
 

@@ -412,6 +412,8 @@ const App: React.FC = () => {
   useEffect(() => { staffUsersRef.current = staffUsers; }, [staffUsers]);
   const leavePolicyRef = useRef<LeavePolicy | null>(leavePolicy);
   useEffect(() => { leavePolicyRef.current = leavePolicy; }, [leavePolicy]);
+  const workflowConfigsRef = useRef<WorkflowConfig[]>(workflowConfigs);
+  useEffect(() => { workflowConfigsRef.current = workflowConfigs; }, [workflowConfigs]);
 
   // Get notifications from NotificationContext
   const {
@@ -562,8 +564,11 @@ const App: React.FC = () => {
   }, [setSites]);
   const handleUpdateWorkflows = async (newConfigs: WorkflowConfig[] | ((prev: WorkflowConfig[]) => WorkflowConfig[])) => {
     if (authUser?.type !== UserType.ADMIN) throw new Error('Admin access required.');
-    const updated = typeof newConfigs === 'function' ? newConfigs(workflowConfigs) : newConfigs;
+    // MINOR-WF-RACE: Read latest ref so rapid dropdown edits never drop an earlier update
+    const updated = typeof newConfigs === 'function' ? newConfigs(workflowConfigsRef.current) : newConfigs;
     await updateWorkflows(updated);
+    workflowConfigsRef.current = updated;
+    setWorkflowConfigs(updated);
   };
   const handleUpdatePortalConfig = async (newCfg: PortalConfig | ((prev: PortalConfig) => PortalConfig)) => {
     if (authUser?.type !== UserType.ADMIN) throw new Error('Admin access required.');

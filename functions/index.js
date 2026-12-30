@@ -3010,21 +3010,48 @@ exports.getSecureDocumentURL = secureOnCall(async (request) => {
             isAuthorized = true;
         } else if (isAdminOrStaff && isSuperAdminCaller) {
             isAuthorized = true;
-        } else if (authz.isBgvVendor && cleanStoragePath.startsWith('employees/') && cleanStoragePath.split('/')[2] === 'bgv') {
-            const parts = cleanStoragePath.split('/');
-            const empId = parts[1];
-            if (empId) {
-                const bgvSnap = await db.collection('bgv_records').where('employeeId', '==', empId).limit(5).get();
-                for (const d of bgvSnap.docs) {
-                    const bd = d.data() || {};
-                    if (bd.vendorId && bd.vendorId === uid) {
-                        isAuthorized = true;
-                        break;
+        } else if (authz.isBgvVendor) {
+            // AUD-5A: Allow BGV vendor to view BGV certificates AND assigned candidate photo/Aadhaar docs strictly linked to their bgv_records
+            const normPath = (val) => {
+                if (!val || typeof val !== 'string') return '';
+                let s = val.trim().replace(/^\/+/, '');
+                if (s.startsWith('gs://')) {
+                    const slashIdx = s.indexOf('/', 5);
+                    s = slashIdx !== -1 ? s.slice(slashIdx + 1) : '';
+                }
+                return s.replace(/^\/+/, '');
+            };
+            const vendorSnap = await db.collection('bgv_records').where('vendorId', '==', uid).limit(200).get();
+            const isBgvCertPath = cleanStoragePath.startsWith('employees/') && cleanStoragePath.split('/')[2] === 'bgv';
+            const targetEmpId = isBgvCertPath ? cleanStoragePath.split('/')[1] : '';
+            for (const d of vendorSnap.docs) {
+                const bd = d.data() || {};
+                if (isBgvCertPath && targetEmpId && bd.employeeId === targetEmpId) {
+                    isAuthorized = true;
+                    break;
+                }
+                const allowedPaths = [
+                    normPath(bd.bgvDocumentPath),
+                    normPath(bd.aadhaarDocPath),
+                    normPath(bd.photoUrl)
+                ].filter(Boolean);
+                if (allowedPaths.includes(cleanStoragePath)) {
+                    isAuthorized = true;
+                    break;
+                }
+                if (bd.customFields && typeof bd.customFields === 'object') {
+                    for (const entry of Object.values(bd.customFields)) {
+                        const rawVal = (entry && typeof entry === 'object') ? (entry.storagePath || entry.path || entry.value) : entry;
+                        if (typeof rawVal === 'string' && normPath(rawVal) === cleanStoragePath) {
+                            isAuthorized = true;
+                            break;
+                        }
                     }
+                    if (isAuthorized) break;
                 }
             }
             if (!isAuthorized) {
-                throw new functions.https.HttpsError('permission-denied', 'You do not have permission to view this BGV certificate.');
+                throw new functions.https.HttpsError('permission-denied', 'You do not have permission to view this BGV document.');
             }
         } else if (isAdminOrStaff) {
             // Live staff site scoping; fail closed when document/site cannot be verified (UDF-AUD-07 / UDF-AUD-224 / UDF-AUD-244)
@@ -6247,6 +6274,7 @@ exports.createCorrectionRequestServer = secureOnCall(async (request) => {
         id: requestId,
         targetId: targetRef.id,
         targetType: cleanTargetType,
+        employeeId: cleanTargetType === 'employee' ? String(targetData.employeeId || '').trim() : '',
         siteId: targetSiteId,
         applicantName,
         requestedFields: cleanFields,
@@ -6418,13 +6446,33 @@ exports.verifyCorrectionIdentity = secureOnCall(async (request) => {
     if (data.targetType === 'employee' && request.auth && request.auth.token?.firebase?.sign_in_provider !== 'anonymous') {
         const authUid = String(request.auth.uid || '').trim().toLowerCase();
         const authEmpId = String(request.auth.token?.employeeId || '').trim().toLowerCase();
+        const authPortalId = String(request.auth.token?.portalId || '').trim().toLowerCase();
         const targetIdLower = String(data.targetId || '').trim().toLowerCase();
         const dataEmpIdLower = String(data.employeeId || '').trim().toLowerCase();
         if (
             (authUid && authUid === targetIdLower) ||
-            (authEmpId && (authEmpId === targetIdLower || (dataEmpIdLower && authEmpId === dataEmpIdLower)))
+            (authEmpId && (authEmpId === targetIdLower || (dataEmpIdLower && authEmpId === dataEmpIdLower))) ||
+            (authPortalId && authPortalId === targetIdLower)
         ) {
             isAuthenticatedOwner = true;
+        } else if (data.targetId) {
+            // S4-BUG-3: Legacy/issued correction docs may omit employeeId; resolve authoritative employees/{targetId} doc
+            const empSnap = await resolveEmployeeDocAdmin(db, String(data.targetId)).catch(() => null);
+            if (empSnap && empSnap.exists) {
+                const ed = empSnap.data() || {};
+                const empDocIdLower = String(empSnap.id || '').trim().toLowerCase();
+                const empIdLower = String(ed.employeeId || '').trim().toLowerCase();
+                const empPortalIdLower = String(ed.portalId || '').trim().toLowerCase();
+                const empUidLower = String(ed.uid || '').trim().toLowerCase();
+                const empLinkedUidLower = String(ed.linkedUid || '').trim().toLowerCase();
+                if (
+                    (authUid && (authUid === empUidLower || authUid === empLinkedUidLower)) ||
+                    (authEmpId && (authEmpId === empIdLower || authEmpId === empDocIdLower || authEmpId === empPortalIdLower)) ||
+                    (authPortalId && (authPortalId === empPortalIdLower || authPortalId === empDocIdLower))
+                ) {
+                    isAuthenticatedOwner = true;
+                }
+            }
         }
     }
 
@@ -7797,7 +7845,8 @@ exports.approveOnboardingServer = secureOnCall({ timeoutSeconds: 180, memory: '5
             }
         }
         for (const sf of chk.subFields) {
-            const qSnap = await db.collection('onboarding_submissions').where(sf, '==', chk.value).limit(5).get();
+            // AUD-3A: Do not cap at limit(5) — 5+ rejected/deleted rows must never hide an active pending duplicate
+            const qSnap = await db.collection('onboarding_submissions').where(sf, '==', chk.value).get();
             for (const d of qSnap.docs) {
                 if (d.id === submissionId) continue;
                 const sd = d.data() || {};
@@ -8044,14 +8093,26 @@ exports.approveOnboardingServer = secureOnCall({ timeoutSeconds: 180, memory: '5
         ? db.collection('referral_invites').doc(subData.inviteId)
         : null;
 
-    // Atomic transaction prevents double-approval & duplicate employeeId TOCTOU races (#515, Phase 2 #3)
+    // Atomic transaction prevents double-approval, duplicate employeeId & duplicate identity TOCTOU races (#515, AUD-3A)
+    const crypto = require('crypto');
+    const identityLockEntries = liveDupChecks.map((chk) => {
+        const keyType = chk.field.toLowerCase().replace(/[^a-z]+/g, '_');
+        const hash = crypto.createHash('sha256').update(`${keyType}:${chk.value}`).digest('hex');
+        return {
+            field: chk.field,
+            value: chk.value,
+            docId: `${keyType}_${hash}`,
+            ref: db.collection('_identity_locks').doc(`${keyType}_${hash}`)
+        };
+    });
     const empIdLockRef = db.collection('_employee_id_locks').doc(cleanEmpId);
     await db.runTransaction(async (tx) => {
-        const [freshSubSnap, freshEmpSnap, empIdLockSnap, freshInviteSnap] = await Promise.all([
+        const [freshSubSnap, freshEmpSnap, empIdLockSnap, freshInviteSnap, ...identityLockSnaps] = await Promise.all([
             tx.get(subRef),
             tx.get(empDocRef),
             tx.get(empIdLockRef),
-            inviteRef ? tx.get(inviteRef) : Promise.resolve(null)
+            inviteRef ? tx.get(inviteRef) : Promise.resolve(null),
+            ...identityLockEntries.map(entry => tx.get(entry.ref))
         ]);
         if (!freshSubSnap.exists) {
             throw new functions.https.HttpsError('not-found', `Submission "${submissionId}" not found.`);
@@ -8066,11 +8127,56 @@ exports.approveOnboardingServer = secureOnCall({ timeoutSeconds: 180, memory: '5
         if (empIdLockSnap.exists && empIdLockSnap.data()?.submissionId !== submissionId) {
             throw new functions.https.HttpsError('already-exists', `Employee ID "${cleanEmpId}" is already assigned to another employee.`);
         }
+
+        // Loop-proof AUD-3A check: verify conflicting _identity_locks owner docs inside the same transaction
+        // so relieved/deleted/rejected records never permanently block legitimate rehires or re-onboarding.
+        const conflictingOwnerIds = new Set();
+        const lockConflicts = [];
+        for (let i = 0; i < identityLockEntries.length; i++) {
+            const snap = identityLockSnaps[i];
+            if (snap.exists) {
+                const ownerSubId = String(snap.data()?.submissionId || '').trim();
+                if (ownerSubId && ownerSubId !== submissionId) {
+                    conflictingOwnerIds.add(ownerSubId);
+                    lockConflicts.push({ entry: identityLockEntries[i], ownerSubId });
+                }
+            }
+        }
+        if (conflictingOwnerIds.size > 0) {
+            const ownerList = Array.from(conflictingOwnerIds);
+            const [ownerEmpSnaps, ownerSubSnaps] = await Promise.all([
+                Promise.all(ownerList.map(oid => tx.get(db.collection('employees').doc(oid)))),
+                Promise.all(ownerList.map(oid => tx.get(db.collection('onboarding_submissions').doc(oid))))
+            ]);
+            const ownerEmpMap = new Map(ownerList.map((oid, idx) => [oid, ownerEmpSnaps[idx]]));
+            const ownerSubMap = new Map(ownerList.map((oid, idx) => [oid, ownerSubSnaps[idx]]));
+            for (const { entry, ownerSubId } of lockConflicts) {
+                const oe = ownerEmpMap.get(ownerSubId);
+                const os = ownerSubMap.get(ownerSubId);
+                const empActive = oe && oe.exists && !oe.data()?.deletedAt && !oe.data()?.isDeleted && oe.data()?.isRelieved !== true && oe.data()?.isActive !== false;
+                const subBlocking = os && os.exists && !os.data()?.deletedAt && !os.data()?.isDeleted &&
+                    !['Rejected', 'Archived', 'Deleted'].includes(os.data()?.status) &&
+                    !(os.data()?.status === 'Approved' && (os.data()?.isRelieved === true || os.data()?.isActive === false));
+                if (empActive || subBlocking) {
+                    throw new functions.https.HttpsError('failed-precondition', `Cannot Approve: Another active employee or submission (${ownerSubId}) already holds ${entry.field} (${entry.value}).`);
+                }
+            }
+        }
+
         if (!empIdLockSnap.exists) {
             tx.create(empIdLockRef, {
                 submissionId,
                 employeeId: cleanEmpId,
                 createdAt: new Date().toISOString()
+            });
+        }
+        const nowLockIso = new Date().toISOString();
+        for (const entry of identityLockEntries) {
+            tx.set(entry.ref, {
+                submissionId,
+                employeeId: cleanEmpId,
+                field: entry.field,
+                updatedAt: nowLockIso
             });
         }
 
@@ -10170,15 +10276,17 @@ exports.permanentDeleteEmployeeServer = secureOnCall({ timeoutSeconds: 300, memo
         { name: 'user_engagement', directId: true },
         { name: 'leave_balances', directId: true },
         { name: 'leave_balances', field: 'employeeId' },
+        { name: 'leave_ledger', field: 'employeeId' },
+        { name: 'leave_ledger', field: 'employeeDocId' },
         { name: 'complaints', field: 'userId' },
         { name: 'reward_redemptions', field: 'userId' },
         { name: 'bgv_records', field: 'employeeId' },
+        { name: 'bgv_records', field: 'employeeDocId' },
+        { name: 'bgv_records', field: 'submissionId' },
+        { name: 'legacy_employee_imports', field: 'finalEmployeeId' },
         { name: 'correction_requests', field: 'targetId' },
         { name: 'correction_requests', field: 'submissionId' },
-        { name: 'draft_submissions', field: 'ownerUid' },
-        { name: '_employee_id_locks', directId: true },
-        { name: '_employee_id_locks', field: 'submissionId' },
-        { name: '_employee_id_locks', field: 'employeeId' }
+        { name: 'draft_submissions', field: 'ownerUid' }
     ];
 
     const commitDeletesInChunks = async (docRefs, label) => {
@@ -10236,11 +10344,50 @@ exports.permanentDeleteEmployeeServer = secureOnCall({ timeoutSeconds: 300, memo
             console.warn('[permanentDeleteEmployeeServer] Non-fatal recycle_bin cleanup error:', binCleanupErr.message);
         }
     }
-    // Fail before deleting Storage/Drive if primary record deletion fails
+    // Fail before deleting Storage/Drive/Locks if primary record deletion fails
     for (let i = 0; i < primaryRefs.length; i += 450) {
         const batch = db.batch();
         primaryRefs.slice(i, i + 450).forEach(ref => batch.delete(ref));
         await batch.commit();
+    }
+
+    // AUD-2A & AUD-3A: Release _employee_id_locks and _identity_locks strictly AFTER primary docs are deleted,
+    // verifying lock ownership so another active employee's lock can never be removed.
+    const lockIdCandidates = new Set([
+        ...idList,
+        ...idList.map(id => id.toUpperCase()),
+        ...(empData.submissionId ? [String(empData.submissionId).trim()] : [])
+    ].filter(isSafeDeleteId));
+    const locksToDelete = new Map();
+    for (const lockId of lockIdCandidates) {
+        const lockRef = db.collection('_employee_id_locks').doc(lockId);
+        const lockSnap = await lockRef.get();
+        if (lockSnap.exists) {
+            const ownerSubId = String(lockSnap.data()?.submissionId || '').trim();
+            if (ownerSubId && lockIdCandidates.has(ownerSubId)) {
+                locksToDelete.set(lockRef.path, lockRef);
+            }
+        }
+    }
+    for (const id of idList) {
+        const [bySub, byEmp, idLocksBySub] = await Promise.all([
+            db.collection('_employee_id_locks').where('submissionId', '==', id).get(),
+            db.collection('_employee_id_locks').where('employeeId', '==', id).get(),
+            db.collection('_identity_locks').where('submissionId', '==', id).get()
+        ]);
+        bySub.docs.forEach(d => locksToDelete.set(d.ref.path, d.ref));
+        byEmp.docs.forEach(d => {
+            const ownerSubId = String(d.data()?.submissionId || '').trim();
+            if (ownerSubId && lockIdCandidates.has(ownerSubId)) locksToDelete.set(d.ref.path, d.ref);
+        });
+        idLocksBySub.docs.forEach(d => locksToDelete.set(d.ref.path, d.ref));
+    }
+    const lockRefs = Array.from(locksToDelete.values());
+    for (let i = 0; i < lockRefs.length; i += 450) {
+        const batch = db.batch();
+        lockRefs.slice(i, i + 450).forEach(ref => batch.delete(ref));
+        await batch.commit();
+        totalDeleted += Math.min(450, lockRefs.length - i);
     }
 
     // 3. Storage & Drive Deletion strictly AFTER Firestore deletion succeeds

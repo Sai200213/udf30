@@ -24,12 +24,14 @@ export function isRoleAssignedToSite(
   const isStaffActive = (u: StaffUser) =>
     !u.isDisabled && (u as any).status !== 'Inactive' && !(u as any).deletedAt;
 
+  // P4-APP-06: Always skip disabled roles even when scopePermission is omitted
+  const roleObj = roles?.find(r => r.id === roleId);
+  if (roleObj && roleObj.isDisabled) {
+    return false;
+  }
+
   // 1. Check module-specific company-wide scope permission (honoring individual permissionOverrides)
   if (scopePermission) {
-    const roleObj = roles?.find(r => r.id === roleId);
-    if (roleObj && roleObj.isDisabled) {
-      return false;
-    }
     const roleHasScope = Boolean(roleObj?.permissions?.includes(scopePermission));
     const hasScopedActiveStaff = staffUsers.some(u => {
       if (u.roleId !== roleId || !isStaffActive(u)) return false;
@@ -79,13 +81,15 @@ export function getEffectiveApprovalLevel(
 
   const resolvedScopePerm = scopePermission || MODULE_SCOPE_PERMISSION_MAP[config.moduleId];
   const sortedLevels = [...config.levels].sort((a, b) => a.level - b.level);
+  const minLevel = sortedLevels[0].level;
   const maxLevel = sortedLevels[sortedLevels.length - 1].level;
 
-  if (currentLevel > maxLevel) {
-    return currentLevel;
-  }
+  // P4-APP-06: Never escalate invalid/NaN levels straight to maxLevel
+  let level = Number.isFinite(currentLevel) && currentLevel >= minLevel ? currentLevel : minLevel;
 
-  let level = currentLevel;
+  if (level > maxLevel) {
+    return level;
+  }
 
   while (level < maxLevel) {
     const levelConfig = sortedLevels.find(l => l.level === level);
