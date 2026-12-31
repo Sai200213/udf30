@@ -270,7 +270,9 @@ service cloud.firestore {
     // ─── Admin / Super-Admin Accounts ───────────────────────────────────────
     match /users/{userId} {
       allow get, list: if isAuthenticated() && (request.auth.uid == userId || isAdmin() || (request.auth.token.get('email_verified', false) == true && request.auth.token.get('email', '') != '' && request.auth.token.email == resource.data.get('email', '')));
-      allow write: if isSuperAdmin();
+      allow create, update: if isSuperAdmin();
+      // F1-C06: Protect primary root SuperAdmin account from portal/client deletion
+      allow delete: if isSuperAdmin() && userId != 'ejWsptNyinUW7cDj9nnKo2rGPNq1';
     }
 
     // ─── Staff Accounts ─────────────────────────────────────────────────────
@@ -278,7 +280,9 @@ service cloud.firestore {
       allow get, list: if isAuthenticated() && (request.auth.uid == userId || isAdmin() || (request.auth.token.get('email_verified', false) == true && request.auth.token.get('email', '') != '' && request.auth.token.email == resource.data.get('email', '')));
       // Staff creation, edits, overrides, status changes, and deletion are enforced server-side via Cloud Functions (UDF-AUD-490)
       allow update: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || (isAuthenticated() && resource.data.get('isDisabled', false) != true && (request.auth.uid == userId || (request.auth.token.get('email_verified', false) == true && request.auth.token.get('email', '') != '' && request.auth.token.email == resource.data.get('email', ''))) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['profilePhotoURL', 'updatedAt', 'lastUpdated']) && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['profilePhotoURL']) || request.resource.data.get('profilePhotoURL', '') == '' || request.resource.data.get('profilePhotoURL', '').matches('^https://.+$'))));
-      allow create, delete: if isSuperAdmin();
+      allow create: if isSuperAdmin();
+      // F1-C06: Protect primary root SuperAdmin account from portal/client deletion
+      allow delete: if isSuperAdmin() && userId != 'ejWsptNyinUW7cDj9nnKo2rGPNq1';
     }
 
     // ─── Employee Records ────────────────────────────────────────────────────
@@ -316,6 +320,15 @@ service cloud.firestore {
           hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') ||
           canStaffViewSite(request.resource.data.get('currentSiteId', request.resource.data.get('siteId', ''))) ||
           request.resource.data.get('assignedSiteIds', []).hasAny(request.auth.token.get('sitesManaged', []))
+        ) && (
+          // F5C-01: Lock auth credentials, identity links, workflow approval stamps, and privilege fields on non-SuperAdmin client updates
+          isSuperAdmin() ||
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'uid', 'linkedUid', 'googleUid', 'passwordHash', 'mockPassword',
+            'isDefaultPassword', 'authProvider', 'linkedGoogleEmail',
+            'employeeId', 'portalId', 'submissionId', 'approvedBy', 'approvedAt',
+            'isSuperAdmin', 'isAdmin', 'roleId', 'roles', 'permissionOverrides', 'permissions'
+          ])
         )) 
         || (isSelfEmployee(userId, resource.data) && (
             // C-01: Split photo-only updates from profile completion so employees cannot self-approve profileStatus
@@ -334,7 +347,8 @@ service cloud.firestore {
             (resource.data.get('linkedGoogleEmail', '') == request.auth.token.email || resource.data.get('email', '') == request.auth.token.email || resource.data.get('username', '') == request.auth.token.email)
         )
       );
-      allow create: if (isPortalWritable() || isSuperAdmin()) && canAdminCreateEmployees() && (hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('currentSiteId', request.resource.data.get('siteId', ''))));
+      // F5C-01: Employee creation routes strictly through server callables (approveOnboardingServer / bulkImportEmployeesServer) or SuperAdmin
+      allow create: if isSuperAdmin();
       allow delete: if (isPortalWritable() || isSuperAdmin()) && canAdminDeleteEmployees() && (
         hasPermission('EMPLOYEES_VIEW_SCOPE_ALL') ||
         canStaffViewSite(resource.data.get('currentSiteId', resource.data.get('siteId', ''))) ||
@@ -367,19 +381,39 @@ service cloud.firestore {
          (id == request.auth.uid || request.resource.data.get('ownerUid', '') == request.auth.uid || request.resource.data.get('uid', '') == request.auth.uid) &&
          request.resource.data.get('currentLevel', 1) == 1 &&
          (!request.resource.data.keys().hasAny(['approvalHistory']) || request.resource.data.approvalHistory.size() == 0) &&
-         !request.resource.data.keys().hasAny(['approvedBy', 'approvedAt', 'employeeId']) &&
+         !request.resource.data.keys().hasAny(['approvedBy', 'approvedAt', 'employeeId', 'isSuperAdmin', 'isAdmin', 'roleId', 'roles', 'permissionOverrides', 'permissions', 'passwordHash', 'mockPassword']) &&
          (!request.resource.data.keys().hasAny(['linkedUid']) || request.resource.data.linkedUid == null || request.resource.data.linkedUid == request.auth.uid))
-        || (canAdminManageEmployees() && (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', request.resource.data.get('currentSiteId', '')))))
+        || (canAdminManageEmployees() &&
+            (isSuperAdmin() || (
+              (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', request.resource.data.get('currentSiteId', '')))) &&
+              request.resource.data.get('status', 'Pending') != 'Approved' &&
+              !request.resource.data.keys().hasAny(['approvedBy', 'approvedAt', 'isSuperAdmin', 'isAdmin', 'roleId', 'roles', 'permissionOverrides', 'permissions', 'passwordHash', 'mockPassword'])
+            )))
       );
       allow update: if (isPortalWritable() || isSuperAdmin()) && (
         (canAdminManageEmployees() &&
          (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', '')))) &&
-         (isSuperAdmin() || hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', request.resource.data.get('currentSiteId', ''))))) 
+         (isSuperAdmin() || hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(request.resource.data.get('siteId', request.resource.data.get('currentSiteId', '')))) &&
+         (
+           // F5C-01: Block non-SuperAdmin client tampering with auth credentials, privilege fields, approval stamps, or unauthorized employeeId / Approved transitions
+           isSuperAdmin() || (
+             !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+               'uid', 'linkedUid', 'googleUid', 'ownerUid', 'passwordHash', 'mockPassword',
+               'isDefaultPassword', 'authProvider', 'linkedGoogleEmail',
+               'approvedBy', 'approvedAt', 'isSuperAdmin', 'isAdmin', 'roleId', 'roles',
+               'permissionOverrides', 'permissions'
+             ]) &&
+             (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['employeeId']) || hasPermission('SUBMISSIONS_ASSIGN_EMPLOYEE_ID')) &&
+             (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
+               request.resource.data.status != 'Approved' ||
+               (resource.data.status == 'Deleted' && resource.data.get('employeeId', '') != ''))
+           )
+         )) 
         || (isAuthenticated() 
             && (resource.id == request.auth.uid || resource.data.uid == request.auth.uid || resource.data.linkedUid == request.auth.uid)
             && resource.data.status in ['Pending', 'Pending Review', 'Returned', 'Draft']
             && request.resource.data.status in ['Pending', 'Pending Review']
-            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['employeeId', 'approvedBy', 'approvedAt', 'currentLevel', 'approvalHistory', 'siteId', 'currentSiteId', 'uid', 'ownerUid', 'linkedUid', 'googleUid', 'recruitedBy', 'passwordHash']))
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['employeeId', 'approvedBy', 'approvedAt', 'currentLevel', 'approvalHistory', 'siteId', 'currentSiteId', 'uid', 'ownerUid', 'linkedUid', 'googleUid', 'recruitedBy', 'passwordHash', 'mockPassword', 'authProvider', 'linkedGoogleEmail', 'isSuperAdmin', 'isAdmin', 'roleId', 'roles', 'permissionOverrides', 'permissions']))
       );
       allow delete: if (isPortalWritable() || isSuperAdmin()) && (canAdminDeleteEmployees() || hasPermission('DELETE_SUBMISSION')) && (hasPermission('SUBMISSIONS_VIEW_SCOPE_ALL') || canStaffViewSite(resource.data.get('siteId', resource.data.get('currentSiteId', '')))); 
     }

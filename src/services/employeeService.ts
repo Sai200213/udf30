@@ -180,7 +180,7 @@ export const getFormDraft = async (
         console.warn('[getFormDraft] Authentication initialization warning:', authErr);
     }
 
-    // SEC-05: Rate-limited Cloud Function retrieval with 24-hour IP ban on brute force guessing
+    // F2A-01 / SEC-05: Strictly route all draft lookups through rate-limited getDraftSubmissionSecure (no direct Firestore fallback)
     try {
         const getDraftFn = httpsCallable<
             { draftId: string; verificationPhoneLast4?: string; verificationDob?: string },
@@ -202,87 +202,28 @@ export const getFormDraft = async (
         if (res.data && res.data.data) {
             return { id: res.data.id, ...res.data.data };
         }
+        return null;
     } catch (fnErr: any) {
+        const code = String(fnErr?.code || '');
+        if (code === 'not-found' || code === 'functions/not-found') {
+            return null;
+        }
         if (
             fnErr?.message?.includes('blocked for') ||
-            fnErr?.code === 'resource-exhausted' ||
-            fnErr?.code === 'functions/resource-exhausted'
+            code === 'resource-exhausted' ||
+            code === 'functions/resource-exhausted'
         ) {
             throw new Error(fnErr.message || 'Access blocked for 24 hours due to too many failed attempts.');
         }
         if (
-            fnErr?.code === 'permission-denied' ||
-            fnErr?.code === 'functions/permission-denied'
+            code === 'permission-denied' ||
+            code === 'functions/permission-denied'
         ) {
             throw new Error(fnErr.message || 'Verification failed or this draft belongs to another account.');
         }
-        console.warn('[getFormDraft] Secure function lookup fallback:', fnErr?.message);
+        console.error('[getFormDraft] Secure draft lookup failed:', fnErr?.message || fnErr);
+        throw new Error('Unable to verify draft right now. Please try again in a moment.');
     }
-
-    const user = await ensureAuthenticated();
-    const draftRef = doc(db, DRAFTS_COLLECTION, cleanId);
-    let snap = await getDoc(draftRef);
-
-    // Fallback A: If not found, try uppercase variation (e.g. udf-202609-abcd -> UDF-202609-ABCD)
-    if (!snap.exists() && cleanId.toUpperCase() !== cleanId) {
-        const upperRef = doc(db, DRAFTS_COLLECTION, cleanId.toUpperCase());
-        const upperSnap = await getDoc(upperRef);
-        if (upperSnap.exists()) {
-            snap = upperSnap;
-        }
-    }
-
-    // Fallback B: If not found by document ID, cleanId might be a user UID (e.g. Google UID or Anonymous UID)
-    if (!snap.exists()) {
-        try {
-            const draftsRef = collection(db, DRAFTS_COLLECTION);
-            const q = query(draftsRef, where("ownerUid", "==", cleanId), limit(5));
-            const querySnap = await getDocs(q);
-            if (!querySnap.empty) {
-                const docs = querySnap.docs.map(d => ({ id: d.id, ...d.data() } as any));
-                docs.sort((a, b) => (new Date(b.lastUpdated || 0).getTime()) - (new Date(a.lastUpdated || 0).getTime()));
-                return docs[0];
-            }
-        } catch (queryErr) {
-            console.warn("Could not query drafts by ownerUid:", queryErr);
-        }
-
-        if (cleanId.includes('@')) {
-            try {
-                const draftsRef = collection(db, DRAFTS_COLLECTION);
-                const qEmail = query(draftsRef, where("ownerEmail", "==", cleanId), limit(5));
-                const querySnap = await getDocs(qEmail);
-                if (!querySnap.empty) {
-                    const docs = querySnap.docs.map(d => ({ id: d.id, ...d.data() } as any));
-                    docs.sort((a, b) => (new Date(b.lastUpdated || 0).getTime()) - (new Date(a.lastUpdated || 0).getTime()));
-                    return docs[0];
-                }
-            } catch (queryErr) {
-                console.warn("Could not query drafts by ownerEmail:", queryErr);
-            }
-        }
-    }
-
-    if (snap.exists()) {
-        const data = snap.data();
-        // If retrieved in a guest session and ownership belongs to an old/different session (e.g. new tab or device),
-        // adopt ownership so future auto-saves and session-bound deletions align with current auth session.
-        if (user?.uid && data.ownerUid !== user.uid && !data.isGoogleDraft) {
-            try {
-                await updateDoc(doc(db, DRAFTS_COLLECTION, snap.id), {
-                    ownerUid: user.uid,
-                    activeSessionUid: user.uid,
-                    lastUpdated: new Date().toISOString()
-                });
-                data.ownerUid = user.uid;
-                data.activeSessionUid = user.uid;
-            } catch (e) {
-                console.warn("Could not transfer draft ownership to new guest session:", e);
-            }
-        }
-        return { id: snap.id, ...data };
-    }
-    return null;
 };
 
 export const claimGuestDraftForGoogle = async (draftId: string, anonIdToken: string): Promise<boolean> => {
@@ -2556,109 +2497,31 @@ export const revertSubmissionWorkflow = async (
     submissionId: string,
     targetLevel: number,
     revertComments?: string,
-    actorName?: string,
-    actorRole?: string
+    _actorName?: string,
+    _actorRole?: string
 ) => {
-    const subRef = doc(db, SUBMISSIONS_COLLECTION, submissionId);
-    const subSnap = await getDoc(subRef);
-    if (!subSnap.exists()) throw new Error("Submission not found");
-
-    const data = subSnap.data() as OnboardingSubmission;
-    const currentLevel = data.currentLevel || 1;
-
-    // Usually, revert means "back to review", so if it was finalized, we should probably delete the employee stub.
-    if (data.status === 'Approved' && data.employeeId) {
-        const resolvedEmp = (await resolveEmployeeDoc(submissionId)) || (data.employeeId ? await resolveEmployeeDoc(data.employeeId) : null);
-        if (resolvedEmp) {
-            await deleteDoc(resolvedEmp.ref);
-        }
-
-        // Move files back in Storage from employees/${submissionId}/joining (or legacy employees/${empId}) and rename/restore in Drive (UDF-AUD-37, UDF-AUD-213)
-        (async () => {
-            try {
-                const empId = data.employeeId || submissionId;
-                const targetStoragePath = `onboarding/${submissionId}`;
-                const candidatePrefixes = Array.from(new Set([
-                    `employees/${submissionId}/joining`,
-                    `employees/${empId}/joining`,
-                    `employees/${empId}`
-                ]));
-
-                for (const prefix of candidatePrefixes) {
-                    try {
-                        await moveStorageFiles(prefix, targetStoragePath);
-                    } catch { }
-                }
-
-                const employeeName = data.applicantName || getApplicantName(data.formData, data.originalFormSections) || 'Unknown';
-                const currentFolderName = `${empId} - ${employeeName}`;
-                const targetFolderName = `${submissionId} - ${employeeName}`;
-
-                log.log(`[REVERT_CLEANUP] Renaming Google Drive folder from: "${currentFolderName}" to "${targetFolderName}"`);
-                await renameEmployeeFolder(currentFolderName, targetFolderName);
-            } catch (err) {
-                console.error("[REVERT_CLEANUP] Failed to revert folder/files in background:", err);
-            }
-        })();
-    }
-
-    // Retain ALL previous history entries so no comments or past steps are ever lost
-    const currentHistory = data.approvalHistory || [];
-
-    const revertEntry = {
-        level: currentLevel,
-        actionBy: actorName || 'Admin',
-        actionByRole: actorRole || 'Admin',
-        status: 'Reverted',
-        comments: revertComments && revertComments.trim()
-            ? `[Reverted to Level ${targetLevel}]: ${revertComments.trim()}`
-            : `Reverted from Level ${currentLevel} to Level ${targetLevel}`,
-        timestamp: new Date().toISOString()
-    };
-
-    const empIdForRewrite = data.employeeId || '';
-    const replacePathPrefix = (raw: string): string => {
-        let updated = raw;
-        const prefixes = [
-            `employees/${submissionId}/joining`,
-            ...(empIdForRewrite ? [`employees/${empIdForRewrite}/joining`, `employees/${empIdForRewrite}`] : [])
-        ];
-        for (const p of prefixes) {
-            if (updated.includes(p)) {
-                updated = updated.replace(p, `onboarding/${submissionId}`);
-            }
-        }
-        return updated;
-    };
-
-    const rewritePaths = (obj: any): any => {
-        if (!obj || typeof obj !== 'object') return obj;
-        if (Array.isArray(obj)) return obj.map(rewritePaths);
-        const res: any = {};
-        for (const k of Object.keys(obj)) {
-            const val = obj[k];
-            if (val && typeof val === 'object' && typeof val.storagePath === 'string') {
-                res[k] = { ...val, storagePath: replacePathPrefix(val.storagePath) };
-            } else if (typeof val === 'string') {
-                res[k] = replacePathPrefix(val);
-            } else {
-                res[k] = rewritePaths(val);
-            }
-        }
-        return res;
-    };
-    const updatedFormData = data.formData ? rewritePaths(data.formData) : data.formData;
-    const updatedDataField = (data as any).data ? rewritePaths((data as any).data) : (data as any).data;
-
-    await updateDoc(subRef, {
-        status: 'Pending Review',
-        currentLevel: targetLevel,
-        employeeId: '', // Clear assigned ID
-        formData: updatedFormData,
-        ...(updatedDataField !== undefined ? { data: updatedDataField } : {}),
-        approvalHistory: [...currentHistory, revertEntry],
-        lastUpdated: new Date().toISOString()
+    // F2A-02: Atomic server-side revert (deletes employee stub, releases locks, restores /joining/ files safely)
+    const revertFn = httpsCallable<
+        { submissionId: string; targetLevel: number; revertComments?: string },
+        { success: boolean; submissionId: string; wasApproved?: boolean; oldEmployeeId?: string; applicantName?: string; revertedToLevel?: number }
+    >(functions, 'revertSubmissionWorkflowServer');
+    const res = await revertFn({
+        submissionId,
+        targetLevel,
+        ...(revertComments ? { revertComments } : {})
     });
+
+    const data = res.data;
+    if (data?.wasApproved && data.oldEmployeeId) {
+        // Best-effort Google Drive folder rename after atomic server revert succeeded
+        const employeeName = data.applicantName || 'Unknown';
+        const currentFolderName = `${data.oldEmployeeId} - ${employeeName}`;
+        const targetFolderName = `${submissionId} - ${employeeName}`;
+        log.log(`[REVERT_CLEANUP] Renaming Google Drive folder from: "${currentFolderName}" to "${targetFolderName}"`);
+        renameEmployeeFolder(currentFolderName, targetFolderName).catch((err) => {
+            console.warn('[REVERT_CLEANUP] Best-effort Drive folder rename failed:', err);
+        });
+    }
 };
 
 export const softDeleteSubmission = async (submissionId: string) => {
@@ -3486,75 +3349,7 @@ export const resolveEmployeeFullContext = async (identifier: string): Promise<Em
     };
 };
 
-export const deleteAssociatedRecords = async (target: string | EmployeeFullContext) => {
-    const ctx = typeof target === 'string' ? await resolveEmployeeFullContext(target) : target;
-    const allIds = ctx.allIds;
-    log.log(`Cascading Deletion: Cleaning up records for ${ctx.applicantName} (IDs: ${allIds.join(', ')})...`);
-
-    // Helper to delete matching docs across multiple fields and multiple IDs
-    const deleteMatchingDocs = async (collectionName: string, fields: string[]) => {
-        try {
-            const docRefsToDelete = new Map<string, any>();
-            for (const f of fields) {
-                for (const id of allIds) {
-                    const q = query(collection(db, collectionName), where(f, "==", id));
-                    const snap = await getDocs(q);
-                    snap.docs.forEach(d => docRefsToDelete.set(d.id, d.ref));
-                }
-            }
-            const deletePromises = Array.from(docRefsToDelete.values()).map(ref => deleteDoc(ref));
-            await Promise.all(deletePromises);
-            if (docRefsToDelete.size > 0) {
-                log.log(`- Deleted ${docRefsToDelete.size} record(s) from ${collectionName}`);
-            }
-        } catch (e) {
-            console.error(`[CASCADE_DELETE] Error deleting from ${collectionName}:`, e);
-        }
-    };
-
-    // Workflow & disciplinary deletions (leave_requests, account_updates, resignations, disciplinary_actions)
-    // have allow delete: if false in firestore.rules and are purged server-side by permanentDeleteEmployeeServer.
-
-    // 5. Leave Balances
-    await deleteMatchingDocs(LEAVE_BALANCES_COL, ['employeeId']);
-    for (const id of allIds) {
-        await deleteDoc(doc(db, LEAVE_BALANCES_COL, id)).catch(() => { });
-    }
-
-    // 6. Attendance
-    await deleteMatchingDocs('attendance', ['userId', 'employeeId']);
-
-    // 7. User Engagement & Streaks
-    await deleteMatchingDocs('user_engagement', ['userId']);
-    for (const id of allIds) {
-        await deleteDoc(doc(db, 'user_engagement', id)).catch(() => { });
-    }
-
-    // 8. Complaints & Grievances
-    await deleteMatchingDocs('complaints', ['userId', 'employeeId']);
-
-    // 9. Reward Redemptions
-    await deleteMatchingDocs('reward_redemptions', ['userId', 'employeeId']);
-
-    // 10. Background Checks (BGV) — tolerate permission errors cleanly if non-SuperAdmin deletes draft/submission (UDF-AUD-109)
-    await deleteMatchingDocs('bgv_records', ['employeeId', 'targetId']);
-
-    // 11. Correction Requests
-    await deleteMatchingDocs('correction_requests', ['targetId', 'submissionId']);
-
-    // 12. Notifications
-    await deleteMatchingDocs(NOTIFICATIONS_COL, ['targetUserId']);
-
-    // 13. Application Drafts
-    await deleteMatchingDocs(DRAFTS_COLLECTION, ['ownerUid']);
-    if (ctx.email) {
-        await deleteMatchingDocs(DRAFTS_COLLECTION, ['ownerEmail']);
-    }
-
-    // 14. Daily Quiz Logs & Gamification Logs (client rules deny direct delete on immutable ledgers, best-effort cleanup - UDF-AUD-109)
-    await deleteMatchingDocs('daily_quiz_logs', ['userId', 'employeeId']).catch(() => { });
-    await deleteMatchingDocs('gamification_logs', ['userId', 'employeeId']).catch(() => { });
-};
+// F2A-03: Removed obsolete unused deleteAssociatedRecords helper; full cascade deletes route through permanentDeleteEmployeeServer.
 
 export const getEmployeeRecordCounts = async (target: string | EmployeeFullContext) => {
     const ctx = typeof target === 'string' ? await resolveEmployeeFullContext(target) : target;

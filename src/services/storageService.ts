@@ -108,7 +108,7 @@ export const uploadViaSignedUrl = async (
 
     const getUploadUrlFn = httpsCallable<
         { context: string; storagePath: string; contentType: string; fileSize: number; correctionToken?: string; correctionSessionToken?: string },
-        { success: boolean; uploadUrl: string; storagePath: string }
+        { success: boolean; uploadUrl: string; storagePath: string; requiredHeaders?: Record<string, string> }
     >(functions, 'getUploadUrl');
 
     const result = await getUploadUrlFn({
@@ -124,13 +124,19 @@ export const uploadViaSignedUrl = async (
         throw new Error('Failed to get upload URL from server.');
     }
 
-    const { uploadUrl } = result.data;
+    const { uploadUrl, requiredHeaders } = result.data;
 
     // Upload via fetch PUT to the signed URL (supports progress via XHR)
     await new Promise<void>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open('PUT', uploadUrl, true);
         xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+        // F1-C04: Apply any GCS V4 signed extension headers returned by server (e.g., x-goog-content-length-range)
+        if (requiredHeaders && typeof requiredHeaders === 'object') {
+            for (const [hdrKey, hdrVal] of Object.entries(requiredHeaders)) {
+                if (hdrKey && hdrVal) xhr.setRequestHeader(hdrKey, String(hdrVal));
+            }
+        }
 
         if (onProgress) {
             xhr.upload.onprogress = (e) => {

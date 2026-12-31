@@ -2355,20 +2355,24 @@ const App: React.FC = () => {
           lastUpdated: new Date().toISOString()
         };
 
-        let sourceUid = subId;
-        if (subSnap.exists()) {
-          const subData = subSnap.data();
-          if (subData.authProvider) updateData.authProvider = subData.authProvider;
-          if (subData.linkedGoogleEmail) updateData.linkedGoogleEmail = subData.linkedGoogleEmail;
-          if (subData.linkedUid) {
-            updateData.uid = subData.linkedUid;
-          }
-        }
-
         // Read active employee record first so we collect all possible upload UID prefixes (subId, linkedUid, custom-token uid)
         const empSnap = await getDoc(empRef);
         const empData = empSnap.exists() ? (empSnap.data() as any) : null;
         const subData = subSnap.exists() ? (subSnap.data() as any) : null;
+        const isSuperCaller = (authUser as any)?.isSuperAdmin === true || authUser?.roleId === 'role-super-admin';
+
+        // F5C-01: Non-SuperAdmin clients cannot mutate employee auth identity fields (already managed server-side)
+        if (isSuperCaller && subData) {
+          if (subData.authProvider && subData.authProvider !== empData?.authProvider) {
+            updateData.authProvider = subData.authProvider;
+          }
+          if (subData.linkedGoogleEmail && subData.linkedGoogleEmail !== empData?.linkedGoogleEmail) {
+            updateData.linkedGoogleEmail = subData.linkedGoogleEmail;
+          }
+          if (subData.linkedUid && subData.linkedUid !== empData?.uid) {
+            updateData.uid = subData.linkedUid;
+          }
+        }
         const candidatePrefixes = Array.from(new Set([
           subId,
           employeeId,

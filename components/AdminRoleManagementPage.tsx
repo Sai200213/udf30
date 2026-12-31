@@ -21,6 +21,8 @@ interface AdminRoleManagementPageProps {
   formSections: FormSection[];
   logAction?: (actionType: any, targetModule: any, details: string) => void;
   isSuperAdmin?: boolean;
+  loggedInUserId?: string;
+  callerPermissions?: Permission[];
 }
 
 interface PermissionSubOption {
@@ -276,8 +278,37 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
   onNotify, 
   formSections, 
   logAction,
-  isSuperAdmin = false
+  isSuperAdmin = false,
+  loggedInUserId = '',
+  callerPermissions = []
 }) => {
+  // F3B-01: Mirror backend extendedHandlers.js scope checks for delegated MANAGE_ROLES / MANAGE_STAFF callers
+  const RESTRICTED_OVERRIDE_PERMS = new Set<string>([
+    Permission.MANAGE_SYSTEM,
+    Permission.MANAGE_ROLES,
+    Permission.MANAGE_STAFF
+  ]);
+  const callerPermSet = new Set<string>(callerPermissions);
+  const canGrantOverride = (permKey: string): boolean =>
+    isSuperAdmin || (!RESTRICTED_OVERRIDE_PERMS.has(permKey) && callerPermSet.has(permKey));
+  const canEditUserOverrides = (target: StaffUser): { allowed: boolean; reason?: string } => {
+    if (isSuperAdmin) return { allowed: true };
+    if (loggedInUserId && target.id === loggedInUserId) {
+      return { allowed: false, reason: 'You cannot edit your own permission overrides.' };
+    }
+    const targetRole = roles.find(r => r.id === target.roleId);
+    const targetRolePerms = Array.isArray(targetRole?.permissions) ? targetRole!.permissions : [];
+    if (targetRolePerms.some(p => !callerPermSet.has(p))) {
+      return { allowed: false, reason: 'Higher Access (Role holds permissions you do not hold)' };
+    }
+    const elevatedExisting = Object.entries(target.permissionOverrides || {})
+      .filter(([, v]) => v === true)
+      .map(([k]) => k);
+    if (elevatedExisting.some(p => !callerPermSet.has(p))) {
+      return { allowed: false, reason: 'Higher Access (User holds overrides you do not hold)' };
+    }
+    return { allowed: true };
+  };
   // Top-Level Tabs Navigation State
   const [topLevelTab, setTopLevelTab] = useState<'roles' | 'users'>('roles');
   
@@ -437,6 +468,16 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
       onNotify('The Super Admin role cannot be edited.', 'error');
       return;
     }
+    // F1-C01 UX: Warn before saving permission removals that sign out active staff on that role
+    const originalRole = roles.find(r => r.id === editingRole.id);
+    const removedPerms = (originalRole?.permissions || []).filter(p => !editingRole.permissions.includes(p));
+    const affectedStaffCount = staffUsers.filter(s => s.roleId === editingRole.id && !s.isDisabled).length;
+    if (removedPerms.length > 0 && affectedStaffCount > 0) {
+      const ok = window.confirm(
+        `Removing ${removedPerms.length} permission(s) from "${editingRole.name}" will automatically sign out ${affectedStaffCount} active staff member(s) so the updated limits apply immediately. Continue?`
+      );
+      if (!ok) return;
+    }
     const updated = roles.map(r => r.id === editingRole.id ? editingRole : r);
     setIsMutatingRole(true);
     try {
@@ -463,6 +504,16 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
       return;
     }
     const prevRoles = roles;
+    const targetBefore = roles.find(r => r.id === id);
+    const willSuspend = targetBefore ? !targetBefore.isDisabled : false;
+    const affectedStaffCount = staffUsers.filter(s => s.roleId === id && !s.isDisabled).length;
+    // F1-C01 UX: Warn before suspending a role that is actively assigned to staff
+    if (willSuspend && affectedStaffCount > 0) {
+      const ok = window.confirm(
+        `Suspending "${targetBefore?.name}" will immediately revoke access and sign out ${affectedStaffCount} active staff member(s) holding this role. Continue?`
+      );
+      if (!ok) return;
+    }
     const updated = roles.map(r => {
       if (r.id === id) {
         return { ...r, isDisabled: !r.isDisabled };
@@ -779,6 +830,10 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
     if (user.roleId === 'role-super-admin' || user.id === 'super-admin' || (user.username || '').toLowerCase() === 'superadmin') {
       return false;
     }
+    // F3B-01: Hide self row for non-SuperAdmins so they cannot attempt self-override escalation
+    if (!isSuperAdmin && loggedInUserId && user.id === loggedInUserId) {
+      return false;
+    }
     const qLower = userSearchQuery.toLowerCase();
     const queryMatch = 
       (user.name || '').toLowerCase().includes(qLower) ||
@@ -788,9 +843,10 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
     return queryMatch && roleMatch;
   });
 
-  // Pill rendering for User Overrides configuration
+  // Pill rendering for User Overrides configuration (F3B-01: disable Allow if caller cannot grant that permission)
   const renderOverridePills = (permKey: Permission, inheritedActive: boolean) => {
     const currentState = localSubOptions[permKey] || 'INHERIT';
+    const allowBlocked = !canGrantOverride(permKey) && currentState !== 'ALLOW' && editingUserOverrides?.permissionOverrides?.[permKey] !== true;
 
     return (
       <div className="flex bg-gray-100 rounded-lg p-0.5 border border-gray-200">
@@ -807,11 +863,15 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setLocalSubOptions(prev => ({ ...prev, [permKey]: 'ALLOW' }))}
+          disabled={allowBlocked}
+          title={allowBlocked ? 'Requires SuperAdmin or holding this permission yourself' : undefined}
+          onClick={() => { if (!allowBlocked) setLocalSubOptions(prev => ({ ...prev, [permKey]: 'ALLOW' })); }}
           className={`px-3 py-1 rounded-md text-[10px] font-bold transition-all ${
             currentState === 'ALLOW' 
               ? 'bg-green-500 text-white shadow-sm' 
-              : 'text-gray-400 hover:text-green-600'
+              : allowBlocked
+                ? 'text-gray-300 cursor-not-allowed'
+                : 'text-gray-400 hover:text-green-600'
           }`}
         >
           Allow
@@ -980,12 +1040,25 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
               filteredUsers.map(user => {
                 const roleObj = roles.find(r => r.id === user.roleId);
                 const overridesCount = Object.keys(user.permissionOverrides || {}).length;
+                const editCheck = canEditUserOverrides(user);
 
                 return (
                   <div
                     key={user.id}
-                    onClick={() => { setEditingUserOverrides(user); setActiveCategory('requests'); }}
-                    className="bg-white p-5 rounded-lg border border-gray-200 hover:border-blue-400 shadow-sm hover:shadow cursor-pointer transition-all flex items-start space-x-4"
+                    onClick={() => {
+                      if (!editCheck.allowed) {
+                        onNotify(editCheck.reason || 'You do not have permission to edit overrides for this staff member.', 'warning');
+                        return;
+                      }
+                      setEditingUserOverrides(user);
+                      setActiveCategory('requests');
+                    }}
+                    title={!editCheck.allowed ? editCheck.reason : undefined}
+                    className={`p-5 rounded-lg border shadow-sm transition-all flex items-start space-x-4 ${
+                      editCheck.allowed
+                        ? 'bg-white border-gray-200 hover:border-blue-400 hover:shadow cursor-pointer'
+                        : 'bg-gray-50 border-gray-200 opacity-75 cursor-not-allowed'
+                    }`}
                   >
                     <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm uppercase flex-shrink-0 ${
                       user.isDisabled ? 'bg-gray-100 text-gray-400' : 'bg-blue-100 text-blue-700'
@@ -993,12 +1066,14 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
                       {user.name.charAt(0)}
                     </div>
                     <div className="flex-grow min-w-0">
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         <h4 className="font-bold text-gray-800 truncate text-sm">{user.name}</h4>
-                        <span className={`px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-tight ${
-                          user.isDisabled ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'
+                        <span className={`px-1.5 py-0.5 rounded text-[8px] font-bold uppercase tracking-tight flex-shrink-0 ${
+                          !editCheck.allowed
+                            ? 'bg-amber-100 text-amber-800'
+                            : user.isDisabled ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'
                         }`}>
-                          {user.isDisabled ? 'Disabled' : 'Active'}
+                          {!editCheck.allowed ? 'View Only' : (user.isDisabled ? 'Disabled' : 'Active')}
                         </span>
                       </div>
                       <p className="text-xs text-gray-500 truncate mt-0.5">@{user.username}</p>
@@ -1009,9 +1084,9 @@ const AdminRoleManagementPage: React.FC<AdminRoleManagementPageProps> = ({
                           {roleObj?.name || 'No Assigned Role'}
                         </span>
                         <span className={`font-bold uppercase ${
-                          overridesCount > 0 ? 'text-blue-600' : 'text-gray-400'
+                          !editCheck.allowed ? 'text-amber-700 flex items-center gap-1' : (overridesCount > 0 ? 'text-blue-600' : 'text-gray-400')
                         }`}>
-                          {overridesCount} Custom Overrides
+                          {!editCheck.allowed ? <><Lock size={10} /> Higher Access</> : `${overridesCount} Custom Overrides`}
                         </span>
                       </div>
                     </div>
